@@ -150,3 +150,9 @@ jobs:
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
             'cd /root/loong-jump-v17 && bash scripts/cleanup-images.sh --apply' \
             || echo "cleanup skipped (non-fatal)"
+
+      - name: Prune old pre-deploy backups
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+            'cd /root/loong-jump-v17/backups && ls -1t pre-*.tar | tail -n +3 | xargs -r rm --' \
+            || echo "pre-deploy backup cleanup skipped (non-fatal)"
