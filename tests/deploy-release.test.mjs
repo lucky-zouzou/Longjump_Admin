@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 const release='a'.repeat(40),script=fileURLToPath(new URL('../scripts/activate-release.sh',import.meta.url));
-function activate(overrides={},withSync=false,withOverride=false,withBest=false,withEmployee=false,withFx=false,withFeishu=false){
+function activate(overrides={},withSync=false,withOverride=false,withBest=false,withEmployee=false,withFx=false,withFeishu=false,withQianyi=false){
  const dir=mkdtempSync(join(tmpdir(),'lj-deploy-'));
  try{
   writeFileSync(join(dir,'docker'),`#!/bin/bash
@@ -26,6 +26,7 @@ esac
     mkdirSync(join(dir,'secrets/employee-assistant'),{recursive:true});
     writeFileSync(join(dir,'secrets/employee-assistant/api_key'),'synthetic');
   }
+  if(withQianyi){mkdirSync(join(dir,'secrets/qianyi'),{recursive:true});writeFileSync(join(dir,'secrets/qianyi/credentials.json'),'{}');}
   if(withFeishu){
     mkdirSync(join(dir,'secrets/feishu'),{recursive:true});
     writeFileSync(join(dir,'secrets/feishu/credentials.json'),'{}');
@@ -91,4 +92,9 @@ test('飞书凭据挂载随发布保留，兼容独立启用和现有全部私�
  const all=activate({COMPOSE_FILE:'compose.yaml:custom.yaml'},true,false,true,true,true,true);
  assert.equal(all.status,0,all.stderr);
  assert.equal(all.calls.at(-1),'compose -f compose.yaml -f custom.yaml -f compose.inquiry-sync.yaml -f compose.employee-assistant.yaml -f compose.best-tracking.yaml -f compose.exchangerate.yaml -f compose.feishu.yaml up -d --no-build --pull never app');
+});
+
+test('千易凭据挂载兼容已有服务，未配置时不启用',()=>{
+ const r=activate({},false,false,false,false,false,false,true);assert.equal(r.status,0,r.stderr);assert.equal(r.calls.at(-1),'compose -f compose.yaml -f compose.qianyi.yaml up -d --no-build --pull never app');
+ const all=activate({},false,false,false,false,false,true,true);assert.equal(all.status,0,all.stderr);assert.equal(all.calls.at(-1),'compose -f compose.yaml -f compose.feishu.yaml -f compose.qianyi.yaml up -d --no-build --pull never app');
 });

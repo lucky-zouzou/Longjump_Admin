@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import {parseWorkspaceResponse} from '../lib/workspace-response.mjs';
 import {reportFields} from '../lib/content-platform-report.mjs';
 import type {Row} from './content-center-forms';
+import ContextHelp from './context-help';
 
 export const amountFields=[['attributedGmv','视频归属 GMV'],['videoGmv','视频 GMV'],['indirectGmv','间接 GMV'],['gpm','GPM']];
 function VideoLink({row}:{row:Row}){
@@ -55,11 +56,13 @@ export function PlatformReports({site,period,range='',refreshKey,onChanged}:{sit
  return <section className="cc-card cc-platform-reports"><h3>{period?'创作者视频明细 · 报表管理':site+' · 平台报表管理'}</h3>
   {deleting&&<DeleteReport row={deleting} onClose={()=>setDeleting(null)} onDeleted={()=>{setDeleting(null);setHistory('');setNotice('已删除，历史记录已保留。');if(data?.rows.length===1&&offset>0)setOffset(n=>Math.max(0,n-50));retry(n=>n+1);onChanged?.();}}/>}
   {notice&&<p role="status">{notice}</p>}
-  {period&&<p>按报表结束日筛选。每行是一条视频在该报表期间的表现，金额为站点原币。</p>}
-  <p className="cc-report-help">填错了？点击每行左侧的“删除”，核对视频和报表期间后确认。删除仅影响这条导入记录，播放量、订单量和 GMV 会重新统计。</p>
-  <small>运营可删除本人提交的记录；显示“只读”时，请联系原填报人、管理员或运营主管核对处理。</small>
+  <ContextHelp title="报表与修订规则">
+    {period&&<p>按报表结束日筛选，每行展示一条视频在报表期间的表现，金额为站点原币。</p>}
+    <p>按站点与 Video ID 关联发布记录，报表结果不自动归功于内部拍摄人员。</p>
+    <p>运营可删除本人提交的记录。删除后重新统计播放量、订单量和 GMV，保留修订历史；只读记录请联系原填报人、管理员或运营主管。</p>
+  </ContextHelp>
   <label>发布关联<select value={matching} onChange={e=>{setMatching(e.target.value);setOffset(0);}}><option value="all">全部报表</option><option value="unmatched">待关联发布</option><option value="matched">已关联发布</option></select></label>
-  {data?.coverage&&<p>当前范围 {data.coverage.total} 条最新报表，已关联 {data.coverage.matched} 条，待关联 {data.coverage.total-data.coverage.matched} 条。按站点＋Video ID 精确匹配；报表结果不自动归功于内部拍摄人员。<small>未关联时，请在对应发布记录核对视频链接。</small></p>}
+  {data?.coverage&&<p>共 {data.coverage.total} 条 · 已关联 {data.coverage.matched} 条 · 待关联 {data.coverage.total-data.coverage.matched} 条</p>}
   {error?<p role="alert">{error}</p>:!data?<p>正在读取…</p>:!data.rows.length?<p>当前页暂无导入记录，可切换期间、站点或返回上一页查看。</p>:<div className="cc-table-scroll"><table><thead><tr>
     <th className="cc-report-operation" scope="col">操作</th>{['站点','报表期间','播放量','归属订单',...(period?amountFields.slice(0,1):amountFields).map(([,l])=>l),'指标明细','Creator name','Video ID'].map(l=><th key={l}>{l}</th>)}
   </tr></thead><tbody>{data.rows.map((r:Row)=><tr key={[r.site,r.video_id,r.start_day,r.end_day].join('/')}>

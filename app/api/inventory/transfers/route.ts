@@ -1,0 +1,7 @@
+import {database,ensureSchema} from '../../../../lib/database';
+import {requireActor} from '../../../../lib/auth';
+import {readChannelTransfers,mutateChannelTransfer} from '../../../../lib/channel-stock-transfers.mjs';
+const headers={'Cache-Control':'private, no-store'};
+function error(e:any){if(e.status)return Response.json({error:e.message},{status:e.status,headers});console.error('Channel transfer failed',e);return Response.json({error:'调拨暂未完成，请刷新核对原单后重试'},{status:500,headers});}
+export async function GET(request:Request){try{await ensureSchema();const a=await requireActor(request),q=new URL(request.url).searchParams;return Response.json(await readChannelTransfers(database(),a,{site:q.get('site')||'',sampleOrderId:q.get('sampleOrderId')||'',entity:q.get('entity')||''}),{headers});}catch(e){return error(e);}}
+export async function POST(request:Request){try{if(request.headers.get('origin')&&request.headers.get('origin')!==new URL(request.url).origin)return Response.json({error:'请求来源无效'},{status:403,headers});await ensureSchema();const a=await requireActor(request),raw=await request.text();if(raw.length>64000)return Response.json({error:'调拨内容过大'},{status:413,headers});let p;try{p=JSON.parse(raw);}catch{return Response.json({error:'请求格式错误'},{status:400,headers});}if(!p||typeof p!=='object'||Array.isArray(p))return Response.json({error:'请求格式错误'},{status:400,headers});return Response.json(await mutateChannelTransfer(database(),a,p),{headers});}catch(e){return error(e);}}

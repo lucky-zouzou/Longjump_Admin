@@ -85,10 +85,10 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
     }
     for(const item of productionItemRows){
       const order=productionOrderById.get(item.production_order_id);
-      if(!order||order.status==="cancelled"||order.qc_status==="failed"||order.qc_status==="rejected")continue;
+      if(!order||order.status==="cancelled")continue;
       const purchaseItem=purchaseItemById.get(item.purchase_order_item_id);
       if(!purchaseItem) continue;
-      const baseQty=["completed","completed_with_variance"].includes(order.status)?Number(item.produced_qty||0):Number(item.planned_qty||0);
+      const baseQty=["failed","rejected"].includes(order.qc_status)?Number(item.stock_qty||0):["completed","completed_with_variance"].includes(order.status)?Math.min(Number(item.planned_qty),Number(item.produced_qty||0)+Number(item.stock_qty||0)):Number(item.planned_qty||0);
       const remaining=Math.max(0,baseQty-(shippedByProductionItem.get(item.id)??0));
       const allocations=parseJson<AnyRow[]>(item.dispatch_allocations_json||purchaseItem.allocations_json,[]).map(a=>({...a}));
       const debit=(site:string,channel:string,qty:number)=>{const a=allocations.find(a=>a.site===site&&a.channel===channel);if(a)a.qty=Math.max(0,a.qty-qty);};

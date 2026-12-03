@@ -25,6 +25,6 @@ export default function WorkspaceNavigationScroll({children,activeKey,query,t}:{
   const browse=()=>{const el=viewport.current;if(el)el.scrollTo({top:below?el.scrollTop+Math.max(80,el.clientHeight*.8):0,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});};
   return <div className="workspace-navigation-body">
     <div ref={viewport} className="workspace-navigation-scroll" onScroll={measure} tabIndex={0} aria-label={t("工作区菜单，可上下滚动")}><div ref={content} className="workspace-navigation-content">{children}</div></div>
-    <div className="navigation-scroll-footer">{overflow?<button type="button" onClick={browse} className={below?"":"at-bottom"}><span>{t(below?"下方还有工作区":"返回菜单顶部")}</span><WorkspaceIcon name="chevron"/></button>:<span>{t("以上为当前岗位可用工作区")}</span>}</div>
+    {overflow&&<div className="navigation-scroll-footer"><button type="button" onClick={browse} className={below?"":"at-bottom"}><span>{t(below?"下方还有工作区":"返回菜单顶部")}</span><WorkspaceIcon name="chevron"/></button></div>}
   </div>;
 }

@@ -165,7 +165,6 @@ export default function ProductInformation({initialSku=''}:{initialSku?:string}=
     <header className="pi-heading">
     <div>
     <h2>商品资料</h2>
-    <p>按 SKU 查看图片、材质、尺寸、重量、体积和装箱数。供应链可直接补录。</p>
     </div>
     <button className="btn" disabled={busy} onClick={() => void run(load)}>刷新</button>
     </header>

@@ -1,3 +1,4 @@
+import {stockProductionQty,stockReadyQty,productionStockStatements} from "../../../lib/factory-stock.mjs";
 import {deliveryQuantityChain} from "../../../lib/delivery-quantity-chain.mjs";
 import {forecastChanges} from "../../../lib/forecast-observations.mjs";
 import {transportSummary} from "../../../lib/supply-diagnostics.mjs";
@@ -32,7 +33,7 @@ import { countStatements, reversalStatements } from "../../../lib/inventory-guar
 import { wholesaleSalesSummary } from "../../../lib/wholesale.mjs";
 import { database, ensureSchema, makeId, nowIso } from "../../../lib/database";
 import { HttpError, requireActor, requireScope, ROLES, type Actor, type Role } from "../../../lib/auth";
-import { canReadDomain, hasPermission, navigationForRole } from "../../../lib/permissions.mjs";
+import { canReadDomain, hasPermission, navigationForActor, navigationForRole } from "../../../lib/permissions.mjs";
 import { allocationMatchesTotal, calculateSupplyPlan, canAdvanceBatch, financeGatePasses, missingMonthlyScopes, newProductScopeGate, prorateAllocations, REQUIRED_MONTHLY_SCOPES, roundSupplyQuantity, sampleGateReady, shelfScopesComplete } from "../../../lib/rules.mjs";
 
 const SITES = ["马来西亚", "印尼", "泰国", "越南", "菲律宾"];
@@ -143,7 +144,7 @@ export async function GET(request:Request) {
     if(actor.financeMode==='scoped')return Response.json({actor,module:requestUrl.searchParams.get('module')==='attendance'?'attendance':'finance-workbench',currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},myTasks:await workspaceTasks(database(),actor)},{headers:{'Cache-Control':'private,no-store'}});
     const requestedModule=requestUrl.searchParams.get("module")||(actor.role==="员工"?"attendance":actor.role==="达人BD"?"creators":actor.role==="拍摄剪辑"?"content-center":"");
     const module=requestedModule==="home"?(mobileModules(actor.role)[0]||"overview"):requestedModule;
-    if(module&&!navigationForRole(actor.role).includes(module))throw new HttpError(403,"当前账号无权打开此工作区");
+    if(module&&!navigationForActor(actor).includes(module))throw new HttpError(403,"当前账号无权打开此工作区");
     const navigation=requestUrl.searchParams.get("navigation");
     if(module&&navigation==="tasks"){
       return Response.json(publicSystemSnapshot({module,actor,myTasks:await workspaceTasks(database(),actor),generatedAt:nowIso()},actor.role),{headers:{"Cache-Control":"private, no-store"}});
@@ -293,13 +294,13 @@ export async function GET(request:Request) {
       const producedAllocations=prorateAllocations(allAllocations,Number(item.produced_qty||0));
       const visibleProduced=actor.role==="运营"?producedAllocations.filter((row)=>row.site===actor.site&&row.channel===actor.channel).reduce((sum,row)=>sum+row.qty,0):Number(item.produced_qty||0);
       const rows=productionItemsByOrder.get(item.production_order_id)??[];
-      rows.push({...item,allocations,orderedQty:Number(purchaseItem.ordered_qty||item.planned_qty||0),visiblePlanned:actor.role==="运营"?allocations.reduce((sum,row)=>sum+Number(row.qty||0),0):Number(item.planned_qty||0),visibleProduced,shippedQty:shippedByProductionItem.get(item.id)??0,remainingToShip:Math.max(0,Number(item.produced_qty||0)-(shippedByProductionItem.get(item.id)??0))});
+      rows.push({...item,newProductionQty:stockProductionQty(item),allocations,orderedQty:Number(purchaseItem.ordered_qty||item.planned_qty||0),visiblePlanned:actor.role==="运营"?allocations.reduce((sum,row)=>sum+Number(row.qty||0),0):Number(item.planned_qty||0),visibleProduced,shippedQty:shippedByProductionItem.get(item.id)??0,remainingToShip:Math.max(0,Number(item.produced_qty||0)+Number(item.stock_qty||0)-(shippedByProductionItem.get(item.id)??0))});
       productionItemsByOrder.set(item.production_order_id,rows);
     }
     let productionOrders:AnyRow[]=productionOrderRows.map((order):AnyRow=>{
       const items=productionItemsByOrder.get(order.id)??[];
-      const producedVariance=Number(order.total_produced_qty||0)!==Number(order.total_planned_qty||0);
-      return {...order,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
+      const producedVariance=Number(order.total_produced_qty||0)!==items.reduce((sum,i)=>sum+stockProductionQty(i),0);
+      return {...order,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visibleNewProductionQty:items.reduce((sum,row)=>sum+Number(row.newProductionQty||0),0),visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
     }).filter((order)=>actor.role!=="运营"||order.items.length>0)
       .filter((order)=>actor.role!=="工厂"||order.assigned_user_id===actor.id)
       .sort((a,b)=>Number(b.producedVariance)-Number(a.producedVariance)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
@@ -336,7 +337,8 @@ export async function GET(request:Request) {
       const receivedQty=items.reduce((sum,row)=>sum+Number(row.visibleReceived||0),0),shippedQty=items.reduce((sum,row)=>sum+Number(row.visibleShipped||0),0),shelvedQty=items.reduce((sum,row)=>sum+Number(row.visibleShelved||0),0);
       if(batch.stage==="awaiting_receipt"&&receivedQty>0&&receivedQty<shippedQty) exceptions.push({level:"amber",type:"部分到仓",detail:`仍有${shippedQty-receivedQty}件未到仓`});
       const productionOrder=productionOrderById.get(batch.production_order_id);
-      if(productionOrder&&Number(productionOrder.total_produced_qty)!==Number(productionOrder.total_planned_qty)) exceptions.push({level:"amber",type:"生产差异",detail:`计划${productionOrder.total_planned_qty}件，完工${productionOrder.total_produced_qty}件`});
+      const manufactureQty=productionOrder?productionItemRows.filter(i=>i.production_order_id===productionOrder.id).reduce((sum,i)=>sum+stockProductionQty(i),0):0;
+      if(productionOrder&&Number(productionOrder.total_produced_qty)!==manufactureQty) exceptions.push({level:"amber",type:"生产差异",detail:`新增排产${manufactureQty}件，新生产完工${productionOrder.total_produced_qty}件`});
       const destinations=new Set(items.flatMap((row)=>row.allocations.map((allocation:AnyRow)=>`${allocation.site}|${allocation.channel}`)));
       const exceptionRank=exceptions.some((row)=>row.level==="red")?2:exceptions.length?1:0;
       const stageIndex=SHIPMENT_STAGE_ORDER.indexOf(batch.stage);
@@ -444,13 +446,13 @@ export async function GET(request:Request) {
     for(const project of newProductProjects.filter((row)=>row.overdue)) supplyIssues.unshift({level:"eta",type:"新品阶段逾期",detail:`${project.sku} · ${NEW_PRODUCT_STAGE_LABEL[project.stage]||project.stage} 已超过截止时间`});
     for(const batch of shipmentBatches.filter((row)=>row.exceptions.length)) for(const issue of batch.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${batch.batch_no} · ${issue.type}`,detail:`${batch.series_name}：${issue.detail}`});
     for(const batch of transportBatches) for(const leg of batch.legs) for(const issue of leg.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${leg.leg_no} · ${issue.type}`,detail:`${leg.site} · ${leg.channel}：${issue.detail}`});
-    for(const order of productionOrders.filter((row)=>row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：计划${order.total_planned_qty}件，实际完工${order.total_produced_qty}件`});
+    for(const order of productionOrders.filter((row)=>row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：新增排产${order.visibleNewProductionQty}件，实际完工${order.visibleProducedQty}件`});
     for(const batch of visibleBatches.filter((row)=>row.stalled)) supplyIssues.unshift({level:"eta",type:"全链路节点停滞",detail:`${batch.sku} · ${BATCH_STAGE_LABEL[batch.stage]||batch.stage} 已${batch.stageAgeDays}天未更新，请${batch.stage_owner}跟进`});
     const batchStageCounts=visibleBatches.reduce((counts:Record<string,number>,batch)=>{counts[batch.stage]=(counts[batch.stage]??0)+1;return counts;},{});
     for(const batch of shipmentBatches) batchStageCounts[batch.stage]=(batchStageCounts[batch.stage]??0)+1;
     for(const leg of transportLegViews) batchStageCounts[leg.stage]=(batchStageCounts[leg.stage]??0)+1;
     batchStageCounts.supply_confirm=(batchStageCounts.supply_confirm??0)+purchaseOrders.filter((row)=>["draft","supplier_confirmed"].includes(row.status)).length;
-    batchStageCounts.factory_production=(batchStageCounts.factory_production??0)+productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance"].includes(row.status)).length;
+    batchStageCounts.factory_production=(batchStageCounts.factory_production??0)+productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length;
     const activeShipments=shipmentBatches.filter((row)=>row.stage!=="on_shelf");
     const activeTransportBatches=transportBatches.filter((row)=>row.status!=="completed");
     const activeLegacyBatches=visibleBatches.filter((row)=>!["arrived","completed","on_shelf"].includes(row.stage));
@@ -486,8 +488,8 @@ export async function GET(request:Request) {
       shipmentBatchCount:shipmentBatches.length,
       exceptionBatchCount:shipmentBatches.filter((row)=>row.exceptions.length).length,
       seriesOrderCount:purchaseOrders.length,
-      activeProductionOrderCount:productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance"].includes(row.status)).length,
-      readyToShipProductionOrderCount:productionOrders.filter((row)=>["completed","completed_with_variance"].includes(row.status)&&row.qc_status==="passed"&&row.remainingToShip>0).length,
+      activeProductionOrderCount:productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length,
+      readyToShipProductionOrderCount:productionOrders.filter((row)=>row.items.some((i:AnyRow)=>stockReadyQty(i,row.qc_status)>i.shippedQty)).length,
       ...transportSummary(visibleBatches,shipmentBatches,transportLegViews),
       salesScopesUpdatedToday:salesScopeStatus.filter((row)=>row.updatedToday).length,
       salesScopesRequired:salesScopeStatus.length,
@@ -658,10 +660,12 @@ async function confirmSalesDay(actor:Actor,payload:AnyRow){
   if(payload.confirmed!==true)throw new HttpError(400,"请确认已核对该日全部销售，包括零销售情况");
   const note=cleanText(payload.note,240);if(note.length<4)throw new HttpError(400,"请填写日报核对依据，至少4个字符");
   const db=database(),idsSql="SELECT id FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND total_qty>0 AND reversed_at IS NULL ORDER BY id";
+  if(await db.prepare("SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?").bind(date,site,channel).first())throw new HttpError(409,"该日期由千易核对完整度，请先处理同步差异；暂不接受手工零销售确认");
   if(await db.prepare('SELECT sku FROM sales_records WHERE site=? AND channel=? AND business_date=? AND qty>0 AND reversed_at IS NULL GROUP BY sku HAVING COUNT(DISTINCT import_id)>1 LIMIT 1').bind(site,channel,date).first())throw new HttpError(409,'该日存在多个批次覆盖同一 SKU，请先核对并修订历史重叠报表，再确认日报完整');
   const rows=await all(idsSql,[site,channel,date]),fingerprint=rows.map(r=>r.id).join('|');
   const key=`coverage|${site}|${channel}|${date}`,timestamp=nowIso(),id=makeId('sale_day');
   await db.batch([
+    guardStatement(db,actor,"千易销售接管核对","NOT EXISTS(SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?)",[date,site,channel]),
     guardStatement(db,actor,"销售日报完整度确认",`COALESCE((SELECT GROUP_CONCAT(id,'|') FROM (${idsSql})), '')=?`,[site,channel,date,fingerprint]),
     db.prepare("UPDATE sales_imports SET report_kind='partial' WHERE site=? AND channel=? AND business_date=? AND report_kind IN ('complete','zero') AND reversed_at IS NULL").bind(site,channel,date),
     db.prepare("INSERT INTO sales_imports(id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind) VALUES(?,?,?,?,?,?,?,0,0,?,?,?) ON CONFLICT(import_key) DO UPDATE SET report_kind=excluded.report_kind,reversed_at=NULL,reversed_by=NULL,reversal_reason='',actor_id=excluded.actor_id,created_at=excluded.created_at,file_name=excluded.file_name").bind(id,key,date,site,channel,note,'日报核对',actor.id,timestamp,rows.length?'complete':'zero'),
@@ -685,6 +689,8 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
   if (importKey.length < 12) throw new HttpError(400, "缺少有效的导入唯一标识");
   const db = database();
   const exists = await db.prepare("SELECT id,reversed_at FROM sales_imports WHERE import_key=?").bind(importKey).first<AnyRow>();
+  const qianyiTakeover = await db.prepare("SELECT start_date FROM qianyi_settings WHERE id=1 AND import_enabled=1").first<AnyRow>();
+  if(!staged&&rows.some(r=>r.qty>0)&&qianyiTakeover?.start_date&&businessDate>=qianyiTakeover.start_date&&await db.prepare("SELECT 1 FROM qianyi_shops WHERE active=1 AND site=? AND channel=? LIMIT 1").bind(site,channel).first())throw new HttpError(409,"该日期已由千易自动接管，请在同步核对中处理差异，避免重复销售和扣库；广告费用仍可单独补录");
   if (exists && !exists.reversed_at) throw new HttpError(409, "该文件或记录已经导入，系统已阻止重复扣库存");
   if(await db.prepare("SELECT id FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND source_batch_ref=? AND reversed_at IS NULL AND id<>?").bind(site,channel,businessDate,sourceBatchRef,staged?.replacesId||"").first()) throw new HttpError(409,"该平台批次或手工凭证号已经导入，系统已阻止重复扣库存");
   const overlap=await all("SELECT DISTINCT sku FROM sales_records WHERE site=? AND channel=? AND business_date=? AND qty>0 AND reversed_at IS NULL AND import_id<>?",[site,channel,businessDate,staged?.replacesId||""]);
@@ -707,6 +713,7 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
       .bind(importId, importKey, businessDate, site, channel, cleanText(payload.fileName, 180),sourceBatchRef, new Set(rows.map(row=>row.sku)).size, totalQty, actor.id, timestamp,reportKind),
   ];
   if(reportKind==="complete")statements.unshift(guardStatement(db,actor,"完整销售日报校验","NOT EXISTS(SELECT 1 FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND total_qty>0 AND reversed_at IS NULL)",[site,channel,businessDate]));
+  if(!staged&&totalQty>0)statements.unshift(guardStatement(db,actor,"千易销售接管核对","NOT EXISTS(SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?)",[businessDate,site,channel]));
   rows.forEach((row) => {
     const setting = settingMap.get(row.sku);
     const name = row.name || cleanText(setting?.name, 120);
@@ -1077,7 +1084,7 @@ async function exportProductionOrder(actor:Actor,payload:AnyRow){
   const document=productionDocument(order,items,purchase||{}),fingerprint=await productionFingerprint(order,items,purchase||{}),receiptId=makeId("export"),timestamp=nowIso();
   await atomicBatch(db,[guardStatement(db,actor,"导出工厂订单","EXISTS(SELECT 1 FROM series_production_orders WHERE id=? AND updated_at=? AND status=?)",[order.id,order.updated_at,order.status]),
     db.prepare("INSERT INTO audit_logs(id,action,entity_type,entity_id,detail_json,actor_id,actor_name,created_at) VALUES(?,'生成工厂订单导出','series_production_order',?,?,?,?,?)").bind(receiptId,order.id,JSON.stringify({fingerprint,skuCount:items.length,plannedQty:document.plannedQty}),actor.id,actor.name,timestamp)]);
-  return Response.json({ok:true,document,purchaseDocument:purchase?.workflow_version===1?factoryPurchaseDocument(parseJson(purchase.quantity_document_json||purchase.document_json,{})):null,exportReceiptId:receiptId});
+  return Response.json({ok:true,document,purchaseDocument:purchase?.workflow_version===1?factoryPurchaseDocument({...parseJson<AnyRow>(purchase.quantity_document_json||purchase.document_json,{}),items:parseJson<AnyRow>(purchase.quantity_document_json||purchase.document_json,{}).items.map((line:AnyRow)=>{const i=items.find((x:AnyRow)=>x.sku===line.sku);return {...line,stockQty:i?.stock_qty||0,companyStockQty:i?.company_stock_qty||0,newProductionQty:i?stockProductionQty(i):line.total,newPurchaseQty:line.total-(i?.company_stock_qty||0)};})}):null,exportReceiptId:receiptId});
 }
 
 async function acceptProductionOrder(actor:Actor,payload:AnyRow){
@@ -1131,17 +1138,18 @@ async function completeProductionOrder(actor:Actor,payload:AnyRow){
   for(const row of Array.isArray(payload.items)?payload.items:[]){const idValue=cleanText(row.id,120),qty=Number(row.producedQty);if(idValue&&Number.isInteger(qty))inputMap.set(idValue,qty);}
   if(sourceItems.some((row)=>!inputMap.has(row.id))) throw new HttpError(400,"请完整填写该系列下所有SKU的完工数量");
   let totalProduced=0;
-  for(const item of sourceItems){const qty=Number(inputMap.get(item.id));if(qty<Number(item.produced_qty||0)||qty>Number(item.planned_qty)*2)throw new HttpError(400,`${item.sku}完工数量不合法`);totalProduced+=qty;}
-  const timestamp=nowIso(),status=totalProduced===Number(order.total_planned_qty)?"completed":"completed_with_variance";
+  for(const item of sourceItems){const qty=Number(inputMap.get(item.id));if(qty<Number(item.produced_qty||0)||qty>stockProductionQty(item)*2)throw new HttpError(400,`${item.sku}完工数量不合法`);totalProduced+=qty;}
+  const timestamp=nowIso(),status=totalProduced===sourceItems.reduce((sum,item)=>sum+stockProductionQty(item),0)?"completed":"completed_with_variance";
   const evidence=parseJson<AnyRow[]>(order.evidence_json,[]);evidence.push({stage:"production_completed",reference:evidenceRef,note,plannedQty:Number(order.total_planned_qty),producedQty:totalProduced,at:timestamp,by:actor.name,role:actor.role});
   const statements=[guardStatement(db,actor,"生产完工状态校验","EXISTS(SELECT 1 FROM series_production_orders WHERE id=? AND status=? AND updated_at=?)",[productionOrderId,order.status,order.updated_at]),...sourceItems.map((item)=>db.prepare("UPDATE series_production_order_items SET produced_qty=?,updated_at=? WHERE id=?").bind(inputMap.get(item.id),timestamp,item.id))];
   statements.push(
     db.prepare("UPDATE series_production_orders SET status=?,total_produced_qty=?,progress_pct=100,qc_status='pending',evidence_json=?,started_at=COALESCE(started_at,created_at),completed_at=?,updated_at=? WHERE id=?").bind(status,totalProduced,JSON.stringify(evidence),timestamp,timestamp,productionOrderId),
     db.prepare("UPDATE series_purchase_orders SET status='awaiting_qc',updated_at=? WHERE id=?").bind(timestamp,order.purchase_order_id),
+    ...await productionStockStatements(db,actor,productionOrderId,timestamp,inputMap),
     audit(actor,"完成系列生产","series_production_order",productionOrderId,{seriesName:order.series_name,plannedQty:order.total_planned_qty,producedQty:totalProduced,status,evidenceRef}),
   );
   await atomicBatch(db,statements);
-  return Response.json({ok:true,status,totalProduced,variance:totalProduced-Number(order.total_planned_qty)});
+  return Response.json({ok:true,status,totalProduced,variance:totalProduced-sourceItems.reduce((sum,i)=>sum+stockProductionQty(i),0)});
 }
 
 async function confirmProductionQc(actor:Actor,payload:AnyRow){
@@ -1157,6 +1165,7 @@ async function confirmProductionQc(actor:Actor,payload:AnyRow){
     guardStatement(db,actor,"生产质检状态校验","EXISTS(SELECT 1 FROM series_production_orders WHERE id=? AND updated_at=? AND qc_status=?)",[order.id,order.updated_at,order.qc_status]),
     db.prepare("UPDATE series_production_orders SET qc_status=?,qc_evidence=?,qc_at=?,qc_by=?,evidence_json=?,updated_at=? WHERE id=?").bind(qcStatus,evidenceRef,timestamp,actor.id,JSON.stringify(evidence),timestamp,productionOrderId),
     db.prepare("UPDATE series_purchase_orders SET status=?,updated_at=? WHERE id=?").bind(decision==="pass"?"ready_to_ship":"qc_rejected",timestamp,order.purchase_order_id),
+    ...await productionStockStatements(db,actor,productionOrderId,timestamp,null,{quality:decision==='pass'?'passed':'rejected',evidence:evidenceRef}),
     audit(actor,decision==="pass"?"生产质检通过":"生产质检不通过","series_production_order",productionOrderId,{evidenceRef,note}),
   ]);
   return Response.json({ok:true,qcStatus});
@@ -1199,8 +1208,8 @@ async function createTransportBatch(actor:Actor,payload:AnyRow){
   const warehouseMap=new Map<string,AnyRow>(warehouseRows.map((row)=>[row.id,row]));
   const incomingByWarehouse=new Map<string,number>();
   for(const source of sourceItems){
-    if(source.qc_status!=="passed") throw new HttpError(409,`${source.sku}所在生产单尚未质检通过`);
-    const input=itemInputs.get(source.id)!,available=Math.max(0,Number(source.produced_qty||0)-(shippedMap.get(source.id)??0));
+    if(stockReadyQty(source,source.qc_status)<=0) throw new HttpError(409,`${source.sku}没有合格的现货或完工数量`);
+    const input=itemInputs.get(source.id)!,available=Math.max(0,stockReadyQty(source,source.qc_status)-(shippedMap.get(source.id)??0));
     if(input.shippedQty>available) throw new HttpError(409,`${source.sku}最多还可发${available}件`);
     const planned=new Map<string,number>();
     for(const row of parseJson<AnyRow[]>(source.allocations_json,[])) planned.set(`${row.site}|${row.channel}`,(planned.get(`${row.site}|${row.channel}`)??0)+Number(row.qty||0));

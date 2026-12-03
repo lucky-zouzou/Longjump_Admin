@@ -129,3 +129,22 @@ test('重新导入失败时保留冲销历史原键与库存，修订后的有�
   assert.equal(f.sqlite.prepare('SELECT import_key FROM sales_imports WHERE id=?').get(importId).import_key,p.importKey);assert.equal(stock(f),10);
  }finally{f.sqlite.close();}
 });
+
+test('千易接管阻止新增手工销量和零日报，保留广告费用与历史纠错',async()=>{
+ const f=systemFixture();try{
+  const p=payload(),{importId}=await (await svc.salesImport(f.users.indonesia,p)).json();
+  f.sqlite.prepare("INSERT INTO qianyi_shops VALUES('TEST-ID','TEST SHOP','印尼','TikTok','IDR',1,'NORMAL',?)").run(day);
+  f.sqlite.prepare('UPDATE qianyi_settings SET import_enabled=1,start_date=?').run(yesterday);
+  await assert.rejects(svc.salesImport(f.users.indonesia,payload()),e=>e.status===409&&/千易/.test(e.message));
+  await assert.rejects(svc.confirmSalesDay(f.users.indonesia,{site:'印尼',channel:'TikTok',businessDate:yesterday,confirmed:true,note:'测试零销售核对'}),e=>e.status===409);
+  await svc.salesImport(f.users.indonesia,payload({rows:[{sku:'BAG-B',qty:0,adCost:10}]}));assert.equal(stock(f),7);
+  await svc.correctSalesImport(f.users.indonesia,{...p,importId,reason:'已有日报纠错',rows:[{sku:'BAG-A',qty:2,amount:200}]});assert.equal(stock(f),8);
+ }finally{f.sqlite.close();}
+});
+test('千易接管在手工导入预检后开启，事务仍阻止重复扣库',async()=>{
+ const f=systemFixture();try{
+  const original=f.db.batch;let intercepted=false;
+  f.db.batch=async statements=>{if(!intercepted){intercepted=true;f.sqlite.prepare("INSERT INTO qianyi_shops VALUES('TEST-ID','TEST SHOP','印尼','TikTok','IDR',1,'NORMAL',?)").run(day);f.sqlite.prepare('UPDATE qianyi_settings SET import_enabled=1,start_date=?').run(yesterday);}return original(statements);};
+  await assert.rejects(svc.salesImport(f.users.indonesia,payload()));assert.equal(stock(f),10);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM sales_records').get().n,0);
+ }finally{f.sqlite.close();}
+});

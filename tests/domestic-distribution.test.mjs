@@ -222,3 +222,14 @@ test('客户付款凭证及复核记录随完整备份还原，原文件可读�
  try{const id=await f.create(),p=await submitPayment(f,id);await f.change(f.users.finance,id,'paymentProofReject',{submissionId:p.id,reason:'TEST 退回核实'});const before=await f.view(id),archive=join(root,'backup.tar');await createBackup({DB:f.db,WHOLESALE_FILES:f.bucket},archive);const manifest=await verifyArchive(archive);assert.ok(manifest.tables.some(t=>t.name==='domestic_payment_submissions'&&t.count===1));assert.equal(manifest.files.length,f.files.size);const target=join(root,'restored');await restoreBackup(archive,target);restored=openDatabase(join(target,'business.sqlite'));assert.deepEqual((await read(restored,f.users.admin)).orders.find(o=>o.id===id),before);const result=await readDomesticFile(restored,fileBucket(join(target,'files')),f.users.admin,p.id);assert.match(await new Response(result.body).text(),/TEST customer transfer/);
  }finally{restored?.sqlite.close();f.sqlite.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('有发货的订单不能删除或取消；备货未发可取消，实物、成本和全站库存不被抹除',async()=>{
+ const {domesticRemovalAction}=await import('../lib/distribution-workflow-view.mjs');const f=domesticFixture();try{
+  const before=f.sqlite.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all();
+  const id=await f.create();await f.contract(id,{mode:'credit'});await f.release(id);await f.pack(id);await f.ship(id,2);
+  for(const [actor,action] of [[f.users.supply,'orderVoid'],[f.users.supply,'orderCancelRequest'],[f.users.admin,'orderCancel']])await assert.rejects(f.change(actor,id,action,{reason:'TEST MUST KEEP SHIPPED'}),/发货|无履约/);
+  const data=await read(f.db,f.users.admin),o=data.orders.find(o=>o.id===id);assert.equal(domesticRemovalAction(o,data.capabilities,data.actor),'');assert.equal(o.fulfillment.shipped,2);
+  const packed=await f.create();await f.contract(packed,{mode:'credit'});await f.pack(packed);await f.change(f.users.admin,packed,'orderCancel',{reason:'TEST CANCEL PACKED ORDER'});assert.equal(f.items(packed)[0].packed_qty,5);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM domestic_packs WHERE order_id=?').get(packed).n,1);
+  assert.deepEqual(f.sqlite.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all(),before);
+ }finally{f.sqlite.close();}
+});

@@ -1,11 +1,11 @@
 /* Navigation owns its height budget. Only the menu body scrolls, on both surfaces. */
 .app-shell .sidebar { padding:18px 14px 0; }
 .app-shell .brand { padding:0 10px 14px; }
-.app-shell .brand-logo { width:112px; }
+.app-shell .brand-logo { width:108px; }
 .app-shell .brand p { margin:7px 0 0; font-size:10px; line-height:1.6; }
 .app-shell .nav { gap:0; padding:14px 0 0; overflow:hidden; }
 .app-shell .nav-search { margin:0 2px; min-height:40px; padding:8px 10px; }
-.nav-toolbar { flex:none; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:42px; padding:6px 10px; color:#9db5bb; font-size:11px; }
+.nav-toolbar { flex:none; display:flex; align-items:center; justify-content:flex-end; gap:8px; min-height:32px; padding:3px 10px; color:#9db5bb; font-size:11px; }
 .nav-toolbar button { padding:5px 0 5px 8px; border:0; background:none; color:#c8e3d9; font-size:11px; }
 .nav-toolbar button:hover { color:white; text-decoration:underline; text-underline-offset:4px; }
 .workspace-navigation-body { display:flex; flex-direction:column; flex:1; min-height:0; }

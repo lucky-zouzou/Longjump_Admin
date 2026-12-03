@@ -3,6 +3,8 @@ import {useEffect,useRef,useState} from "react";
 import {claimReminder,rankedReminderTasks} from "../lib/login-task-reminder.mjs";
 import Icon from "./workspace-icons";
 import "./xiaopin-mascot.css";
+import {BottomSheet} from './mobile-sheet';
+import {useMediaQuery} from './interaction-feedback';
 
 type Task = Record<string,any>;
 type Props = {scope:string;visit:string;name:string;allowed:string[];tasks:Task[];
@@ -26,6 +28,7 @@ function XiaopinMascot() {
 }
 
 export default function LoginTaskReminder({scope,visit,name,allowed,tasks,ready,failed,go}:Props) {
+  const mobile=useMediaQuery('(max-width:760px)'),[preview,setPreview]=useState<Task|null>(null);
   const [phase,setPhase]=useState<"closed"|"open"|"leaving">("closed");
   const reopenButton=useRef<HTMLButtonElement>(null);
   const returnFocus=useRef(false);
@@ -98,7 +101,7 @@ export default function LoginTaskReminder({scope,visit,name,allowed,tasks,ready,
       <div className="overview-task-list">
         {(showAll?list:list.slice(0,3)).map((task,i)=><button className={`overview-task ${task.level}`} type="button"
           key={JSON.stringify([task.tab,task.entity,task.view,task.month,task.title,i])}
-          onClick={()=>{if(go(task.tab,task)){setShowAll(false);setPhase("closed");}}}>
+          onClick={()=>{if(mobile){setPreview(task);return;}if(go(task.tab,task)){setShowAll(false);setPhase("closed");}}}>
           <span className="task-mark"><Icon name={task.tab}/></span>
           <span className="task-copy"><strong>{task.title}</strong><span>{task.detail}</span></span>
           {task.level==="red" && <span className="task-priority">优先处理</span>}<Icon name="arrow"/>
@@ -107,5 +110,6 @@ export default function LoginTaskReminder({scope,visit,name,allowed,tasks,ready,
       {list.length>3 && <button className="overview-link" type="button" aria-expanded={showAll}
         onClick={()=>setShowAll(!showAll)}>{showAll?"只看前三项":`看全部 ${list.length} 项待办`}</button>}
     </div>}
+    {preview&&<BottomSheet title={preview.title} onClose={()=>setPreview(null)}><div className="lj-task-detail">{preview.level==='red'&&<span className="task-priority">优先处理</span>}<p>{preview.detail}</p><button type="button" className="btn primary" onClick={()=>{if(go(preview.tab,preview)){setPreview(null);setShowAll(false);setPhase('closed');}}}>前往处理</button></div></BottomSheet>}
   </section>;
 }

@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useState} from 'react';
 import './connections.css';
+import QianyiConnection from './qianyi-connection';
 type Row=Record<string,any>;
 const names:Row={shop:'TikTok Shop',ads:'TikTok 广告'};
 const states:Row={connected:'已授权',expired:'需重新授权',error:'读取未完成',disconnected:'已断开',reconnect:'需重新授权',configuration:'配置待检查'};
@@ -22,7 +23,8 @@ export default function Connections(){
  }
  async function showDetail(a:Row){setBusy(a.id);setError('');try{const r=await fetch('/api/connections?account='+encodeURIComponent(a.id),{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setDetail({...d,account:a});}catch(e){setError((e as Error).message);}finally{setBusy('');}}
  async function refresh(){setBusy('refresh');setError('');try{await load();}catch(e){setError((e as Error).message);}finally{setBusy('');}}
- return <div className="connections"><header className="cn-head"><div><p className="cn-eyebrow">LOONG JUMP · 数据连接</p><h1>连接与授权</h1><p>把店铺与广告数据接进来，让每一步判断都有出处。</p></div><button className="btn" disabled={!!busy} onClick={()=>void refresh()}>刷新状态</button></header>
+ return <div className="connections"><header className="cn-head"><div><h1>连接与授权</h1></div><button className="btn" disabled={!!busy} onClick={()=>void refresh()}>刷新状态</button></header>
+  <QianyiConnection manage/>
   {error&&<p className="cn-alert" role="alert">{error}</p>}{notice&&<p className="cn-note" role="status">{notice}</p>}
   {!data?<p role="status">{error?'请检查服务后刷新重试。':'正在检查连接状态…'}</p>:<>
    <div className="cn-cards">{data.configuration.map((c:Row)=>{
@@ -32,7 +34,7 @@ export default function Connections(){
      <div className="cn-card-foot"><span>{c.ready?'授权后选择账户读取数据':'官方应用资料准备好后，即可授权'}</span><button className={'btn '+(c.ready?'primary':'')} disabled={!!busy} onClick={()=>c.ready?void act({action:'authorize',provider:c.provider}):setSetup(true)}>{busy===c.provider?'正在连接…':c.ready?'前往官方授权':'查看接入准备'}</button></div>
     </section>;
    })}</div>
-   <div className="cn-boundary"><span aria-hidden="true">✓</span><p>当前仅做数据读取。保留店铺、国家和币种，先核对再入账。连接数据暂不覆盖手工报表，也不会自动调整库存、补货或广告投放。</p></div>
+   <div className="cn-boundary"><span aria-hidden="true">✓</span><p>TikTok 直连用于读取店铺与广告数据，暂不写入销售和库存。千易自动日报由上方的接管设置管理。</p></div>
    <section className="cn-accounts"><div className="cn-section-head"><h2>已授权店铺与广告账户 <span>{data.accounts.length}</span></h2><a href="?page=agent-pilot">查看单店 Agent →</a></div>
     {!data.accounts.length?<div className="cn-empty"><span aria-hidden="true">⇄</span><h3>第一条数据，从连接开始</h3><p>先完成官方应用配置，再用店铺或广告账号授权。连接成功后，这里会列出真实账号和读取结果。</p><ol><li><b>1</b>准备官方应用</li><li><b>2</b>确认授权账号</li><li><b>3</b>读取并核对数据</li></ol><p className="cn-muted">马来西亚店铺与印尼店铺分别识别，不会自动混入印尼 Agent 试点。</p></div>:
     <div className="cn-account-list">{data.accounts.map((a:Row)=><article key={a.id} className="cn-account"><div className="cn-account-heading"><div><span className="cn-muted">{names[a.provider]} · {regions[a.region]||a.region||'地区未返回'}</span><h3>{a.name}</h3><p className="cn-id">账号编号 {a.externalId}</p></div><span className={'cn-badge '+(a.status==='connected'?'ok':'')}>{a.busy?'正在读取':states[a.status]||a.status}</span></div>

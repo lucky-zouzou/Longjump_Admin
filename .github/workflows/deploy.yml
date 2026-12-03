@@ -117,6 +117,14 @@ jobs:
             printf '%s' "$FEISHU_ATTENDANCE_CREDENTIALS" | ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 'cd /root/loong-jump-v17 && python3 scripts/configure-feishu-credentials.py'
           fi
 
+      - name: Configure optional Qianyi read-only credentials
+        env:
+          QIANYI_CREDENTIALS: ${{ secrets.QIANYI_CREDENTIALS }}
+        run: |
+          if [ -n "$QIANYI_CREDENTIALS" ]; then
+            printf '%s' "$QIANYI_CREDENTIALS" | ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 'cd /root/loong-jump-v17 && python3 scripts/configure-qianyi-credentials.py'
+          fi
+
       - name: Activate verified image without compiling on production
         timeout-minutes: 5
         run: |
