@@ -658,10 +658,12 @@ async function confirmSalesDay(actor:Actor,payload:AnyRow){
   if(payload.confirmed!==true)throw new HttpError(400,"请确认已核对该日全部销售，包括零销售情况");
   const note=cleanText(payload.note,240);if(note.length<4)throw new HttpError(400,"请填写日报核对依据，至少4个字符");
   const db=database(),idsSql="SELECT id FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND total_qty>0 AND reversed_at IS NULL ORDER BY id";
+  if(await db.prepare("SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?").bind(date,site,channel).first())throw new HttpError(409,"该日期由千易核对完整度，请先处理同步差异；暂不接受手工零销售确认");
   if(await db.prepare('SELECT sku FROM sales_records WHERE site=? AND channel=? AND business_date=? AND qty>0 AND reversed_at IS NULL GROUP BY sku HAVING COUNT(DISTINCT import_id)>1 LIMIT 1').bind(site,channel,date).first())throw new HttpError(409,'该日存在多个批次覆盖同一 SKU，请先核对并修订历史重叠报表，再确认日报完整');
   const rows=await all(idsSql,[site,channel,date]),fingerprint=rows.map(r=>r.id).join('|');
   const key=`coverage|${site}|${channel}|${date}`,timestamp=nowIso(),id=makeId('sale_day');
   await db.batch([
+    guardStatement(db,actor,"千易销售接管核对","NOT EXISTS(SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?)",[date,site,channel]),
     guardStatement(db,actor,"销售日报完整度确认",`COALESCE((SELECT GROUP_CONCAT(id,'|') FROM (${idsSql})), '')=?`,[site,channel,date,fingerprint]),
     db.prepare("UPDATE sales_imports SET report_kind='partial' WHERE site=? AND channel=? AND business_date=? AND report_kind IN ('complete','zero') AND reversed_at IS NULL").bind(site,channel,date),
     db.prepare("INSERT INTO sales_imports(id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind) VALUES(?,?,?,?,?,?,?,0,0,?,?,?) ON CONFLICT(import_key) DO UPDATE SET report_kind=excluded.report_kind,reversed_at=NULL,reversed_by=NULL,reversal_reason='',actor_id=excluded.actor_id,created_at=excluded.created_at,file_name=excluded.file_name").bind(id,key,date,site,channel,note,'日报核对',actor.id,timestamp,rows.length?'complete':'zero'),
@@ -685,6 +687,8 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
   if (importKey.length < 12) throw new HttpError(400, "缺少有效的导入唯一标识");
   const db = database();
   const exists = await db.prepare("SELECT id,reversed_at FROM sales_imports WHERE import_key=?").bind(importKey).first<AnyRow>();
+  const qianyiTakeover = await db.prepare("SELECT start_date FROM qianyi_settings WHERE id=1 AND import_enabled=1").first<AnyRow>();
+  if(!staged&&rows.some(r=>r.qty>0)&&qianyiTakeover?.start_date&&businessDate>=qianyiTakeover.start_date&&await db.prepare("SELECT 1 FROM qianyi_shops WHERE active=1 AND site=? AND channel=? LIMIT 1").bind(site,channel).first())throw new HttpError(409,"该日期已由千易自动接管，请在同步核对中处理差异，避免重复销售和扣库；广告费用仍可单独补录");
   if (exists && !exists.reversed_at) throw new HttpError(409, "该文件或记录已经导入，系统已阻止重复扣库存");
   if(await db.prepare("SELECT id FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND source_batch_ref=? AND reversed_at IS NULL AND id<>?").bind(site,channel,businessDate,sourceBatchRef,staged?.replacesId||"").first()) throw new HttpError(409,"该平台批次或手工凭证号已经导入，系统已阻止重复扣库存");
   const overlap=await all("SELECT DISTINCT sku FROM sales_records WHERE site=? AND channel=? AND business_date=? AND qty>0 AND reversed_at IS NULL AND import_id<>?",[site,channel,businessDate,staged?.replacesId||""]);
@@ -707,6 +711,7 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
       .bind(importId, importKey, businessDate, site, channel, cleanText(payload.fileName, 180),sourceBatchRef, new Set(rows.map(row=>row.sku)).size, totalQty, actor.id, timestamp,reportKind),
   ];
   if(reportKind==="complete")statements.unshift(guardStatement(db,actor,"完整销售日报校验","NOT EXISTS(SELECT 1 FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND total_qty>0 AND reversed_at IS NULL)",[site,channel,businessDate]));
+  if(!staged&&totalQty>0)statements.unshift(guardStatement(db,actor,"千易销售接管核对","NOT EXISTS(SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?)",[businessDate,site,channel]));
   rows.forEach((row) => {
     const setting = settingMap.get(row.sku);
     const name = row.name || cleanText(setting?.name, 120);

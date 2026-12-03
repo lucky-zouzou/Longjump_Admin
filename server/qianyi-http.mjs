@@ -1,0 +1,22 @@
+import {qianyiError} from './qianyi-client.mjs';
+export function createQianyiHandler(service,origin){return async(req,res,user)=>{
+ res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json; charset=utf-8');
+ const send=(s,b)=>{res.writeHead(s);res.end(JSON.stringify(b));};
+ try{
+  if(!user)throw qianyiError(401,'请先登录');
+  if(req.method==='GET')return send(200,service.status(user));
+  if(req.method!=='POST')throw qianyiError(405,'请求方式不支持');
+  if(req.headers.origin!==origin)throw qianyiError(403,'请求来源无效');
+  let text='';for await(const chunk of req){text+=chunk;if(Buffer.byteLength(text)>8192)throw qianyiError(413,'请求过大');}
+  let input;try{input=JSON.parse(text);}catch{throw qianyiError(400,'请求格式无效');}
+  if(input.action==='configure')return send(200,service.configure(user,input));
+  if(input.action==='sync'){
+   if(!service.status(user).admin)throw qianyiError(403,'仅管理员可以发起同步');
+   // sync validates and creates its persisted run before its first network await.
+   const result=service.sync(user,{date:input.date});
+   const state=service.status(user);if(!state.running)return send(200,await result);
+   void result.catch(()=>{});return send(202,state);
+  }
+  throw qianyiError(400,'不支持的操作');
+ }catch(e){send(e.status||503,{error:e.status?e.message:'千易同步暂不可用，请检查服务状态',code:e.code||'UNAVAILABLE'});}
+};}

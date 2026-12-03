@@ -1,0 +1,9 @@
+services:
+  app:
+    environment:
+      LOONGJUMP_QIANYI_CREDENTIALS_FILE: /run/secrets/qianyi_credentials
+    secrets:
+      - qianyi_credentials
+secrets:
+  qianyi_credentials:
+    file: ./secrets/qianyi/credentials.json

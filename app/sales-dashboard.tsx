@@ -1,4 +1,5 @@
 "use client";
+import QianyiConnection from './qianyi-connection';
 import SkuLabel from './sku-label';
 
 import {useEffect,useMemo,useState} from 'react';
@@ -54,6 +55,7 @@ export default function SalesDashboard({actor,refreshToken}:{actor:Row;refreshTo
       <div className="report-filters"><label>开始日期<input type="date" value={filters.from} max={filters.to} onChange={e=>setFilters({...filters,from:e.target.value,range:''})}/></label><label>结束日期<input type="date" value={filters.to} min={filters.from} max={today()} onChange={e=>setFilters({...filters,to:e.target.value,range:''})}/></label><label>站点<select disabled={actor.role==='运营'} value={filters.site} onChange={e=>setFilters({...filters,site:e.target.value})}><option value="">全部可见站点</option>{Object.keys(SITE_CURRENCIES).map(s=><option key={s}>{s}</option>)}</select></label><label>渠道<select disabled={actor.role==='运营'} value={filters.channel} onChange={e=>setFilters({...filters,channel:e.target.value})}><option value="">全部渠道</option>{['TikTok','Shopee','线下分销'].map(s=><option key={s}>{s}</option>)}</select></label></div>
       {report?.filters.windows&&<p>{report.filters.windows.map((w:Row)=>w.site+' '+w.start+' 至 '+w.end).join('；')}</p>}<div className="report-actions">{actor.role!=='工厂'&&<label>人民币口径 <select value={filters.fxMode} onChange={e=>setFilters({...filters,fxMode:e.target.value})}><option value="financial">财务核定 / 已关账快照</option><option value="reference">最新参考汇率估算</option></select></label>}{[{label:'近7个完整日',from:salesWindow(filters.site||'马来西亚').start,to:salesWindow(filters.site||'马来西亚').end},{label:'近30天',from:ago(29)},{label:'本月',from:`${today().slice(0,7)}-01`}].map(r=><button className="btn" key={r.label} onClick={()=>setFilters({...filters,from:r.from,to:r.to||today(),range:r.label==='近7个完整日'?'last7':''})}>{r.label}</button>)}<button className="btn" disabled={loading} onClick={()=>setRetry(retry+1)}>刷新</button><button className="btn" disabled={!report||exporting} onClick={exportReport}>{exporting?'正在导出…':'导出完整看板'}</button></div>
     </Panel>
+    {['管理员','财务','运营','运营主管'].includes(actor.role)&&<QianyiConnection/>}
     {loading&&<p className="notice info" role="status">{report?"正在更新，当前展示上次成功汇总的数据…":"正在汇总销售数据…"}</p>}{error&&<p className="notice warn" role="alert">{error}</p>}
     {report&&(actor.role==='工厂'?<FactorySalesReport report={report}/>:<>
       <SalesCnySummary report={report}/>
