@@ -6,7 +6,7 @@ export const businessActions=sqliteTable('business_actions',{
  dueAt:text('due_at').notNull(),reviewAt:text('review_at').notNull(),executedAt:text('executed_at'),executedCutoff:text('executed_cutoff'),resolvedAt:text('resolved_at'),reopenCount:integer('reopen_count').notNull().default(0),openedAt:text('opened_at').notNull(),updatedAt:text('updated_at').notNull(),version:integer('version').notNull().default(1),
 },t=>[uniqueIndex('idx_business_actions_scope').on(t.site,t.channel,t.sku,t.kind),index('idx_business_actions_owner').on(t.ownerId,t.status,t.dueAt),
  index('idx_business_action_open_tasks').on(t.site,t.channel,t.status,t.ownerId,t.collaboratorsJson,t.dueAt,t.reviewAt,
-   t.everActive,t.executedAt,sql`json_extract(${t.snapshotJson},'$.condition')`).where(sql`${t.status}<>'resolved'`)]);
+   t.everActive,t.executedAt,sql`json_extract(${t.snapshotJson},'$.condition')`,t.id,t.sku).where(sql`${t.status}<>'resolved'`)]);
 export const businessActionFinance=sqliteTable('business_action_finance',{
  id:text('id').primaryKey(),site:text('site').notNull(),channel:text('channel').notNull(),sku:text('sku').notNull(),startDate:text('start_date').notNull(),endDate:text('end_date').notNull(),basisHash:text('basis_hash').notNull(),dataJson:text('data_json').notNull(),source:text('source').notNull(),actorId:text('actor_id').notNull(),createdAt:text('created_at').notNull(),
 },t=>[index('idx_business_action_finance_scope').on(t.site,t.channel,t.sku,t.startDate,t.endDate)]);
