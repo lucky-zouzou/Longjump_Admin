@@ -1,4 +1,6 @@
 "use client";
+import {SuccessMark,WorkspaceSkeleton,PendingStatus} from './interaction-feedback';
+import ContextHelp from './context-help';
 import ForecastEvidence from './forecast-evidence';
 import {createElement} from 'react';
 import {assistantName,wakeQuestion} from '../lib/employee-wake.mjs';
@@ -13,15 +15,19 @@ import LoginTaskReminder from "./login-task-reminder";
 import {forgetTabReminder} from "../lib/login-task-reminder.mjs";
 import WorkspaceIcon from "./workspace-icons";
 import WorkspaceNavigationScroll from "./workspace-navigation-scroll";
+import WorkspaceAreaTabs from "./workspace-area-tabs";
+import {workspaceNavigation,resolveWorkspace,searchWorkspaceEntries,mobileWorkspaces,workspaceTaskCounts} from "../lib/workspace-navigation.mjs";
 import {WorkspaceGuard,useWorkspaceRoute,useVisibleRefresh} from "./workspace-hooks";
-import {personalWorkplaceEntries,workplaceSection} from "../lib/role-workplace.mjs";
-import {NAV_GROUPS,mobileModules,hasIndependentLedger,workspaceUrl} from "../lib/workspace-model.mjs";
+import {workplaceSection} from "../lib/role-workplace.mjs";
+import {hasIndependentLedger,workspaceUrl} from "../lib/workspace-model.mjs";
 import {createWorkspaceLoader} from "../lib/workspace-loader.mjs";
 import {parseWorkspaceResponse} from "../lib/workspace-response.mjs";
 const InboundReceipts=lazy(()=>import("./inbound-receipts"));
 const BusinessReviews=lazy(()=>import("./business-reviews"));
 const SalesAdSpend=lazy(()=>import("./sales-ad-spend"));
+const FinanceSalesDashboard=lazy(()=>import("./finance-sales-dashboard"));
 const SalesDashboard=lazy(()=>import("./sales-dashboard"));
+const ChannelStockTransfers=lazy(()=>import("./channel-stock-transfers"));
 const InventoryCountReview=lazy(()=>import("./inventory-count-review"));
 import type {CountRequest} from "./inventory-count-review";
 import {SITE_CURRENCIES,SALES_CURRENCIES} from "../lib/sales-data.mjs";
@@ -29,6 +35,8 @@ import {SITE_CURRENCIES,SALES_CURRENCIES} from "../lib/sales-data.mjs";
 const TableImport=lazy(()=>import("./table-import"));
 const MonthlyDemandEditor=lazy(()=>import("./monthly-demand-editor"));
 const MonthlyApprovals=lazy(()=>import("./monthly-approvals"));
+const ExecutionFinance=lazy(()=>import("./execution-finance"));
+const FactoryStock=lazy(()=>import("./factory-stock"));
 const FactoryDocuments=lazy(()=>import("./factory-documents"));
 const PurchasePreparation=lazy(()=>import("./factory-documents").then(m=>({default:m.PurchasePreparation})));
 import './factory-documents.css';
@@ -107,8 +115,8 @@ type Act = (action:string,payload:Row,success:string,onError?:(message:string)=>
 const navItems = [
   ["connections","连接与授权","⇄"],
   ["agent-pilot","单店 Agent 试运行","◎"],
-  ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
-  ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["fulfillment","系列采购生产","▥"], ["production-tracking","生产动态","◉"], ["batches","海运批次","⇢"],
+  ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
+  ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["execution-finance","资金与采购执行","▦"], ["factory-stock","工厂成品仓","▦"], ["fulfillment","系列采购生产","▥"], ["production-tracking","生产动态","◉"], ["batches","海运批次","⇢"],
   ["master","主数据","⌘"], ["audit","审计日志","◷"], ["permissions","权限测试","⊙"],
 ];
 const fmt = (value:unknown) => Number(value || 0).toLocaleString("zh-CN");
@@ -143,14 +151,39 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const [more,setMore]=useState(false);
   const [assistant,setAssistant]=useState<{question:string;scope:string}|null>(null);
   const [navQuery,setNavQuery]=useState("");
-  const [collapsedGroups,setCollapsedGroups]=useState<Record<string,boolean>>(()=>Object.fromEntries(NAV_GROUPS.map(group=>[group.label,true])));
+  const searchRequested=useRef(false);
   useEffect(()=>{
-    const personal=selectedTab==="attendance"&&!['management','approvals'].includes(route.view||"")||selectedTab==="finance-workbench"&&['advertising','advertising-trend'].includes(route.view||"");
-    if(personal)return;
-    const group=NAV_GROUPS.find(g=>g.keys.includes(selectedTab));if(group)setCollapsedGroups(old=>({...old,[group.label]:false}));
-  },[selectedTab,route.view]);
-  useEffect(()=>{if(!more)return;const close=(event:KeyboardEvent)=>{if(event.key==="Escape")setMore(false);};window.addEventListener("keydown",close);return()=>window.removeEventListener("keydown",close);},[more]);
-  const setTab=(page:string,task:Row={})=>{const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){setMore(false);setNavQuery("");}return moved;};
+    const focusSearch=()=>document.querySelector<HTMLInputElement>(window.matchMedia('(max-width:760px)').matches?'.mobile-more .nav-search input':'.sidebar .nav-search input')?.focus();
+    const shortcut=(event:KeyboardEvent)=>{
+      if(event.isComposing||document.querySelector('dialog[open],[role="dialog"][aria-modal="true"]'))return;
+      const typing=event.target instanceof HTMLElement&&(event.target.isContentEditable||event.target.matches('input,select,textarea'));
+      if(((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k')||(event.key==='/'&&!typing&&!event.metaKey&&!event.ctrlKey&&!event.altKey)){
+        event.preventDefault();
+        if(window.matchMedia('(max-width:760px)').matches){searchRequested.current=true;setMore(true);if(more)focusSearch();}
+        else focusSearch();
+      }
+    };
+    if(more&&searchRequested.current){focusSearch();searchRequested.current=false;}
+    window.addEventListener('keydown',shortcut);return()=>window.removeEventListener('keydown',shortcut);
+  },[more]);
+  useEffect(()=>{
+    if(!more)return;
+    const mobile=window.matchMedia('(max-width:760px)'),resize=()=>{if(!mobile.matches)setMore(false);};
+    mobile.addEventListener('change',resize);
+    const previous=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const dialog=document.querySelector<HTMLElement>('.mobile-more');
+    dialog?.querySelector<HTMLInputElement>('.nav-search input')?.focus();
+    const keydown=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'){event.preventDefault();setMore(false);}
+      if(event.key!=='Tab'||!dialog)return;
+      const controls=Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,[tabindex="0"]')).filter(el=>el.getClientRects().length);
+      const first=controls[0],last=controls[controls.length-1];
+      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+      else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+    };
+    window.addEventListener('keydown',keydown);return()=>{window.removeEventListener('keydown',keydown);mobile.removeEventListener('change',resize);previous?.focus();};
+  },[more]);
+  const setTab=(page:string,task:Row={})=>{const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
   const loader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
   if(!loader.current)loader.current=createWorkspaceLoader(readWorkspace);
   const taskLoader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
@@ -159,9 +192,11 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const resolvedHome=useRef("");
   const requestGeneration=useRef(0);
   const [data,setData] = useState<Snapshot|null>(null);
+  const [workplaceAccess,setWorkplaceAccess]=useState<{scope:string;access:Row}|null>(null);
   const [loading,setLoading] = useState(true);
   const [busy,setBusy] = useState(false);
   const [toast,setToast] = useState("");
+  const [toastKind,setToastKind]=useState<"success"|"error">("success");
   const [connectionError,setConnectionError]=useState(""),[lastSync,setLastSync]=useState("");
 
   const refresh = useCallback(async (force=false) => {
@@ -224,16 +259,16 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   },[route.entity,route.page,data?.module]);
 
   const act = useCallback(async (action:string,payload:Row,success:string,onError?:(message:string)=>void) => {
-    setBusy(true);
+    setBusy(true);setToast("");
     try {
       const response = await fetch("/api/system", { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({action,...payload}), signal:AbortSignal.timeout(20000) });
       const result = await parseResponse(response);
-      setToast(success);
+      setToastKind("success");setToast(success);
       try { await refresh(true); } catch { setToast(`${success}；列表刷新失败，请刷新页面查看最新结果，勿重复提交`); }
       return result;
     } catch (error) {
       const message=error instanceof Error&&error.name==="TimeoutError"?"请求超时，尚未确认结果；请刷新页面核对该单状态，勿重复提交":error instanceof Error ? error.message : "操作失败";
-      setToast(message);onError?.(message);
+      setToastKind("error");setToast(message);onError?.(message);
       return null;
     } finally { setBusy(false); }
   },[refresh]);
@@ -252,9 +287,9 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       anchor.download=`LOONG-JUMP-全量备份-${localDate()}.tar`;
       anchor.click();
       URL.revokeObjectURL(url);
-      setToast("数据库和凭证原文件完整备份已导出");
+      setToastKind("success");setToast("数据库和凭证原文件完整备份已导出");
     } catch(error) {
-      setToast(error instanceof Error?error.message:"备份导出失败");
+      setToastKind("error");setToast(error instanceof Error?error.message:"备份导出失败");
     }
   },[]);
 
@@ -270,46 +305,37 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const actor=data.actor;
   const roleNav=navigationForActor(actor);
   const tab=roleNav.includes(selectedTab)?selectedTab:roleNav[0];
-  const visibleNav = navItems.filter(([key]) => roleNav.includes(key)&&key!=="after-sales"&&(key!=="attendance"||["管理员","运营主管"].includes(actor.role)||(data.myTasks||[]).some((task:Row)=>task.tab==="attendance")));
-  const personalEntries=personalWorkplaceEntries(actor);
   const workSection=workplaceSection(actor,tab,route.view||"");
-  const activePersonal=personalEntries.find(entry=>entry.page===tab&&entry.view===workSection);
-  const personalNav=personalEntries.filter(entry=>`${entry.label} ${entry.page==="attendance"?"飞书":""} ${entry.view}`.toLowerCase().includes(navQuery.trim().toLowerCase()));
-  const taskCount=(key:string)=>key==="overview"?data.myTasks.length:data.myTasks.filter(task=>task.tab===key).length;
-  const taskBadge=(key:string)=>taskCount(key)>0?<span className="nav-task-count" aria-label={`${taskCount(key)}项待办`}>{taskCount(key)>99?"99+":taskCount(key)}</span>:null;
+  const areas=workspaceNavigation(actor,data.myTasks||[],workplaceAccess?.scope===actorScope(actor)?workplaceAccess.access:{});
+  const {area:activeArea,entry:activeEntry}=resolveWorkspace(areas,actor,{page:tab,view:route.view});
+  const searchResults=searchWorkspaceEntries(areas,navQuery) as Array<(typeof areas)[number]['entries'][number]&{areaLabel:string}>;
+  const areaCounts=workspaceTaskCounts(areas,actor,data.myTasks||[]);
+  const taskBadge=(areaId:string)=>areaCounts[areaId]>0?<span className="nav-task-count" aria-label={`${areaCounts[areaId]}项待办`}>{areaCounts[areaId]>99?"99+":areaCounts[areaId]}</span>:null;
   const shellT=(key:string)=>translateWholesale(["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)?wholesaleLocale.language:"zh",key);
-
-  const navLabel=(key:string,label:string)=>shellT(key==="sales"?(actor.role==="运营"?"每日销售导入":"销售看板"):key==="attendance"?"出勤记录与审批":key==="finance-workbench"?(["管理员","财务","运营主管"].includes(actor.role)?"审批与费用":"费用申请与进度"):label);
-  const activeItem=visibleNav.find(([key])=>key===tab);
-  const activeGroup=NAV_GROUPS.find(group=>group.keys.includes(tab));
-  const filteredNav=visibleNav.filter(([key,label])=>`${navLabel(key,label)} ${label} ${key} ${key==="attendance"?"打卡 签到 签退 请假":key==="finance-workbench"?"广告申请 广告趋势 预算 费用":""}`.toLowerCase().includes(navQuery.trim().toLowerCase()));
+  const currentTitle=activeEntry?.label||navItems.find(([key])=>key===tab)?.[1]||"工作台";
+  const mobileAreas=mobileWorkspaces(areas,actor.role,activeArea?.id);
+  const openArea=(area:typeof activeArea)=>{const target=area.id===activeArea?.id&&activeEntry?activeEntry:area.entries[0];return setTab(target.page,{view:target.view});};
   const wake= wakeQuestion(navQuery);
   const openAssistant=(question="")=>{setMore(false);setNavQuery("");setAssistant({question,scope:actorScope(actor)});};
   const reminder=<LoginTaskReminder key={JSON.stringify([actorScope(actor),identity.loginVisit,tab])}
     scope={actorScope(actor)} visit={identity.loginVisit} name={actor.name} allowed={roleNav} tasks={data.myTasks}
     ready={data.module===selectedTab && !data.tasksDeferred && !connectionError} failed={Boolean(connectionError)}
     go={setTab}/>;
-  const shownGroups=NAV_GROUPS.filter(group=>filteredNav.some(([key])=>group.keys.includes(key)));
-  const groupsExpanded=shownGroups.some(group=>!collapsedGroups[group.label]);
   const navigation=(surface:string)=><>
-    <div className="nav-search"><WorkspaceIcon name="search"/><input aria-label={shellT("搜索工作区")} placeholder={shellT("搜索工作区")} value={navQuery} onChange={event=>setNavQuery(event.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229&&wake!==null){e.preventDefault();openAssistant(wake);}}}/>{navQuery&&<button aria-label={shellT("清除搜索")} onClick={()=>setNavQuery("")}><WorkspaceIcon name="close"/></button>}</div>
-    <div className="nav-toolbar"><span>{shellT("工作区导航")}</span>{!navQuery.trim()&&shownGroups.length>0&&<button type="button" onClick={()=>setCollapsedGroups(Object.fromEntries(NAV_GROUPS.map(group=>[group.label,groupsExpanded])))}>{shellT(groupsExpanded?"收起分组":"展开分组")}</button>}</div>
-    <WorkspaceNavigationScroll activeKey={`${tab}:${workSection}:${Boolean(collapsedGroups[activeGroup?.label||""])}`} query={navQuery} t={shellT}>
-    {personalNav.length>0&&<div className="nav-group nav-personal-work"><div className="nav-personal-title">{shellT("我的工作")}<small>{shellT(actor.role)}</small></div>{personalNav.map(entry=><button key={entry.view} className={classNames("nav-button",activePersonal?.view===entry.view&&"active")} aria-current={activePersonal?.view===entry.view?"page":undefined} onClick={()=>setTab(entry.page,{view:entry.view})}><span className="nav-icon"><WorkspaceIcon name={entry.icon}/></span><span className="nav-label">{shellT(entry.label)}</span></button>)}</div>}
-
-    <div className="nav-sections">{shownGroups.map((group,index)=>{
-      const expanded=Boolean(navQuery.trim())||!collapsedGroups[group.label];
-      const groupId=`nav-${surface}-${index}`;
-      return <div className="nav-group" key={group.label}><button className="nav-group-toggle" aria-expanded={expanded} aria-controls={groupId} onClick={()=>setCollapsedGroups(old=>({...old,[group.label]:!old[group.label]}))} disabled={Boolean(navQuery.trim())}><span>{shellT(group.label)}</span><WorkspaceIcon name="chevron"/></button>
-        <div id={groupId} hidden={!expanded}>{filteredNav.filter(([key])=>group.keys.includes(key)).map(([key,label])=><button key={key} className={classNames("nav-button",tab===key&&!activePersonal&&"active")} aria-current={tab===key&&!activePersonal?"page":undefined} onClick={()=>setTab(key,{view:key==="attendance"?"management":key==="finance-workbench"?(["管理员","财务","运营主管"].includes(actor.role)?"advertising-approvals":"expenses"):""})}><span className="nav-icon"><WorkspaceIcon name={key}/></span><span className="nav-label">{navLabel(key,label)}</span>{taskBadge(key)}</button>)}</div></div>;
-    })}{wake!==null?<button className="nav-button" onClick={()=>openAssistant(wake)}>询问{assistantName} ↗</button>:!filteredNav.length&&!personalNav.length&&<div className="nav-no-results">{shellT("没有匹配的工作区")}<button onClick={()=>setNavQuery("")}>{shellT("清除搜索")}</button></div>}</div>
+    <div className="nav-search"><WorkspaceIcon name="search"/><input aria-label={shellT("搜索工作区")} placeholder={shellT("搜索功能")} value={navQuery} onChange={event=>setNavQuery(event.target.value)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();setNavQuery("");}if(e.key==="Enter"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){if(wake!==null){e.preventDefault();openAssistant(wake);}else if(navQuery.trim()&&searchResults.length===1){e.preventDefault();setTab(searchResults[0].page,{view:searchResults[0].view});}}}}/>{navQuery&&<button aria-label={shellT("清除搜索")} onClick={()=>setNavQuery("")}><WorkspaceIcon name="close"/></button>}</div>
+    <WorkspaceNavigationScroll activeKey={`${activeArea?.id}:${activeEntry?.id}`} query={navQuery} t={shellT}>
+     <div className="workspace-area-nav" data-surface={surface}>{navQuery.trim()?<>
+      <p className="workspace-search-count" role="status">{shellT("搜索结果")} · {searchResults.length}</p>
+      {searchResults.map(entry=><button key={entry.id} className={classNames("nav-button workspace-search-result",activeEntry?.id===entry.id&&"active")} aria-current={activeEntry?.id===entry.id?'page':undefined} onClick={()=>setTab(entry.page,{view:entry.view})}><span className="nav-label">{shellT(entry.label)}<small>{shellT(entry.areaLabel)}</small></span></button>)}
+      {wake!==null?<button className="nav-button" onClick={()=>openAssistant(wake)}>询问{assistantName}</button>:!searchResults.length&&<div className="nav-no-results">{shellT("没有匹配的工作区")}<button onClick={()=>setNavQuery("")}>{shellT("清除搜索")}</button></div>}
+     </>:areas.map(area=><button key={area.id} className={classNames("nav-button",activeArea?.id===area.id&&"active")} aria-current={activeArea?.id===area.id?'page':undefined} onClick={()=>openArea(area)}><span className="nav-icon"><WorkspaceIcon name={area.icon}/></span><span className="nav-label">{shellT(area.label)}</span>{taskBadge(area.id)}</button>)}</div>
     </WorkspaceNavigationScroll>
   </>;
 
   return <SkuImagesProvider key={`${actor.id}|${actor.role}|${actor.site}|${actor.channel}`} role={actor.role}><div className="app-shell" data-workspace={tab} lang={["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)&&wholesaleLocale.language==="id"?"id":"zh-CN"}>
     <a className="workspace-skip" href="#workspace-content">{shellT("跳到工作内容")}</a>
     <aside className="sidebar">
-      <div className="brand"><img className="brand-logo" src="/loong-jump-logo-white.png" alt="LOONG JUMP"/><p>{shellT("品牌出海供应链控制塔")}</p></div>
+      <div className="brand"><img className="brand-logo" src="/loong-jump-logo-white.png" alt="LOONG JUMP"/></div>
       <nav className="nav" aria-label={shellT("系统导航")}>{navigation("desktop")}</nav>
       <details className="account" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}} onKeyDown={event=>{if(event.key==="Escape"){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}>
         <summary aria-label={shellT("账号信息")}><div className="account-profile"><div className="account-avatar" aria-hidden="true">{String(actor.name||"L").slice(0,1)}</div><div><strong title={actor.name}>{actor.name}</strong><span>{shellT(actor.role)}</span></div></div><WorkspaceIcon name="chevron"/></summary>
@@ -318,17 +344,18 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         </div>
       </details>
     </aside>
-    <main className="main">
+    <main className="main" inert={more||undefined}>
       <header className="topbar">
-        <div className="workspace-breadcrumb"><span className="breadcrumb-section">{shellT(activePersonal?"我的工作":activeGroup?.label||"工作台")}</span><WorkspaceIcon name="chevron"/><h2>{activePersonal?shellT(activePersonal.label):activeItem?navLabel(activeItem[0],activeItem[1]):shellT("全链路可视化协同")}</h2></div>
+        <div className="workspace-breadcrumb"><span className="breadcrumb-section">{shellT(activeArea?.label||"工作台")}</span><WorkspaceIcon name="chevron"/><h2>{shellT(currentTitle)}</h2></div>
         <div className="workspace-top-actions">
           <button type="button" className="btn employee-launch" aria-haspopup="dialog" onClick={()=>openAssistant()}>{assistantName}</button>
           {hasPermission(actor.role,"backup.export")&&<button className="btn" onClick={exportBackup}>{shellT("导出备份")}</button>}
-          <span className={`status-pill ${connectionError?"connection-failed":""}`} role="status">{connectionError?shellT("更新失败 · 数据可能已过时"):data.tasksDeferred?shellT("正在更新导航待办"):`${shellT(hasIndependentLedger(selectedTab)?"导航已更新":"工作区已更新")} ${lastSync||"—"}`}</span>{connectionError&&<button className="btn danger" onClick={()=>void refresh().catch(()=>{})}>{shellT("重新连接")}</button>}
+          <span className={`status-pill ${connectionError?"connection-failed":""}`} role="status" title={connectionError||`${shellT(hasIndependentLedger(selectedTab)?"导航已更新":"工作区已更新")} ${lastSync||"—"}`}>{connectionError?shellT("更新失败 · 数据可能已过时"):data.tasksDeferred?shellT("正在更新导航待办") :shellT(hasIndependentLedger(selectedTab)?"导航已同步":"已同步")}</span>{connectionError&&<button className="btn danger" onClick={()=>void refresh().catch(()=>{})}>{shellT("重新连接")}</button>}
         </div>
       </header>
-      {assistant && assistant.scope===actorScope(actor) && <Suspense fallback={<p role="status">正在打开小品同学…</p>}><EmployeeAssistant key={tab} initialQuestion={assistant.question} page={tab} pageTitle={activePersonal?shellT(activePersonal.label):activeItem?navLabel(activeItem[0],activeItem[1]):''} close={()=>setAssistant(null)} go={(page,view,month,entity)=>{if(roleNav.includes(page)){setAssistant(null);setTab(page,{view,month,entity});}}}/></Suspense>}
-      <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<Suspense fallback={<div className="panel workspace-loading" role="status"><span>正在打开工作区…</span><div aria-hidden="true"><i/><i/><i/></div></div>}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status"><span>正在读取当前工作区…</span>{connectionError?<p>{connectionError}</p>:<div aria-hidden="true"><i/><i/><i/></div>}</div>:<>
+      {assistant && assistant.scope===actorScope(actor) && <Suspense fallback={<p role="status">正在打开小品同学…</p>}><EmployeeAssistant key={tab} initialQuestion={assistant.question} page={tab} pageTitle={shellT(currentTitle)} close={()=>setAssistant(null)} go={(page,view,month,entity)=>{if(roleNav.includes(page)){setAssistant(null);setTab(page,{view,month,entity});}}}/></Suspense>}
+      {activeArea&&<WorkspaceAreaTabs area={activeArea} selected={activeEntry} onNavigate={setTab} t={shellT}/>}
+      <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><Suspense fallback={<WorkspaceSkeleton kind={["overview","sales","finance-sales"].includes(tab)?"dashboard":"table"} label="正在打开工作区…"/>}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspaceSkeleton kind={["overview","sales","finance-sales"].includes(tab)?"dashboard":"table"} label="正在读取当前工作区…"/>}</div>:<>
         {actor.role==="运营" && (!actor.site || !actor.channel) && <div className="notice warn">当前账号尚未绑定站点和渠道，请联系管理员在“用户管理”中完成分配后再录入业务数据。</div>}
         {tab==="domestic-distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><DomesticDistribution initialView={route.view} initialOrderId={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="marketing-samples" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><MarketingSamples onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
@@ -337,11 +364,12 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="connections" && <Connections/>}
         {tab==="agent-pilot" && <AgentPilot initialId={route.entity}/>}
         {tab==="reviews" && <BusinessReviews initialView={route.view} initialDate={route.entity}/>}
-        {["attendance","finance-workbench"].includes(tab) && <WholesaleLanguageContext.Provider value={wholesaleLocale}><PeopleWorkplace key={tab} requestId={route.entity} section={workSection} onSectionChange={section=>setTab(tab,{view:section})} view={tab==="attendance"?"attendance":"finance"}/></WholesaleLanguageContext.Provider>}
+        {["attendance","finance-workbench"].includes(tab) && <WholesaleLanguageContext.Provider value={wholesaleLocale}><PeopleWorkplace onAccessChange={access=>setWorkplaceAccess(old=>old?.scope===actorScope(actor)&&JSON.stringify(old.access)===JSON.stringify(access)?old:{scope:actorScope(actor),access})} navigationViews={areas.flatMap(area=>area.entries).filter(entry=>entry.page===tab).map(entry=>entry.view)} key={tab} requestId={route.entity} section={workSection} onSectionChange={section=>setTab(tab,{view:section})} view={tab==="attendance"?"attendance":"finance"}/></WholesaleLanguageContext.Provider>}
         {tab==="content-center" && <ContentCenter key={route.entity} initialId={route.entity} tasks={data.myTasks.filter(t=>t.tab===tab)}/>}
         {tab==="creators" && <CreatorWorkspace initialId={route.entity}/>}
-        {tab==="cost-profit" && <CostProfit key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
-        {tab==="sales-targets" && <SalesTargets key={route.month} initialMonth={route.month}/>}
+        {tab==="cost-profit" && <CostProfit navigationManaged key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
+        {tab==="finance-sales" && <FinanceSalesDashboard key={route.month} initialMonth={route.month} onMonthChange={month=>setTab("finance-sales",{month})}/>}
+        {tab==="sales-targets" && <SalesTargets key={route.month} initialMonth={route.month} personal={route.view==='compass'} onNavigate={(page,view,month)=>setTab(page,{view,month})}/>}
         {tab==="business-actions" && route.view==='evidence' && <EvidenceWorkbench key={route.entity} initialKey={route.entity} site="" channel="" refresh="" standalone/>}
         {tab==="business-actions" && route.view!=='evidence' && <BusinessActions key={route.entity} initialId={route.entity} actor={actor}/>}
         {tab==="clearance" && <Clearance initialMonth={route.month} initialId={route.entity} initialView={route.view}/>}
@@ -350,13 +378,16 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="overview" && <Overview data={data} go={setTab} allowed={roleNav} reminder={reminder}/>}
         {tab==="suggestions" && <Suggestions data={data} act={act} busy={busy}/>}
         {tab==="new-products" && <NewProducts key={route.entity} initialId={route.entity} data={data} act={act} busy={busy}/>}
-        {["sales","suggestions"].includes(tab)&&["管理员","供应链","运营","运营主管"].includes(actor.role)&&<div className="notice info"><span>五站 TikTok／Shopee：查看近30天零销量、有库存的商品及日报缺口</span> <button className="btn" onClick={()=>setTab("promotions")}>零销量预警与优惠申请 →</button></div>}
+        {["sales","suggestions"].includes(tab)&&route.view!=="dashboard"&&["管理员","供应链","运营","运营主管"].includes(actor.role)&&<div className="notice info"><span>五站 TikTok／Shopee：查看近30天零销量、有库存的商品及日报缺口</span> <button className="btn" onClick={()=>setTab("promotions")}>零销量预警与优惠申请 →</button></div>}
         {tab==="sales" && route.view==='imports' && <SalesImportHistory key={route.entity} initialSearch={route.entity} data={data} act={act} busy={busy}/>}
-        {tab==="sales" && route.view!=='imports' && <SalesImport data={data} act={act} busy={busy}/>}
-        {tab==="inventory" && <Inventory data={data} act={act} busy={busy} scope={inventoryScope} clearScope={()=>setInventoryScope(null)}/>}
+        {tab==="sales" && route.view==='dashboard' && <SalesDashboard key={route.month} actor={actor} refreshToken={data.generatedAt} initialMonth={route.month} initialFxMode="reference"/>}
+        {tab==="sales" && !['imports','dashboard'].includes(route.view||'') && <SalesImport data={data} act={act} busy={busy}/>}
+        {tab==="inventory" && <Inventory data={data} act={act} busy={busy} scope={inventoryScope} clearScope={()=>setInventoryScope(null)} onChanged={()=>refresh(true)}/>}
         {tab==="receipt" && <Receipt data={data} act={act} busy={busy}/>}
         {tab==="monthly" && <Monthly data={data} act={act} busy={busy} route={route} onRefresh={()=>refresh(true)}/>}
         {tab==="approval" && <Approvals data={data} act={act} busy={busy} goInventory={scope=>{setInventoryScope(scope);setTab("inventory");}} goWholesale={()=>setTab("wholesale")}/>}
+        {tab==="factory-stock" && <FactoryStock/>}
+        {tab==="execution-finance" && <ExecutionFinance/>}
         {tab==="production-tracking" && <ProductionTracking rows={data.productionTracking||[]} generatedAt={data.generatedAt}/>}
         {tab==="fulfillment" && <Fulfillment data={data} act={act} busy={busy} onRefresh={()=>refresh(true)}/>}
         {tab==="batches" && <Batches data={data} act={act} busy={busy}/>}
@@ -366,12 +397,12 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="permissions" && <PermissionTest data={data}/>}
       </>}</Suspense></div>
     </main>
-    {more&&<div className="mobile-more" role="dialog" aria-label={shellT("更多工作区")}><div className="panel-head"><h3>{shellT("全部工作区")}</h3><button className="btn" aria-label={shellT("关闭导航")} onClick={()=>setMore(false)}><WorkspaceIcon name="close"/>{shellT("关闭")}</button></div>{navigation("mobile")}</div>}
-    <nav className="mobile-nav workspace-mobile-nav" aria-label={shellT("移动端导航")}>
-      {mobileModules(actor.role).map((key:string)=>{const [,label]=navItems.find(row=>row[0]===key)!;return <button key={key} className={classNames("nav-button",tab===key&&"active")} aria-current={tab===key?"page":undefined} onClick={()=>setTab(key)}><WorkspaceIcon name={key}/><span>{shellT(key==="sales"?(actor.role==="运营"?"销售导入":"销售看板"):label)}</span>{taskBadge(key)}</button>})}
-      {visibleNav.length+personalEntries.length>mobileModules(actor.role).length&&<button className={classNames("nav-button",more&&"active")} aria-expanded={more} onClick={()=>setMore(!more)}><WorkspaceIcon name="more"/><span>{shellT("更多")}</span></button>}
+    {more&&<div className="mobile-more" role="dialog" aria-modal="true" aria-label={shellT("更多工作区")}><div className="panel-head"><h3>{shellT("全部工作区")}</h3><button className="btn" aria-label={shellT("关闭导航")} onClick={()=>setMore(false)}><WorkspaceIcon name="close"/>{shellT("关闭")}</button></div>{navigation("mobile")}</div>}
+    <nav className="mobile-nav workspace-mobile-nav" style={{gridTemplateColumns:`repeat(${mobileAreas.length+1},minmax(0,1fr))`}} aria-label={shellT("移动端导航")}>
+      {mobileAreas.map(area=><button key={area.id} className={classNames("nav-button",activeArea?.id===area.id&&"active")} aria-current={activeArea?.id===area.id?'page':undefined} onClick={()=>openArea(area)}><WorkspaceIcon name={area.icon}/><span>{shellT(area.label)}</span>{taskBadge(area.id)}</button>)}
+      <button className={classNames("nav-button",more&&"active")} aria-expanded={more} onClick={()=>setMore(!more)}><WorkspaceIcon name="more"/><span>{shellT("全部")}</span></button>
     </nav>
-    {toast && <div className="toast">{shellT(toast)}</div>}
+    {toast && <div className={"toast lj-result-toast "+toastKind} role={toastKind==="error"?"alert":"status"}>{toastKind==="success"&&<SuccessMark/>}<span>{shellT(toast)}</span></div>}
   </div></SkuImagesProvider>;
 }
 
@@ -394,12 +425,12 @@ function BrandWelcome({name}:{name:string|null}) {
 }
 
 function PageHead({title,desc,children}:{title:string;desc:string;children?:React.ReactNode}) {
-  return <div className="page-head"><div><h3>{title}</h3><p>{desc}</p></div>{children}</div>;
+  return <div className="page-head"><div><h3>{title}</h3>{desc&&<ContextHelp title="业务说明">{desc}</ContextHelp>}</div>{children}</div>;
 }
-function Panel({title,desc,children,action,collapsible=false,lazyBody=false}:{title:string;desc?:string;children:React.ReactNode;action?:React.ReactNode;collapsible?:boolean;lazyBody?:boolean}) {
+function Panel({title,desc,children,action,context=false,collapsible=false,lazyBody=false}:{title:string;desc?:string;context?:boolean;children:React.ReactNode;action?:React.ReactNode;collapsible?:boolean;lazyBody?:boolean}) {
   const [opened,setOpened]=useState(false);
-  if(collapsible)return <details className="panel disclosure-panel" onToggle={lazyBody?event=>{if(event.currentTarget.open)setOpened(true);}:undefined}><summary><span><strong>{title}</strong>{desc&&<small>{desc}</small>}</span><span className="disclosure-hint" aria-hidden="true">展开 / 收起</span></summary>{(!lazyBody||opened)&&<div className="disclosure-body">{action}{children}</div>}</details>;
-  return <section className="panel"><div className="panel-head"><div><h4>{title}</h4>{desc&&<p>{desc}</p>}</div>{action}</div>{children}</section>;
+  if(collapsible)return <details className="panel disclosure-panel" onToggle={lazyBody?event=>{if(event.currentTarget.open)setOpened(true);}:undefined}><summary><span><strong>{title}</strong>{desc&&<small>{desc}</small>}</span><span className="disclosure-hint" aria-hidden="true">⌄</span></summary>{(!lazyBody||opened)&&<div className="disclosure-body">{action}{children}</div>}</details>;
+  return <section className="panel"><div className="panel-head"><div><h4>{title}</h4>{desc&&(context?<p>{desc}</p>:<ContextHelp title="说明">{desc}</ContextHelp>)}</div>{action}</div>{children}</section>;
 }
 function Pill({children,tone="blue"}:{children:React.ReactNode;tone?:string}) { return <span className={`pill ${tone}`}>{children}</span>; }
 function Empty({children}:{children:React.ReactNode}) { return <div className="empty">{children}</div>; }
@@ -503,7 +534,7 @@ function Suggestions({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
       <div className="coverage-legend"><span><i className="stock"/>当前库存</span><span><i className="sea"/>海运在途</span><span><i className="production"/>生产中</span><span><i className="target"/>目标库存位</span></div>
       <SupplyCoverage rows={data.suggestions}/>
     </Panel>
-    <Panel title="56天销量趋势" desc={selected?`${selected.site} · ${selected.channel} · ${selected.sku}｜数据可信度：${selected.confidence}（已导入${selected.dataDays}天）`:"先录入销售数据"} action={data.suggestions.length?<select className="compact-select" aria-label="选择趋势SKU" value={effectiveSelectedKey} onChange={event=>setSelectedKey(event.target.value)}>{data.suggestions.map(row=><option key={supplyKey(row)} value={supplyKey(row)}>{row.site} · {row.channel} · {row.sku}</option>)}</select>:undefined}>
+    <Panel context title="56天销量趋势" desc={selected?`${selected.site} · ${selected.channel} · ${selected.sku}｜数据可信度：${selected.confidence}（已导入${selected.dataDays}天）`:"先录入销售数据"} action={data.suggestions.length?<select className="compact-select" aria-label="选择趋势SKU" value={effectiveSelectedKey} onChange={event=>setSelectedKey(event.target.value)}>{data.suggestions.map(row=><option key={supplyKey(row)} value={supplyKey(row)}>{row.site} · {row.channel} · {row.sku}</option>)}</select>:undefined}>
       {hasInitialTrend?<SalesTrendChart row={selected}/>:trendError?<p role="alert">{trendError}</p>:selected?trend?.key===effectiveSelectedKey?<SalesTrendChart row={{...selected,...trend}}/>:<p role="status">正在读取所选SKU趋势…</p>:<Empty>请先录入库存和每日销售数据</Empty>}
     </Panel>
     {selected&&<ForecastEvidence row={{...selected,...(trend?.key===effectiveSelectedKey?trend:{})}}/>}
@@ -600,11 +631,11 @@ function NewProducts({initialId,data,act,busy}:{initialId:string;data:Snapshot;a
       </div>
       <div className="form-actions"><button className="btn primary" disabled={busy||!start.sku||!start.name} onClick={()=>act("startNewProductTest",{...start,firstBatchQty:Number(start.firstBatchQty)},"本月新品测试已发起")}>发起新品测试</button></div>
     </Panel>}
-    <Panel title="新品项目" desc="选择项目查看当前节点、站点完成度和下一步动作">
+    <Panel title="新品项目">
       {projects.length===0?<Empty>本月7号后由管理员发起第一款新品测试</Empty>:<div className="npi-project-list">{projects.map(project=><button key={project.id} className={classNames("npi-project-card",effectiveId===project.id&&"active")} onClick={()=>setSelectedId(project.id)}><span>{project.cycle_month}</span><strong><SkuLabel sku={project.sku} preview={false}/> · {project.name}</strong><small>{NEW_PRODUCT_STAGE[project.stage]||project.stage}｜首批 {fmt(project.first_batch_qty)} 件</small>{project.overdue&&<em>已逾期</em>}</button>)}</div>}
     </Panel>
     {selected&&<>
-      <Panel title={`${selected.sku} 六阶段进度`} desc={`当前节点：${NEW_PRODUCT_STAGE[selected.stage]||selected.stage}｜截止：${readableDate(selected.current_due_at)}`}>
+      <Panel context title={`${selected.sku} 六阶段进度`} desc={`当前节点：${NEW_PRODUCT_STAGE[selected.stage]||selected.stage}｜截止：${readableDate(selected.current_due_at)}`}>
         <div className="npi-flow">{NPI_STEPS.map((step,index)=>{const state=npiStepState(selected,index);return <div key={step.key} className={`npi-step ${state}`}><div><span>{state==="complete"?"✓":state==="active"?"●":state==="stopped"?"×":"○"}</span><b>{step.label}</b></div><small>{step.owner}</small><strong>{step.duration}</strong></div>})}</div>
         {selected.status==="abandoned"&&<div className="notice error" style={{marginTop:14}}>已停止：{selected.abandon_reason}</div>}
         {selected.stage==="production"&&<div className="notice info" style={{marginTop:14}}>已生成系列生产单 <strong>{selected.production_batch_id}</strong>，当前状态：{selected.productionOrder?.status==="completed"?"已完工":selected.productionOrder?.status==="completed_with_variance"?"差异完工":"等待工厂生产"}。完工后由供应链创建海运批次。</div>}
@@ -626,7 +657,7 @@ function NewProducts({initialId,data,act,busy}:{initialId:string;data:Snapshot;a
         </Panel>
       </div>}
       {selected.stage==="parallel_test"&&selected.status==="active"&&<>
-        <Panel title="五站双渠道测试矩阵" desc={`调研 ${selected.researchCount}/10（截止 ${readableDate(selected.researchDueAt)}）｜种草 ${selected.seedingCount}/10（截止 ${readableDate(selected.current_due_at)}）`}>
+        <Panel context title="五站双渠道测试矩阵" desc={`调研 ${selected.researchCount}/10（截止 ${readableDate(selected.researchDueAt)}）｜种草 ${selected.seedingCount}/10（截止 ${readableDate(selected.current_due_at)}）`}>
           <div className="npi-matrix">{SITES.map(site=><div key={site}><strong>{site}</strong>{REQUIRED_CHANNELS.map(channel=>{const key=`${site}|${channel}`;return <span key={key}>{channel}<i className={record("research",key)?"done":""}>调研</i><i className={record("seeding",key)?"done":""}>种草</i></span>})}</div>)}</div>
         </Panel>
         {canScope&&<div className="grid-2 npi-action-grid">
@@ -704,7 +735,7 @@ function NewProducts({initialId,data,act,busy}:{initialId:string;data:Snapshot;a
             <div><Pill tone={(record("sample_operations")?.source_version===record("sample")?.version?record("sample_operations"):null)?"green":"red"}>{(record("sample_operations")?.source_version===record("sample")?.version?record("sample_operations"):null)?"运营主管已确认":"运营主管待确认"}</Pill>{["管理员","运营主管"].includes(actor.role)&&!(record("sample_operations")?.source_version===record("sample")?.version?record("sample_operations"):null)&&<><input value={operationsConfirmation} onChange={event=>setOperationsConfirmation(event.target.value)} placeholder="填写确认意见"/><button className="btn" disabled={busy||!operationsConfirmation} onClick={()=>act("submitNewProductStage",{projectId:selected.id,stageKey:"sample_operations",confirmationNote:operationsConfirmation,conclusion:"确认通过"},"运营主管确认已记录")}>确认</button></>}</div>
           </div>
         </Panel>
-        <Panel title="首批备货数量与分配" desc={`系统建议 ${fmt(selected.recommended_first_batch_qty||selected.first_batch_qty)} 件；管理员确认最终数量后生成正式采购生产单`}>
+        <Panel context title="首批备货数量与分配" desc={`系统建议 ${fmt(selected.recommended_first_batch_qty||selected.first_batch_qty)} 件；管理员确认最终数量后生成正式采购生产单`}>
           <Field label="最终首批数量"><input type="number" min="1" value={finalFirstBatchQty||String(selected.recommended_first_batch_qty||selected.first_batch_qty)} onChange={event=>setFinalFirstBatchQty(event.target.value)}/></Field>
           {allocations.map((row,index)=><div className="allocation-line" key={index}><select value={row.site} onChange={event=>setAllocations(allocations.map((item,i)=>i===index?{...item,site:event.target.value}:item))}>{SITES.map(site=><option key={site}>{site}</option>)}</select><select value={row.channel} onChange={event=>setAllocations(allocations.map((item,i)=>i===index?{...item,channel:event.target.value}:item))}>{REQUIRED_CHANNELS.map(channel=><option key={channel}>{channel}</option>)}</select><input aria-label="分配数量" type="number" min="1" value={row.qty} onChange={event=>setAllocations(allocations.map((item,i)=>i===index?{...item,qty:event.target.value}:item))}/>{index===0?<button className="btn" onClick={()=>setAllocations([...allocations,{site:SITES[0],channel:"Shopee",qty:""}])}>＋</button>:<button className="btn danger" onClick={()=>setAllocations(allocations.filter((_,i)=>i!==index))}>－</button>}</div>)}
           <div className={classNames("notice",allocationTotal===Number(finalFirstBatchQty||selected.recommended_first_batch_qty||selected.first_batch_qty)?"info":"warn")}>已分配 {fmt(allocationTotal)} / {fmt(finalFirstBatchQty||selected.recommended_first_batch_qty||selected.first_batch_qty)} 件</div>
@@ -782,7 +813,7 @@ function SalesImport({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
   </>;
 }
 
-function Inventory({data,act,busy,scope,clearScope}:{data:Snapshot;act:Act;busy:boolean;scope:Row|null;clearScope:()=>void}) {
+function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act:Act;busy:boolean;scope:Row|null;clearScope:()=>void;onChanged:()=>unknown}) {
   const actor=data.actor;
   const visibleInventory=scope?data.inventory.filter(r=>r.sku===scope.sku&&r.site===scope.site&&r.channel===scope.channel):data.inventory;
   const [adjust,setAdjust]=useState({site:actor.site||SITES[0],channel:actor.channel||"TikTok",sku:"",countedQty:"",reason:""});
@@ -792,8 +823,9 @@ function Inventory({data,act,busy,scope,clearScope}:{data:Snapshot;act:Act;busy:
   const canSubmit=hasPermission(actor.role,"inventory.count.submit")||hasPermission(actor.role,"inventory.adjust");
   return <>
     <PageHead title="库存余额与流水" desc="预留是可售账面中的锁定部分；可用等于账面可售减预留；运营盘点差异须经供应链复核"/>
+    <ChannelStockTransfers initialSite={actor.site||scope?.site||""} onChanged={onChanged}/>
     {scope&&<div className="notice info">当前定位：{scope.site} · {scope.channel} · <SkuLabel sku={scope.sku}/> <button className="btn" onClick={clearScope}>显示全部库存</button></div>}
-    {canSubmit&&<Panel collapsible title={actor.role==="管理员"?"批量导入期初库存 / 盘点修正":"批量导入盘点实数"} desc={actor.role==="管理员"?"按站点、渠道、SKU设置实盘数，直接修正可售库存；同一文件仅可成功导入一次":"只提交当前账号站点渠道的盘点差异，供应链复核后生效"}>
+    {canSubmit&&<Panel context collapsible title={actor.role==="管理员"?"批量导入期初库存 / 盘点修正":"批量导入盘点实数"} desc={actor.role==="管理员"?"按站点、渠道、SKU设置实盘数，直接修正可售库存；同一文件仅可成功导入一次":"只提交当前账号站点渠道的盘点差异，供应链复核后生效"}>
       <TableImport kind="inventory" busy={busy} defaults={{site:actor.site||"",channel:actor.channel||""}} contextKey={actor.id} templateRows={visibleInventory.map(r=>({site:r.site,channel:r.channel,sku:r.sku,name:r.name,countedQty:"",reason:""}))} confirmLabel={actor.role==="管理员"?"确认批量修正库存":"确认批量提交复核"} description="盘点实数是目标可售库存，不是新增数量；0代表清零。请填写调整原因，预留、待上架和隔离数量保持原业务口径。每次最多200行，整批成功或整批撤销。" onApply={async(rows,meta)=>{
         const result=await act("bulkImport",{kind:"inventory",rows,...meta},actor.role==="管理员"?"库存文件已导入":"盘点文件已提交复核");
         if(result)window.alert(`已处理 ${result.imported} 条，${result.skipped} 条与系统数量一致，无需调整。`);
@@ -803,7 +835,7 @@ function Inventory({data,act,busy,scope,clearScope}:{data:Snapshot;act:Act;busy:
     <Panel title="库存余额" desc="运输到仓先进入待上架或隔离；退货经质检放行后恢复原渠道可售库存">
       <SkuTablePage key={scope?supplyKey(scope):"all"} rows={visibleInventory}>{visible=><div className="table-wrap"><table><thead><tr><th>站点</th><th>渠道</th><th>SKU</th><th>商品</th><th className="num">账面可售 / 可用</th><th className="num">待上架</th><th className="num">已预留</th><th className="num">隔离</th><th>更新时间</th><th></th></tr></thead><tbody>{visibleInventory.length===0?<tr><td colSpan={10}><Empty>暂无库存，请通过到仓单或管理员建立期初库存</Empty></td></tr>:visible.map(r=><tr key={`${r.site}-${r.channel}-${r.sku}`}><td>{r.site}</td><td>{r.channel}</td><td><strong><SkuLabel sku={r.sku}/></strong></td><td>{r.name||"—"}</td><td className="num"><strong>{fmt(r.qty)} / {fmt(Number(r.qty)-Number(r.reserved_qty||0))}</strong></td><td className="num">{fmt(r.pending_shelf_qty)}</td><td className="num">{fmt(r.reserved_qty)}</td><td className="num" style={{color:r.quarantine_qty>0?"var(--amber)":undefined}}>{fmt(r.quarantine_qty)}</td><td>{readableDate(r.updated_at)}</td><td><div style={{display:"flex",gap:5,flexWrap:"wrap"}}>{canSubmit&&<button className="btn" onClick={()=>select(r)}>盘点</button>}{r.quarantine_qty>0&&hasPermission(actor.role,"inventory.hold.resolve")&&<><button className="btn" onClick={()=>resolve(r,"release")}>质检放行</button><button className="btn danger" onClick={()=>resolve(r,"writeoff")}>报损</button></>}</div></td></tr>)}</tbody></table></div>}</SkuTablePage>
     </Panel>
-    {canSubmit&&<Panel title={actor.role==="管理员"?"管理员库存修正":"提交盘点差异"} desc={actor.role==="管理员"?"用于期初库存或经过核实的例外修正；全程记录审计":"运营只提交实盘数，供应链复核通过后才改变可售库存"}>
+    {canSubmit&&<Panel context title={actor.role==="管理员"?"管理员库存修正":"提交盘点差异"} desc={actor.role==="管理员"?"用于期初库存或经过核实的例外修正；全程记录审计":"运营只提交实盘数，供应链复核通过后才改变可售库存"}>
       <div className="form-grid">
         <Field label="站点"><select disabled={actor.role==="运营"} value={adjust.site} onChange={e=>setAdjust({...adjust,site:e.target.value})}>{SITES.map(s=><option key={s}>{s}</option>)}</select></Field>
         <Field label="渠道"><select disabled={actor.role==="运营"} value={adjust.channel} onChange={e=>setAdjust({...adjust,channel:e.target.value})}>{CHANNELS.map(s=><option key={s}>{s}</option>)}</select></Field>
@@ -863,7 +895,7 @@ function Monthly({data,act,busy,route,onRefresh}:{data:Snapshot;act:Act;busy:boo
     </PageHead>
     <ProductionPriority data={data}/>
     <ReplenishmentHistory key={[route.view,route.entity,route.month].join("|")} initial={route.view==="plan-history"?{month:route.month,scope:route.entity}:undefined} actor={data.actor as {role:string}} currentMonth={data.currentMonth} refreshToken={data.generatedAt}/>
-    <Panel title={`${data.currentMonth} 提交矩阵`} desc="五个站点的TikTok与Shopee">
+    <Panel title={`${data.currentMonth} 提交矩阵`}>
       <div className="table-wrap"><table><thead><tr><th>站点</th><th>TikTok</th><th>Shopee</th></tr></thead><tbody>{SITES.map(site=><tr key={site}><td><strong>{site}</strong></td>{REQUIRED_CHANNELS.map(channel=>{const r=data.monthlyStatus.find(x=>x.site===site&&x.channel===channel);return <td key={channel}>{r?.submitted?<Pill tone="green">已提交</Pill>:<Pill tone="red">未提交</Pill>}</td>})}</tr>)}</tbody></table></div>
       <div className="notice info" style={{marginTop:14}}>月度计划由供应链账号送审、管理员审批。{locked?currentPlan.status==="pending"?"本月已送审；需要调整时，请原申请人到审批中心撤回。":"本月已批准，后续调整请提交变更审批。":"五站双渠道全部提交后，由供应链核对需求并送审。"}</div>
       {submitError&&<div className="notice error" role="alert">{submitError}</div>}
@@ -945,7 +977,7 @@ function TransportReceipt({leg,act,busy,close}:{leg:Row;act:Act;busy:boolean;clo
   const [draft,setDraft]=useState<Record<string,{qty:string;quarantine:string}>>({});
   const items=leg.items.filter((item:Row)=>Number(item.qty)>Number(item.received_qty||0)).map((item:Row)=>({...item,remaining:Number(item.qty)-Number(item.received_qty||0)}));
   const submit=async()=>{setError("");const result=await act("receiveTransportLeg",{legId:leg.id,version:leg.version,...form,items:items.filter((item:Row)=>Number(draft[item.id]?.qty)>0).map((item:Row)=>({id:item.id,receivedQty:Number(draft[item.id]?.qty),quarantineQty:Number(draft[item.id]?.quarantine||0)}))},"到仓已登记：合格品进入待上架，异常品进入隔离",setError);if(result)close();};
-  return <div ref={target} style={{scrollMarginTop:90}}><Panel title={`到仓登记 · ${leg.leg_no}`} desc={`${leg.site} · ${leg.channel} · ${leg.warehouse_name}`} action={<button type="button" className="btn" disabled={busy} onClick={close}>关闭</button>}>
+  return <div ref={target} style={{scrollMarginTop:90}}><Panel context title={`到仓登记 · ${leg.leg_no}`} desc={`${leg.site} · ${leg.channel} · ${leg.warehouse_name}`} action={<button type="button" className="btn" disabled={busy} onClick={close}>关闭</button>}>
     <TableImport kind="receipt" busy={busy} contextKey={leg.id} templateRows={items.map((item:Row)=>({itemId:item.id,sku:item.sku,qty:"",quarantineQty:0}))} description="导入当前目的地的实收和隔离数量；同SKU有多条明细时请保留明细编号。导入后核对单号及凭证再提交。" onApply={rows=>{const matched=matchImportItems(rows,items);setDraft(Object.fromEntries(matched.map((row:Row)=>[row.itemId,{qty:String(row.qty),quarantine:String(row.quarantineQty)}])));return true;}}/>
     <div className="form-grid"><Field label="到仓单号"><input value={form.receiptNo} onChange={e=>setForm({...form,receiptNo:e.target.value})}/></Field><Field label="到仓凭证"><input value={form.proofRef} onChange={e=>setForm({...form,proofRef:e.target.value})}/></Field><Field label="说明" span={2}><input value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></Field></div>
     <div className="table-wrap"><table><thead><tr><th>SKU</th><th>剩余可收</th><th>本次实收</th><th>其中隔离 / 破损</th></tr></thead><tbody>{items.map((item:Row)=><tr key={item.id}><td><SkuLabel sku={item.sku}/></td><td>{item.remaining}</td><td><input aria-label={`${item.sku}实收数量`} type="number" min="0" max={item.remaining} step="1" value={draft[item.id]?.qty||""} onChange={e=>setDraft({...draft,[item.id]:{qty:e.target.value,quarantine:draft[item.id]?.quarantine||"0"}})}/></td><td><input aria-label={`${item.sku}隔离数量`} type="number" min="0" max={draft[item.id]?.qty||0} step="1" value={draft[item.id]?.quarantine||"0"} onChange={e=>setDraft({...draft,[item.id]:{qty:draft[item.id]?.qty||"",quarantine:e.target.value}})}/></td></tr>)}</tbody></table></div>
@@ -1005,7 +1037,7 @@ function Batches({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
   </>;
 }
 
-function Audit({data}:{data:Snapshot}) {return <><PageHead title="审计日志" desc="按账号、时间和对象追溯关键操作"/><HistoryBrowser kind="audit" actor={data.actor} refreshToken={data.generatedAt}/></>;}
+function Audit({data}:{data:Snapshot}) {return <><PageHead title="审计日志" desc=""/><HistoryBrowser kind="audit" actor={data.actor} refreshToken={data.generatedAt}/></>;}
 
 function MasterData({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}){
   const [showProducts,setShowProducts]=useState(false);
@@ -1075,7 +1107,7 @@ function PermissionTest({data}:{data:Snapshot}) {
       <div className="metric"><div className="label">权限岗位</div><div className="value">{ROLE_TEST_ORDER.length}</div><div className="foot">所有写入动作采用岗位白名单</div></div>
     </div>
     <div className="grid-2 permission-test-grid">
-      <Panel title="逐用户配置检查" desc="选择成员后显示其真实岗位权限">
+      <Panel title="逐用户配置检查">
         {selected?<>
           <Field label="选择用户"><select value={selected.id} onChange={event=>setSelectedUserId(event.target.value)}>{data.users.map(user=><option key={user.id} value={user.id}>{user.name} · {user.role}</option>)}</select></Field>
           <div className="permission-user-card"><div><strong>{selected.name}</strong><span>{selected.email}</span></div><Pill tone={userReady(selected)?"green":"red"}>{userReady(selected)?"配置通过":"需要处理"}</Pill><p>{ROLE_BOUNDARY[selectedRole]||"尚未配置岗位权限"}</p><small>{selectedRole==="运营"?`操作范围：${selected.site||"未绑定站点"} · ${selected.channel||"未绑定渠道"}`:"操作范围：按岗位负责节点"}</small></div>

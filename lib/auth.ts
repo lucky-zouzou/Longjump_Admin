@@ -1,10 +1,11 @@
+import {executionActor} from './execution-access.mjs';
 import {financeMode,scopedFinanceRequestAllowed} from './finance-scope.mjs';
 import { getChatGPTUser } from "../app/chatgpt-auth";
 import { database, ensureSchema, nowIso } from "./database";
 
 export const ROLES = ["管理员", "销售", "运营", "运营主管", "新品开发", "达人BD", "拍摄剪辑", "财务", "供应链", "工厂", "海运", "员工"] as const;
 export type Role = (typeof ROLES)[number];
-export type Actor = { id:string; email:string; name:string; role:Role; site:string|null; channel:string|null; active:boolean; financeMode?:string|null };
+export type Actor = { id:string; email:string; name:string; role:Role; site:string|null; channel:string|null; active:boolean; financeMode?:string|null; executionCapabilities?:string[] };
 
 export async function requireActor(request: Request): Promise<Actor> {
   await ensureSchema();
@@ -37,10 +38,10 @@ export async function requireActor(request: Request): Promise<Actor> {
       [...url.searchParams.entries()].every(([key,value])=>key==='module'||key==='navigation'&&['shell','page','tasks'].includes(value)) && ['home','content-center','attendance','finance-workbench',null].includes(url.searchParams.get('module'))))
     throw new HttpError(403,'拍摄剪辑账号仅可进入 TikTok 内容中心');
   const pilot = url.pathname === '/api/agent-pilot' && ['GET','POST'].includes(request.method);
-  const marketingSamples = url.pathname === '/api/marketing-samples' && ['GET','POST'].includes(request.method);
+  const marketingSamples = ['/api/marketing-samples','/api/inventory/transfers'].includes(url.pathname) && ['GET','POST'].includes(request.method);
   if(!staffGuide && row.role==='达人BD'&&url.pathname.startsWith('/api/')&&!(url.pathname==='/api/creators'||marketingSamples||pilot||url.pathname==='/api/system'&&request.method==='GET'))throw new HttpError(403,'达人BD账号仅可访问已分配的达人协作及脱敏生产动态');
   const mode=await financeMode(db,row);if(mode==='scoped'&&!scopedFinanceRequestAllowed(request))throw new HttpError(403,'范围财务仅可访问已授权组织的费用与审批，中央账册由总部财务管理');
-  return { financeMode:mode,id:String(row.id), email:String(row.email), name:String(row.name), role:row.role as Role, site:row.site ? String(row.site) : null, channel:row.channel ? String(row.channel) : null, active:true };
+  return await executionActor(db,{ financeMode:mode,id:String(row.id), email:String(row.email), name:String(row.name), role:row.role as Role, site:row.site ? String(row.site) : null, channel:row.channel ? String(row.channel) : null, active:true });
 }
 
 export function requireRole(actor: Actor, roles: Role[]) {

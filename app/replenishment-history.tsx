@@ -40,7 +40,7 @@ export default function ReplenishmentHistory({actor,currentMonth,refreshToken,in
   const planQtyLabel=data?.plan?.status==='approved'?'已批准计划量':'送审计划量';
   const changeMonth=(value:string)=>{setMonth(value);setPage(1);setSearch('');};
   return <section className="panel replenishment-history" aria-labelledby={id+'-title'}>
-    <div className="rh-heading"><div><span className="rh-eyebrow">月度需求档案</span><h3 id={id+'-title'}>历史补货计划</h3><p>回看运营提交、SKU 数量与审批结果，方便本月备货核对。</p></div>
+    <div className="rh-heading"><div><h3 id={id+'-title'}>历史补货计划</h3></div>
       <div className="rh-buttons"><button className="btn" onClick={()=>{changeMonth(lastMonth);setOpen(true);setReload(n=>n+1);}}>查看上月计划</button><button className="btn primary" aria-expanded={open} aria-controls={id+'-content'} onClick={()=>{setOpen(!open);if(!open)setReload(n=>n+1);}}>{open?'收起历史':'查看历史月份'}</button></div>
     </div>
     {open&&<div id={id+'-content'} className="rh-content">

@@ -1,3 +1,4 @@
+import {scheduleExecutionMonitor} from './execution-monitor.mjs';
 import {createQianyiSync,scheduleQianyi} from './qianyi-sync.mjs';
 import {createQianyiHandler} from './qianyi-http.mjs';
 import {createConnections} from './platform-connections.mjs';
@@ -6,6 +7,7 @@ import {scheduleAgentPilot} from './agent-pilot-monitor.mjs';
 import {createRequestMetrics} from './request-metrics.mjs';
 import {startWholesaleReservationMonitor} from './wholesale-reservation-monitor.mjs';
 import {scheduleForecastMonitor} from './forecast-monitor.mjs';
+import {scheduleFeishuReminders} from './feishu-reminder-monitor.mjs';
 import {scheduleFeishuAttendance} from './feishu-attendance-monitor.mjs';
 import http from 'node:http';
 import {readWorkplaceWeather} from '../lib/workplace-weather.mjs';
@@ -111,8 +113,8 @@ const server=http.createServer(async(req,res)=>{const started=performance.now();
  const user=c.lj_session?db.prepare('SELECT u.* FROM local_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.active=1').get(hashToken(c.lj_session),Date.now()):null;
  if(url.pathname==='/signout-with-chatgpt'){if(c.lj_session)db.prepare('DELETE FROM local_sessions WHERE token_hash=?').run(hashToken(c.lj_session));res.writeHead(303,{'location':'/signin-with-chatgpt','set-cookie':[cookie('lj_session','',0),cookie('lj_workspace_visit','',0)]});res.end();return}
  if(!user){if(url.pathname.startsWith('/api/')){res.writeHead(401,{'content-type':'application/json'});res.end(JSON.stringify({error:'请登录公司账号 / Silakan masuk'}));}else{res.writeHead(303,{'location':'/signin-with-chatgpt'});res.end()}return}
- if(url.pathname==='/api/qianyi'){await qianyiHandler(req,res,user);return;}
  if(url.pathname==='/api/connections'){await connectionsHandler(req,res,user,hashToken(c.lj_session));return;}
+ if(url.pathname==='/api/qianyi'){await qianyiHandler(req,res,user);return;}
  if(url.pathname==='/api/system-performance'&&req.method==='GET'){res.writeHead(user.role==='管理员'?200:403,{'content-type':'application/json'});res.end(JSON.stringify(user.role==='管理员'?requestMetrics.snapshot():{error:'仅管理员可查看性能诊断'}));return;}
  if(url.pathname==='/admin/inventory-baseline'||url.pathname==='/api/inventory-baseline'){await handleBaseline(req,res,env,user);return}
  if(url.pathname==='/admin/test-cleanup'||url.pathname==='/api/test-cleanup'){await handleCleanup(req,res,env,user);return}
@@ -132,9 +134,11 @@ scheduleBusinessActionMonitor(env.DB);
 scheduleForecastMonitor(env.DB);
 const wholesaleReservationMonitor=startWholesaleReservationMonitor(env.DB);
 const feishuMonitor=scheduleFeishuAttendance(env);
+const feishuReminderMonitor=scheduleFeishuReminders(env);
 const agentPilotMonitor=scheduleAgentPilot(env.DB);
+const executionMonitor=scheduleExecutionMonitor(env);
 const qianyiMonitor=scheduleQianyi(qianyiSync);
-server.on('close',()=>{wholesaleReservationMonitor.stop();feishuMonitor.stop();agentPilotMonitor.stop();qianyiMonitor.stop();});
+server.on('close',()=>{wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
 
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(()=>{db.close();process.exit(0)}));
 

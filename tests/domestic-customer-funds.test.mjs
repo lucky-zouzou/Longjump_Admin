@@ -124,3 +124,42 @@ test('backup restores independent cash, allocation, proof links and customer cha
  await restoreBackup(archive,join(root,'restored'));restored=openDatabase(join(root,'restored','business.sqlite'));const after=await read(restored,f.u.admin);assert.deepEqual(after.bank,before.bank);assert.deepEqual(after.orders,before.orders);assert.deepEqual(after.customerHistory,before.customerHistory);
  }finally{restored?.sqlite.close();f.sqlite.close();rmSync(root,{recursive:true,force:true});}
 });
+
+test('订单列表删除规则：草稿移出进行中，凭证待核和退款待办不被隐藏，原单可追溯',async()=>{
+ const {domesticRemovalAction,domesticOrderMatches}=await import('../lib/distribution-workflow-view.mjs');
+ const f=setup();try{
+  const c=await f.customer(),o=await f.create(c);let data=await read(f.db,f.u.supply),v=data.orders.find(x=>x.id===o);
+  assert.equal(domesticRemovalAction(v,data.capabilities,data.actor),'orderVoid');
+  const proof=await f.proof(o,'customer_payment',f.u.supply,{amount:'10',claimedDate:f.today,customerReference:'TEST UPLOADED',note:'TEST NOT CASH'});
+  await f.change(f.u.supply,o,'orderVoid',{reason:'TEST DUPLICATE ORDER'});v=await f.view(o);
+  assert.equal(v.status,'cancelled');assert(domesticOrderMatches(v,'cancelled',data.capabilities,data.actor));assert(domesticOrderMatches(v,'active',data.capabilities,data.actor));assert(domesticOrderMatches(v,'finance',data.capabilities,data.actor));
+  assert((await domesticDistributionTasks(f.db,f.u.finance)).some(t=>t.entity===o&&t.kind==='payment-proof'));assert(!(await domesticDistributionTasks(f.db,f.u.supply)).some(t=>t.entity===o));
+  await f.change(f.u.finance,o,'paymentProofReject',{submissionId:v.paymentSubmissions[0].id,reason:'TEST NO ACTUAL CASH'});v=await f.view(o);
+  assert.equal(domesticOrderMatches(v,'active',data.capabilities,data.actor),false);assert(domesticOrderMatches(v,'all',data.capabilities,data.actor));assert.equal(domesticRemovalAction(v,data.capabilities,data.actor),'');
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM domestic_order_items WHERE order_id=?').get(o).n,1);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM domestic_order_versions WHERE order_id=?').get(o).n,1);assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM audit_logs WHERE entity_id=? AND action='orderVoid'").get(o).n,1);
+ }finally{f.sqlite.close();}
+});
+
+test('退回草稿存在真实核销时，供应链能申请取消但不能删除账务；独立审核后保留退款',async()=>{
+ const {domesticRemovalAction,domesticOrderMatches}=await import('../lib/distribution-workflow-view.mjs');
+ const f=setup();try{
+  const c=await f.customer(),o=await f.create(c,'50');await f.approve(o);const b=await f.receipt(c,o,'60');await f.allocate(b.id,[[o,'50']]);await f.change(f.u.admin,o,'orderReturn',{reason:'TEST WRONG CONTRACT'});
+  const d=await read(f.db,f.u.supply),v=d.orders.find(x=>x.id===o);assert.equal(v.status,'draft');assert.equal(domesticRemovalAction(v,d.capabilities,d.actor),'orderCancelRequest');
+  await assert.rejects(f.change(f.u.supply,o,'orderVoid',{reason:'TEST TRY DELETE CASH'}),/无收款/);
+  await f.change(f.u.supply,o,'orderCancelRequest',{reason:'TEST CUSTOMER CANCEL'});await f.change(f.u.admin,o,'orderCancelDecide',{approved:true,reason:'TEST VERIFIED CANCELLATION'});
+  const cancelled=await f.view(o);assert.equal(cancelled.financial.refundDueMinor,5000);assert(domesticOrderMatches(cancelled,'active',d.capabilities,d.actor));assert(domesticOrderMatches(cancelled,'finance',d.capabilities,d.actor));
+  assert.equal((await f.bank(b.id)).amount_minor,6000);assert.equal((await f.bank(b.id)).unallocatedMinor,1000);assert((await domesticDistributionTasks(f.db,f.u.finance)).some(t=>t.entity===o&&t.kind==='refund'));
+  const summary=await domesticFinancialSummary(f.db);assert.equal(summary.period.netCashMinor,6000);assert.equal(summary.balances.refundDueMinor,5000);
+ }finally{f.sqlite.close();}
+});
+
+test('删除/取消不能跨负责人、重复扣账或绕过取消申请独立审核；取消后不再备货',async()=>{
+ const f=setup();try{
+  const c=await f.customer(),o=await f.create(c);await assert.rejects(f.change(f.u.supply2,o,'orderVoid',{reason:'TEST OTHER OWNER'}),/责任范围/);
+  const p={action:'orderVoid',orderId:o,version:f.order(o).version,reason:'TEST DUPLICATE',operationId:crypto.randomUUID()};await mutate(f.db,f.u.supply,p);assert.equal((await mutate(f.db,f.u.supply,p)).replayed,true);assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM domestic_operations WHERE entity_id=? AND action='orderVoid'").get(o).n,1);
+  const o2=await f.create(c);await f.approve(o2);await f.change(f.u.admin,o2,'orderCancelRequest',{reason:'TEST ADMIN REQUEST'});
+  await assert.rejects(f.change(f.u.admin,o2,'orderCancel',{reason:'TEST BYPASS REVIEW'}),/不能审批/);await assert.rejects(f.change(f.u.admin,o2,'orderCancelDecide',{approved:true,reason:'TEST SELF REVIEW'}),/独立审核/);await f.change(f.u.finance,o2,'orderCancelDecide',{approved:true,reason:'TEST INDEPENDENT REVIEW'});
+  await assert.rejects(f.change(f.factory,o2,'pack',{}),/责任范围|批准/);assert.equal(f.order(o2).status,'cancelled');
+  const o3=await f.create(c);await f.change(f.u.supply,o3,'orderCancelRequest',{reason:'TEST PENDING DRAFT'});await assert.rejects(f.change(f.u.supply,o3,'orderVoid',{reason:'TEST BYPASS REQUEST'}),/取消审核/);
+ }finally{f.sqlite.close();}
+});

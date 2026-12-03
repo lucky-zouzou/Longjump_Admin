@@ -23,7 +23,7 @@ export default function Connections(){
  }
  async function showDetail(a:Row){setBusy(a.id);setError('');try{const r=await fetch('/api/connections?account='+encodeURIComponent(a.id),{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setDetail({...d,account:a});}catch(e){setError((e as Error).message);}finally{setBusy('');}}
  async function refresh(){setBusy('refresh');setError('');try{await load();}catch(e){setError((e as Error).message);}finally{setBusy('');}}
- return <div className="connections"><header className="cn-head"><div><p className="cn-eyebrow">LOONG JUMP · 数据连接</p><h1>连接与授权</h1><p>把店铺与广告数据接进来，让每一步判断都有出处。</p></div><button className="btn" disabled={!!busy} onClick={()=>void refresh()}>刷新状态</button></header>
+ return <div className="connections"><header className="cn-head"><div><h1>连接与授权</h1></div><button className="btn" disabled={!!busy} onClick={()=>void refresh()}>刷新状态</button></header>
   <QianyiConnection manage/>
   {error&&<p className="cn-alert" role="alert">{error}</p>}{notice&&<p className="cn-note" role="status">{notice}</p>}
   {!data?<p role="status">{error?'请检查服务后刷新重试。':'正在检查连接状态…'}</p>:<>

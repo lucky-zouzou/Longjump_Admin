@@ -66,6 +66,18 @@ test('真实公司HTTP登录：BD寄样可读可签收，仍拒绝跨人员/跨�
   const local=await request('indonesia',path);assert.equal(local.status,200);assert.ok(local.body.orders.some(o=>o.id===seeded.sent));assert.equal((await request('indonesia',path,receipt)).status,403);
   assert.equal((await request('bd',path,receipt,{origin:'https://wrong.example'})).status,403);
   const received=await request('bd',path,receipt);assert.equal(received.status,200,JSON.stringify(received.body));const updated=await request('bd',path);assert.equal(updated.body.orders.find(o=>o.id===seeded.sent).receiptStatus,'received');assert.equal(updated.body.orders.find(o=>o.id===seeded.pending).status,'pending');
+  const transferPath='/api/inventory/transfers';
+  const transferView=await request('bd',transferPath+'?sampleOrderId='+seeded.pending);assert.equal(transferView.status,200,JSON.stringify(transferView.body));assert.equal(transferView.body.canCreate,true);
+  assert.equal((await request('other',transferPath+'?sampleOrderId='+seeded.pending)).status,403);
+  assert.equal((await request('malaysia',transferPath+'?site='+encodeURIComponent('印尼'))).status,403);
+  assert.equal((await request('factory',transferPath)).status,403);
+  const transferPayload={action:'create',site:'印尼',fromChannel:'Shopee',toChannel:'TikTok',sampleOrderId:seeded.pending,reason:'TEST HTTP 申请同仓份额',items:[{sku:'BAG-A',qty:1}]};
+  assert.equal((await request('bd',transferPath,transferPayload,{origin:'https://wrong.example'})).status,403);
+  const transfer=await request('bd',transferPath,transferPayload);assert.equal(transfer.status,200,JSON.stringify(transfer.body));
+  const confirmation={action:'approve',id:transfer.body.id,version:1,sameLocationConfirmed:true,locationRef:'TEST shared stock',note:'TEST ONLY 核实两平台库存'};
+  assert.equal((await request('bd',transferPath,confirmation)).status,403);
+  const completedTransfer=await request('supply',transferPath,confirmation);assert.equal(completedTransfer.status,200,JSON.stringify(completedTransfer.body));
+  const financeTransfers=await request('finance',transferPath+'?site='+encodeURIComponent('印尼'));assert.equal(financeTransfers.status,200);assert.equal(financeTransfers.body.orders.find(o=>o.id===transfer.body.id).status,'completed');
   for(const denied of ['/api/finance-ledger','/api/domestic-distribution','/api/business-actions','/api/users'])assert.equal((await request('bd',denied)).status,403,denied);
   assert.equal((await request('bd','/api/system',{action:'salesImport'})).status,403);
   const factory=await request('factory','/api/domestic-distribution');assert.equal(factory.status,200,JSON.stringify(factory.body));assert.equal(factory.body.orders.length,1);assert.equal(factory.body.orders[0].id,seeded.domestic);assert.equal(factory.body.orders[0].financial,undefined);assert.equal(factory.body.orders[0].items[0].unit_minor,undefined);
@@ -76,6 +88,16 @@ test('真实公司HTTP登录：BD寄样可读可签收，仍拒绝跨人员/跨�
   assert.equal((await request('factory','/api/domestic-distribution?fileId='+submitted.body.id)).status,403);assert.equal((await request('supply','/api/domestic-distribution?fileId='+submitted.body.id)).status,200);
   const hub=await request('admin','/api/finance-hub');assert.equal(hub.status,200,JSON.stringify(hub.body));assert.equal(hub.body.domesticPayments.count,1);
   const bank=await upload('finance','finance');assert.equal(bank.status,200);const confirmed=await request('finance','/api/domestic-distribution',{action:'financeConfirm',orderId:seeded.domestic,version:domestic.version,submissionId:submitted.body.id,amount:'10.00',proofId:bank.body.id,businessDate:domesticToday(),bankReference:'TEST-HTTP-ACTUAL',bankAccount:'TEST COMPANY',reason:'TEST ONLY actual bank credit',actualConfirmed:true});assert.equal(confirmed.status,200,JSON.stringify(confirmed.body));assert.equal((await request('admin','/api/finance-hub')).body.domesticPayments.count,0);
+  const domesticApi='/api/domestic-distribution',supplyData=(await request('supply',domesticApi)).body;
+  const draft=await request('supply',domesticApi,{action:'orderCreate',customerId:supplyData.customers[0].id,businessDate:domesticToday(),items:[{sku:'BAG-A',qty:1,unitPrice:'5'}]});assert.equal(draft.status,200);
+  const removal={action:'orderVoid',orderId:draft.body.id,version:1,reason:'TEST HTTP DUPLICATE'};
+  assert.equal((await request('factory',domesticApi,removal)).status,403);assert.equal((await request('supply',domesticApi,removal,{origin:'https://wrong.example'})).status,403);assert.equal((await request('supply',domesticApi,removal)).status,200);
+  let current=(await request('supply',domesticApi)).body.orders.find(o=>o.id===seeded.domestic);
+  assert.equal((await request('supply',domesticApi,{action:'orderCancelRequest',orderId:current.id,version:current.version,reason:'TEST CUSTOMER CANCEL'})).status,200);
+  current=(await request('admin',domesticApi)).body.orders.find(o=>o.id===seeded.domestic);
+  assert.equal((await request('admin',domesticApi,{action:'orderCancelDecide',orderId:current.id,version:current.version,approved:true,reason:'TEST INDEPENDENT CONFIRM'})).status,200);
+  current=(await request('finance',domesticApi)).body.orders.find(o=>o.id===seeded.domestic);assert.equal(current.status,'cancelled');assert.equal(current.financial.paidMinor,1000);assert.equal(current.financial.refundDueMinor,1000);assert.equal(current.entries.length,1);
+  assert.equal((await request('factory',domesticApi)).body.orders.length,0);
   const db=openDatabase(join(root,'business.sqlite'));try{assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM marketing_sample_receipts WHERE shipment_id=?').get(seeded.shipment).n,1);assert.equal(db.sqlite.prepare('SELECT status FROM marketing_sample_orders WHERE id=?').get(seeded.pending).status,'pending');}finally{db.sqlite.close();}
  }finally{
   if(child&&child.exitCode===null){const exited=once(child,'exit');child.kill('SIGTERM');const timer=setTimeout(()=>child.kill('SIGKILL'),3000);await exited;clearTimeout(timer);}

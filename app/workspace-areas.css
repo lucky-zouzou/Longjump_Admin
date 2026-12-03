@@ -1,0 +1,44 @@
+/* Primary workspaces stay visible; the current workflow supplies the next level. */
+.app-shell .sidebar { width:auto; }
+.app-shell .nav .workspace-navigation-body { margin-top:22px; }
+.app-shell .workspace-area-nav { display:grid; gap:7px; }
+.app-shell .workspace-area-nav>.nav-button { min-height:48px; padding:12px 14px; gap:12px; margin:0; border:0; background:transparent; border-radius:10px; font-size:15px; line-height:1.5; }
+.app-shell .workspace-area-nav .nav-icon,.app-shell .workspace-area-nav .workspace-icon { width:19px; height:19px; }
+.app-shell .workspace-area-nav>.nav-button.active { background:#ffffff10; color:#f2fcf8; }
+.app-shell .workspace-area-nav>.nav-button:hover { background:#ffffff09; }
+.app-shell .workspace-area-nav .nav-task-count { font-size:12px; min-width:24px; height:24px; background:#7f3c4c; }
+.app-shell .nav-search input { font-size:14px; }
+.app-shell .workspace-search-count { color:#a9c0c3; margin:0 14px 8px; font-size:12px; }
+.app-shell .workspace-search-result .nav-label { display:flex; flex-direction:column; gap:3px; }
+.app-shell .workspace-search-result small { font-size:12px; font-weight:400; color:#adc5c8; }
+.workspace-area-bar { background:#fff; padding:0 32px; border-bottom:1px solid #dde6e5; }
+.workspace-area-tabs { display:flex; align-items:stretch; flex-wrap:wrap; gap:0 24px; min-height:54px; }
+.workspace-area-tabs>button,.workspace-area-tools>summary { display:flex; align-items:center; min-height:54px; padding:12px 0; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:#63777b; font-family:inherit; font-weight:500; font-size:14px; line-height:1.5; cursor:pointer; white-space:nowrap; }
+.workspace-area-tabs>button:hover,.workspace-area-tools>summary:hover { color:#236a60; }
+.workspace-area-tabs>button[aria-current],.workspace-area-tools>summary.active { color:#236a60; border-bottom-color:#286f63; font-weight:650; }
+.workspace-area-tools { position:relative; margin-left:auto; }
+.workspace-area-tools>summary { list-style:none; gap:8px; }
+.workspace-area-tools>summary::-webkit-details-marker { display:none; }
+.workspace-area-tools>div { position:absolute; z-index:50; right:0; top:calc(100% + 4px); min-width:170px; padding:6px; border:1px solid #dce7e3; border-radius:10px; background:#fff; box-shadow:0 8px 24px #1c353914; }
+.workspace-area-tools>div>button { width:100%; min-height:42px; display:block; text-align:left; border:0; border-radius:6px; background:transparent; padding:10px 12px; font-size:14px; color:#345957; }
+.workspace-area-tools>div>button:hover,.workspace-area-tools>div>button[aria-current] { background:#edf5f2; }
+.workspace-area-tabs :is(button,summary):focus-visible { outline:2px solid #38796b; outline-offset:3px; }
+.workspace-area-select { display:none; }
+@media (min-width:761px) and (max-width:1100px) { .app-shell { grid-template-columns:208px minmax(0,1fr); } .workspace-area-bar { padding:0 22px; } .workspace-area-tabs { gap:0 20px; } }
+@media (max-width:760px) {
+ .workspace-area-bar { padding:12px 18px; }
+ .workspace-area-tabs { display:none; }
+ .workspace-area-select { display:flex; gap:14px; align-items:center; min-width:0; color:#657b7a; font-size:14px; }
+ .workspace-area-select>span { white-space:nowrap; }
+ .workspace-area-select>select { flex:1; min-width:0; min-height:44px; border:1px solid #d4e2df; border-radius:8px; padding:10px 30px 10px 12px; color:#214e48; background:#f8fbfa; font:inherit; font-size:16px; }
+ .app-shell .mobile-more .workspace-navigation-body { margin-top:18px; }
+ .app-shell .mobile-more .workspace-area-nav>.nav-button { color:#365659; }
+ .app-shell .mobile-more .workspace-area-nav>.nav-button.active { color:#235f55; background:#edf5f1; }
+ .app-shell .mobile-more .workspace-area-nav>.nav-button:hover { background:#f2f7f5; }
+ .app-shell .mobile-more .workspace-search-count,.app-shell .mobile-more .workspace-search-result small { color:#687d7b; }
+ .app-shell .workspace-mobile-nav .nav-button { min-width:0; font-size:11px; padding-inline:1px; }
+ .app-shell .workspace-mobile-nav .nav-button>span:not(.nav-task-count) { max-width:100%; white-space:normal; line-height:1.4; }
+}
+@media (prefers-reduced-motion:reduce) { .workspace-area-nav * { transition:none!important; } }
+
+.people-workplace .pw-extra-tabs:empty { display:none; }

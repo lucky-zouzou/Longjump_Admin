@@ -1,4 +1,6 @@
 "use client";
+import ContextHelp from './context-help';
+import {ComparisonBars,chartColors} from './dashboard-visuals';
 import {useEffect,useId,useRef,useState} from 'react';
 import {PlatformReports} from './content-platform-reports';
 import {parseWorkspaceResponse} from '../lib/workspace-response.mjs';
@@ -35,6 +37,7 @@ export function ContentCompass({sites,reportSites,refreshKey,initial}:{sites:str
   const [range,setRange]=useState(initial?.range||''),[source,setSource]=useState(initial?.source),[attempt,retry]=useState(0);
   const [result,setResult]=useState<Result|null>(null),[error,setError]=useState('');
   const [notice,setNotice]=useState('');
+  const [visualMetric,setVisualMetric]=useState<typeof indicators[number]>(indicators[2]);
   useEffect(()=>{
     const ctl=new AbortController();
     setError('');
@@ -52,7 +55,7 @@ export function ContentCompass({sites,reportSites,refreshKey,initial}:{sites:str
   const overlaps=rows.reduce((n,r)=>n+r.overlaps,0);
   const empty=imported?'暂无导入报表':'暂无发布';
   return <section className="cc-compass" aria-label="短视频拍摄剪辑数据罗盘">
-    <header><div><h3>短视频拍摄剪辑数据罗盘</h3><p>{imported?'按运营报表的结束日统计，含尚未关联发布记录的视频。':'按视频在各站点的实际发布日期统计。'}</p></div>
+    <header><div><h3>视频数据罗盘</h3><ContextHelp title="统计口径">{imported?'按运营报表的结束日统计，含尚未关联发布记录的视频。':'按视频在各站点的实际发布日期统计。'}</ContextHelp></div>
       <div className="cc-compass-filters">{reportSites.length>0&&<label>数据来源<select value={imported?'reports':'published'} onChange={e=>{
         const next=e.target.value==='reports'?'reports':'published';setSource(next);setRange('');
         if(next==='reports'&&site&&!reportSites.includes(site))setSite('');
@@ -71,6 +74,7 @@ export function ContentCompass({sites,reportSites,refreshKey,initial}:{sites:str
       {overlaps>0&&<p role="status">有 {overlaps} 组同一视频的报表日期交叉，无法确定重叠天数的销量，已从合计中扣除整组。请选择具体报表起止日期查看。</p>}
       <div className="cc-compass-cards">{indicators.map(m=><article key={m.field}><h4>{m.name} <small>{m.unit}</small></h4><Measure rows={rows} metric={m} empty={empty}/></article>)}</div>
       {imported&&!ranges.length&&period!=='all'&&<p>当前期间没有符合条件的报表。 <button className="btn" onClick={()=>{setSource('reports');setPeriod('all');setRange('');}}>查看全部期间</button></p>}
+      <section className="dv-panel"><header><div><h4>站点表现</h4><p>{visualMetric.name} · {visualMetric.unit}{visualMetric.field==='gmvMinor'&&rows.some(r=>r.referenceCount>0)?' · 含参考汇率估算':''}</p></div><div className="dv-toggle" role="group" aria-label="站点比较指标">{indicators.map(m=><button key={m.field} aria-pressed={visualMetric.field===m.field} onClick={()=>setVisualMetric(m)}>{m.name.replace('总','')}</button>)}</div></header><ComparisonBars label="视频站点表现比较" unit={visualMetric.field==='gmvMinor'?'CNY':visualMetric.unit} items={[...rows].sort((a,b)=>(b[visualMetric.field]??-Infinity)-(a[visualMetric.field]??-Infinity)).map((r,i)=>({key:r.site,label:r.site,value:r[visualMetric.count]&&r[visualMetric.field]!=null?r[visualMetric.field]!/(visualMetric.field==='gmvMinor'?100:1):null,color:chartColors[i%chartColors.length],note:r[visualMetric.count]<r.entries?'仅已知部分':r.entries?`${r.entries} 条记录`:'暂无记录',onSelect:!site?()=>{setSite(r.site);setRange('');setSource(imported?'reports':'published');}:undefined}))}/>{site&&<button className="btn" onClick={()=>{setSite('');setRange('');}}>查看全部站点</button>}</section>
       <h4>各站点数据明细</h4><div className="cc-table-scroll"><table><thead><tr><th>站点</th><th>播放量</th><th>出单量</th><th>GMV（人民币）</th></tr></thead>
         <tbody>{rows.map(row=><tr key={row.site}><th scope="row">{row.site}</th>{indicators.map(m=><td key={m.field}><Measure rows={[row]} metric={m} empty={empty}/></td>)}</tr>)}</tbody></table></div>
       {rows.some(row=>row.conversions.length>0)&&<details className="cc-compass-fx"><summary>查看 GMV 换算明细</summary>
@@ -81,7 +85,7 @@ export function ContentCompass({sites,reportSites,refreshKey,initial}:{sites:str
           <td>{money(c.amountMinor)} {c.currency||'币种未填'}</td><td>{c.rate?.toLocaleString('zh-CN',{maximumSignificantDigits:9})??'—'}</td>
           <td>{basisLabels[c.basis]}{c.asOf&&<small>{c.asOf.slice(0,10)} UTC</small>}</td><td>{c.cnyMinor===null?'待核汇率':'¥'+money(c.cnyMinor)}</td></tr>))}</tbody></table></div>
       </details>}
-      <p>{imported?'出单取归属订单，GMV 取视频归属 GMV。同一视频取最新修订，日期分开的报表可累加，日期完全包含时取覆盖整个区间的报表。':'每条视频取已录入的最长累计窗口，同一窗口取最新修订。'}</p>
+      <ContextHelp title="视频去重与汇总规则">{imported?'出单取归属订单，GMV 取视频归属 GMV。同一视频取最新修订，日期分开的报表可累加，日期完全包含时取覆盖整个区间的报表。':'每条视频取已录入的最长累计窗口，同一窗口取最新修订。'}</ContextHelp>
     </>}
     {imported&&<div ref={reportList} id={reportListId} className="cc-report-management" tabIndex={-1} role="region" aria-label="导入报表管理"><PlatformReports key={[period,site,range].join('/')} site={site} period={period} range={range} refreshKey={refreshKey} onChanged={()=>{setSource('reports');setNotice('报表已删除，汇总按剩余有效记录重新计算。');setResult(null);retry(n=>n+1);}}/></div>}
   </section>;

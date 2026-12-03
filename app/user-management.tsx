@@ -67,7 +67,7 @@ export default function UserManagement({users,actorId,busy,act,onCreated}:Props)
 
   return <>
     <div className="page-head">
-      <div><h3>用户管理</h3><p>新增成员、分配岗位和管理站点渠道权限</p></div>
+      <div><h3>用户管理</h3></div>
       {canCreate&&<button className="btn primary" disabled={busy||saving} aria-expanded={creating} aria-controls="create-user-form" onClick={()=>{if(creating)closeForm();else{setCreating(true);setMessage("");}}}>{creating?"收起表单":"＋ 新增用户"}</button>}
     </div>
     {loadError?<div className="notice error" role="alert">{loadError} <button className="btn" onClick={()=>setRetry(value=>value+1)}>重试</button></div>:canCreate===null?<div className="notice info" role="status">正在读取账号管理功能…</div>:<div className="notice info">{canCreate?"管理员可直接创建公司账号，创建后使用邮箱和初始密码登录。":"当前使用 ChatGPT 登录；请让成员先登录一次系统，再在此分配权限。"} 运营必须绑定站点和渠道；销售自动绑定印尼线下分销。</div>}
