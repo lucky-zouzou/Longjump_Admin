@@ -9,6 +9,7 @@ export function createQianyiHandler(service,origin){return async(req,res,user)=>
   if(req.headers.origin!==origin)throw qianyiError(403,'请求来源无效');
   let text='';for await(const chunk of req){text+=chunk;if(Buffer.byteLength(text)>8192)throw qianyiError(413,'请求过大');}
   let input;try{input=JSON.parse(text);}catch{throw qianyiError(400,'请求格式无效');}
+  if(input.action==='confirmStock')return send(200,service.confirmStock(user,input));
   if(input.action==='configure')return send(200,service.configure(user,input));
   if(input.action==='sync'){
    if(!service.status(user).admin)throw qianyiError(403,'仅管理员可以发起同步');

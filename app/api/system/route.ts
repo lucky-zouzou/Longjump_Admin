@@ -765,6 +765,7 @@ async function correctSalesImport(actor:Actor,payload:AnyRow){
   if(!source)throw new HttpError(404,"销售导入批次不存在");
   requireScope(actor,source.site,source.channel);
   if(String(source.import_key).startsWith("coverage|"))throw new HttpError(400,"日报确认无需修改明细，请重新核对日报");
+  if(Number(source.total_qty)>0&&await database().prepare("SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.site=? AND s.channel=? WHERE q.id=1 AND q.stock_source='qianyi'").bind(source.site,source.channel).first())throw new HttpError(409,"库存已由千易接管，请核对源订单；本地不能修改自动接管范围的销量并再次扣库");
   const statements:D1PreparedStatement[]=[];
   await reverseSalesImport(actor,{importId:source.id,reason:payload.reason},statements);
   const result=await salesImport(actor,{...payload,site:source.site,channel:source.channel,reportKind:"partial",fileName:`修订：${source.file_name}`,
