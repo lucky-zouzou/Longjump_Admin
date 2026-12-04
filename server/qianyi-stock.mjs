@@ -66,7 +66,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
    const pending=relevant.filter(m=>m.qty_delta!==0&&m.cursor>minimum&&(previous||m.created_at>=recent)&&!['千易实物库存','渠道库存调拨','销售导入','千易销售同步','销售冲销'].includes(m.reference_type));
    // A remote request is not an atomic warehouse snapshot. Local movements that
    // occurred during the request always require reconciliation, including a review.
-   const raced=relevant.filter(m=>m.cursor>readCursor&&m.qty_delta!==0&&m.reference_type!=='渠道库存调拨');
+   const raced=relevant.filter(m=>m.cursor>readCursor&&m.qty_delta!==0&&!['渠道库存调拨','千易实物库存'].includes(m.reference_type));
    if(pending.length&&!ack||raced.length)issues.push('本地出入库待千易对账');
    if(local.some(b=>b.pending_shelf_qty||b.quarantine_qty))issues.push('待上架或隔离数量需核对，未合并覆盖');
    if(local.some((b,i)=>b.reserved_qty<0||b.reserved_qty>[tk,sh][i]))issues.push('分配量不足以覆盖已锁库存');

@@ -22,6 +22,7 @@ test('physical source conserves available quota, dedicated stock and manual tran
   f.sqlite.prepare("UPDATE inventory_balances SET reserved_qty=3 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").run();
   f.move('渠道库存调拨',-10);f.move('渠道库存调拨',10,'Shopee');f.snapshot();
   f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),41);assert.equal(f.qty('Shopee'),60);
+  assert.equal(f.stock.preview().pools.find(p=>p.sku==='BAG-A').status,'ready','our own reconciliation movements are not racing warehouse shipments');
   assert.equal(f.sqlite.prepare("SELECT reserved_qty FROM inventory_balances WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").get().reserved_qty,3);
   const count=f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n;f.stock.apply(f.users.admin);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,count);
   const grouped=aggregateQianyiStock([warehouse],[row()],rules.map(r=>({...r,allocation:'TikTok'})),[{sku:'BAG-A'}]);assert.equal(grouped.pools[0].TikTok,101);assert.equal(grouped.pools[0].shared,0);
