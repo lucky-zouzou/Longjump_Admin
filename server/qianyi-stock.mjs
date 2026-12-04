@@ -1,5 +1,6 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {qianyiSkuMatcher} from '../lib/qianyi-matching.mjs';
+import {qianyiDate} from '../lib/qianyi-model.mjs';
 import {qianyiError} from './qianyi-client.mjs';
 export const qianyiCountries={ID:'印尼',MY:'马来西亚',TH:'泰国',VN:'越南',PH:'菲律宾'};
 const channels=['TikTok','Shopee'];
@@ -51,24 +52,24 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const balances=all("SELECT * FROM inventory_balances WHERE channel IN ('TikTok','Shopee')"),byBalance=new Map(balances.map(b=>[key(b.site,b.sku)+b.channel,b]));
   const moves=all('SELECT rowid cursor,* FROM inventory_movements ORDER BY rowid'),recent=new Date(now().getTime()-7*86400000).toISOString();
   const byMoves=new Map();for(const m of moves){const k=key(m.site,m.sku);if(!byMoves.has(k))byMoves.set(k,[]);byMoves.get(k).push(m);}
-  const closed=one("SELECT status FROM finance_period_events WHERE month=? ORDER BY revision DESC LIMIT 1",now().toISOString().slice(0,7))?.status==='closed';
+  const periodStatus=new Map(all('SELECT month,status FROM finance_period_events ORDER BY revision').map(r=>[r.month,r.status]));
   const pools=grouped.pools.map(p=>{
    const previous=map.get(key(p.site,p.sku)),local=channels.map(ch=>byBalance.get(key(p.site,p.sku)+ch)||{qty:0,reserved_qty:0,pending_shelf_qty:0,quarantine_qty:0}),relevant=(byMoves.get(key(p.site,p.sku))||[]).filter(m=>channels.includes(m.channel)),issues=[];
-   if(closed)issues.push('当前月份已关账，库存待财务复核');
+   if(periodStatus.get(qianyiDate(now(),p.site).slice(0,7))==='closed')issues.push('当前月份已关账，库存待财务复核');
    const transfers=relevant.filter(m=>m.reference_type==='渠道库存调拨');
    const offset=transfers.filter(m=>m.channel==='TikTok').reduce((n,m)=>n+m.qty_delta,0);
    if(transfers.reduce((n,m)=>n+m.qty_delta,0)!==0)issues.push('渠道调拨记录不平衡');
    const tk=p.TikTok+Math.ceil(p.shared/2)+offset,sh=p.available-tk;
    if(tk<0||sh<0)issues.push('手动调拨份额超出当前可用量，请核对分配');
-   const minimum=previous?.movement_cursor||0,ack=acknowledged?.site===p.site&&acknowledged?.sku===p.sku;
-   const pending=relevant.filter(m=>m.qty_delta!==0&&m.cursor>minimum&&(previous?.applied_at||m.created_at>=recent)&&!['千易实物库存','渠道库存调拨','销售导入','千易销售同步','销售冲销'].includes(m.reference_type));
+   const minimum=previous?.movement_cursor??relevant.filter(m=>m.created_at<recent).reduce((n,m)=>Math.max(n,m.cursor),0),ack=acknowledged?.site===p.site&&acknowledged?.sku===p.sku;
+   const pending=relevant.filter(m=>m.qty_delta!==0&&m.cursor>minimum&&(previous||m.created_at>=recent)&&!['千易实物库存','渠道库存调拨','销售导入','千易销售同步','销售冲销'].includes(m.reference_type));
    // A remote request is not an atomic warehouse snapshot. Local movements that
    // occurred during the request always require reconciliation, including a review.
    const raced=relevant.filter(m=>m.cursor>readCursor&&m.qty_delta!==0&&m.reference_type!=='渠道库存调拨');
    if(pending.length&&!ack||raced.length)issues.push('本地出入库待千易对账');
    if(local.some(b=>b.pending_shelf_qty||b.quarantine_qty))issues.push('待上架或隔离数量需核对，未合并覆盖');
    if(local.some((b,i)=>b.reserved_qty<0||b.reserved_qty>[tk,sh][i]))issues.push('分配量不足以覆盖已锁库存');
-   const result={...p,tiktokQty:tk,shopeeQty:sh,local:local.map((b,i)=>({channel:channels[i],qty:b.qty,reserved:b.reserved_qty})),pending:pending.map(m=>({id:m.id,type:m.movement_type,reference:m.reference_id,qty:m.qty_delta,at:m.created_at})),issue:issues.join('；'),status:issues.length?'review':'ready',cursor:readCursor};
+   const result={...p,tiktokQty:tk,shopeeQty:sh,local:local.map((b,i)=>({channel:channels[i],qty:b.qty,reserved:b.reserved_qty})),pending:pending.map(m=>({id:m.id,type:m.movement_type,reference:m.reference_id,qty:m.qty_delta,at:m.created_at})),issue:issues.join('；'),status:issues.length?'review':'ready',cursor:readCursor,baselineCursor:minimum};
    return result;
   });
   const keys=new Set(pools.map(p=>key(p.site,p.sku)));
@@ -98,7 +99,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
      }
      changes.push({site:r.site,sku:r.sku,from:r.local.map(b=>b.qty),to:[r.tiktokQty,r.shopeeQty]});
     }
-    db.prepare('INSERT INTO qianyi_stock_pools VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(site,sku) DO UPDATE SET total=excluded.total,available=excluded.available,allocated=excluded.allocated,unavailable=excluded.unavailable,tiktok_qty=excluded.tiktok_qty,shopee_qty=excluded.shopee_qty,movement_cursor=excluded.movement_cursor,snapshot_run_id=excluded.snapshot_run_id,applied_at=excluded.applied_at,external_allocated=excluded.external_allocated,external_unavailable=excluded.external_unavailable,status=excluded.status,issue=excluded.issue').run(r.site,r.sku,r.total,r.available,r.allocated,r.unavailable,r.tiktokQty,r.shopeeQty,r.status==='ready'?readCursor:previous?.movement_cursor||0,p.runId,r.status==='ready'?at:previous?.applied_at||'',r.status==='ready'?r.allocated:previous?.external_allocated||0,r.status==='ready'?r.unavailable:previous?.external_unavailable||0,r.status,r.issue);
+    db.prepare('INSERT INTO qianyi_stock_pools VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(site,sku) DO UPDATE SET total=excluded.total,available=excluded.available,allocated=excluded.allocated,unavailable=excluded.unavailable,tiktok_qty=excluded.tiktok_qty,shopee_qty=excluded.shopee_qty,movement_cursor=excluded.movement_cursor,snapshot_run_id=excluded.snapshot_run_id,applied_at=excluded.applied_at,external_allocated=excluded.external_allocated,external_unavailable=excluded.external_unavailable,status=excluded.status,issue=excluded.issue').run(r.site,r.sku,r.total,r.available,r.allocated,r.unavailable,r.tiktokQty,r.shopeeQty,r.status==='ready'?readCursor:previous?.movement_cursor??r.baselineCursor??0,p.runId,r.status==='ready'?at:previous?.applied_at||'',r.status==='ready'?r.allocated:previous?.external_allocated||0,r.status==='ready'?r.unavailable:previous?.external_unavailable||0,r.status,r.issue);
    }
    if(only)db.prepare('INSERT INTO qianyi_stock_confirmations VALUES(?,?,?,?,?,?,?,?)').run(randomUUID(),only.site,only.sku,p.runId,readCursor,evidence.trim().slice(0,1000),actor.id,at);
    db.prepare('INSERT INTO audit_logs VALUES(?,?,?,?,?,?,?,?)').run(randomUUID(),'千易库存份额对齐','qianyi_connector',p.runId,JSON.stringify({changes,review:p.pools.filter(p=>p.status==='review').length,unmatched:p.unmatched.length,confirmation:only||null}),actor.id,actor.name,at);

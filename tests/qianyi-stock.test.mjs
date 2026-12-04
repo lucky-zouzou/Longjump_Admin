@@ -9,11 +9,11 @@ const now=()=>new Date('2026-12-04T06:00:00Z');
 const warehouse={id:1,name:'TEST WAREHOUSE',country:'ID',status:'UNLOCK'};
 const rules=[{id:'1',name:warehouse.name,site:'印尼',allocation:'shared'}];
 const row=(qty=101)=>({warehouseId:1,warehouse:warehouse.name,sku:'BAG-A',total:qty+7,available:qty,allocated:5,unavailable:2});
-function setup(){
- const f=fixture(),db=f.sqlite,stock=createQianyiStock({db,now});let n=0;
+function setup(clock=now){
+ const f=fixture(),db=f.sqlite,stock=createQianyiStock({db,now:clock});let n=0;
  db.prepare("UPDATE qianyi_settings SET stock_source='qianyi',warehouse_rules_json=? WHERE id=1").run(JSON.stringify(rules));
- const snapshot=(inventory=[row()],readCursor=stock.cursor())=>{const id='stock-run-'+ ++n;db.prepare('INSERT INTO qianyi_runs(id,status,started_at) VALUES(?,?,?)').run(id,'success',now().toISOString());db.prepare('INSERT INTO qianyi_stock_reads VALUES(?,?,?)').run(id,readCursor,now().toISOString());for(const [kind,data]of [['warehouses',[warehouse]],['inventory',inventory]])db.prepare('INSERT INTO qianyi_snapshots VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,scope) DO UPDATE SET payload_json=excluded.payload_json,count=excluded.count,fetched_at=excluded.fetched_at,run_id=excluded.run_id').run(kind,'all','2026-12-03','2026-12-03',JSON.stringify(data),data.length,now().toISOString(),id);};
- const move=(type,delta,channel='TikTok')=>db.prepare('INSERT INTO inventory_movements(id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),'印尼',channel,'BAG-A','TEST',type,delta,0,type,'TEST-REF','TEST',f.users.admin.id,now().toISOString());
+ const snapshot=(inventory=[row()],readCursor=stock.cursor())=>{const id='stock-run-'+ ++n;db.prepare('INSERT INTO qianyi_runs(id,status,started_at) VALUES(?,?,?)').run(id,'success',clock().toISOString());db.prepare('INSERT INTO qianyi_stock_reads VALUES(?,?,?)').run(id,readCursor,clock().toISOString());for(const [kind,data]of [['warehouses',[warehouse]],['inventory',inventory]])db.prepare('INSERT INTO qianyi_snapshots VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,scope) DO UPDATE SET payload_json=excluded.payload_json,count=excluded.count,fetched_at=excluded.fetched_at,run_id=excluded.run_id').run(kind,'all','2026-12-03','2026-12-03',JSON.stringify(data),data.length,clock().toISOString(),id);};
+ const move=(type,delta,channel='TikTok')=>db.prepare('INSERT INTO inventory_movements(id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),'印尼',channel,'BAG-A','TEST',type,delta,0,type,'TEST-REF','TEST',f.users.admin.id,clock().toISOString());
  const qty=ch=>db.prepare('SELECT qty FROM inventory_balances WHERE site=? AND channel=? AND sku=?').get('印尼',ch,'BAG-A').qty;
  snapshot();return {...f,stock,snapshot,move,qty};
 }
@@ -45,6 +45,15 @@ test('sample and offline movements block snapshot overwrite until evidence is co
 });
 test('a local shipment during remote read cannot be acknowledged against that old snapshot',()=>{
  const f=setup();try{const read=f.stock.cursor();f.move('线下发货',-2);f.snapshot([row(90)],read);const p=f.stock.preview();assert.throws(()=>f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:'TEST-OUT 已登记'}),/出入库/);assert.equal(f.qty('TikTok'),10);}finally{f.sqlite.close();}
+});
+test('an unresolved initial outbound is not forgotten when it ages out of seven days',()=>{
+ let date=now();const f=setup(()=>date);try{
+  f.move('营销样品出库',-2);f.snapshot();f.stock.apply(f.users.admin);
+  assert.equal(f.stock.preview().pools[0].status,'review');
+  date=new Date('2026-12-14T06:00:00Z');
+  f.snapshot();f.stock.apply(f.users.admin);
+  assert.equal(f.stock.preview().pools[0].status,'review');assert.equal(f.qty('TikTok'),10);
+ }finally{f.sqlite.close();}
 });
 test('stale preview, pending shelving, and insufficient quota for holds cannot overwrite',()=>{
  const f=setup();try{
