@@ -1,0 +1,75 @@
+name: Restart existing production service
+
+on:
+  push:
+    branches: [codex/restart-production-20261204]
+    paths: [.github/workflows/restart-production-once.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-refs/heads/main
+  cancel-in-progress: false
+
+jobs:
+  restart:
+    if: github.repository == 'lucky-zouzou/Longjump_Admin'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      EXPECTED_RELEASE: f20dd136ea8f4887f85e82036e66188bf6d67dfb
+    steps:
+      - name: Restart current application and verify recovery
+        env:
+          SSH_DEPLOY_KEY: ${{ secrets.SSH_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$task_ssh_dir"' EXIT
+          test -n "$SSH_DEPLOY_KEY"
+          printf '%s\n' "$SSH_DEPLOY_KEY" > "$task_ssh_dir/key"
+          chmod 600 "$task_ssh_dir/key"
+          unset SSH_DEPLOY_KEY
+          printf '%s\n' '47.238.71.113 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEjWaG0bPAUFRiDNga4FHhCCZ81mDLc0UwYiD69dmfOE' > "$task_ssh_dir/known_hosts"
+          ssh -i "$task_ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$task_ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 \
+            root@47.238.71.113 bash -s -- "$EXPECTED_RELEASE" <<'REMOTE'
+          set -euo pipefail
+          expected_release=$1
+          container=loong-jump-v17-app-1
+          echo 'Pre-restart service status:'
+          docker inspect --format 'id={{.Id}} running={{.State.Running}} started={{.State.StartedAt}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}} image={{.Image}}' "$container"
+          image_before=$(docker inspect --format '{{.Image}}' "$container")
+          started_before=$(docker inspect --format '{{.State.StartedAt}}' "$container")
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" | grep -Fxq "LOONGJUMP_RELEASE=$expected_release"
+          df -h / /var/lib/docker
+          free -m
+          echo 'Restarting existing application container without recreating or migrating data:'
+          docker restart --time 30 "$container"
+          test "$(docker inspect --format '{{.Image}}' "$container")" = "$image_before"
+          test "$(docker inspect --format '{{.State.StartedAt}}' "$container")" != "$started_before"
+          for attempt in $(seq 1 24); do
+            state=$(docker inspect --format '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container")
+            if [ "$state" = 'true healthy' ]; then
+              curl -fsS --max-time 10 http://127.0.0.1:3000/healthz | \
+                python3 -c 'import json,sys; r=json.load(sys.stdin); assert r.get("ok") is True and r.get("release")==sys.argv[1], r; print(json.dumps(r))' "$expected_release"
+              echo 'Post-restart service status:'
+              docker inspect --format 'id={{.Id}} running={{.State.Running}} started={{.State.StartedAt}} health={{.State.Health.Status}} image={{.Image}}' "$container"
+              exit 0
+            fi
+            echo "Waiting for recovery: $state ($attempt/24)"
+            sleep 5
+          done
+          echo 'Application did not become healthy within the recovery window' >&2
+          exit 1
+          REMOTE
+      - name: Verify public endpoint and current release
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 3 --retry-delay 3 --retry-all-errors --connect-timeout 10 --max-time 20 https://admin.loongjump.com/healthz | \
+            python3 -c 'import json,os,sys; r=json.load(sys.stdin); assert r.get("ok") is True and r.get("release")==os.environ["EXPECTED_RELEASE"], r; print(json.dumps(r))'
+          curl -fsS --connect-timeout 10 --max-time 20 -o /dev/null -w 'Homepage HTTP %{http_code}\n' https://admin.loongjump.com/
