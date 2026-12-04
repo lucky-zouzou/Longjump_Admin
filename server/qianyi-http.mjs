@@ -13,7 +13,8 @@ export function createQianyiHandler(service,origin){return async(req,res,user)=>
   if(input.action==='sync'){
    if(!service.status(user).admin)throw qianyiError(403,'仅管理员可以发起同步');
    // sync validates and creates its persisted run before its first network await.
-   const result=service.sync(user,{date:input.date});
+   if(input.days!==undefined&&input.days!==1&&input.days!==7)throw qianyiError(400,'同步范围请选择1天或7天');
+   const result=service.sync(user,{date:input.date,days:input.days||1});
    const state=service.status(user);if(!state.running)return send(200,await result);
    void result.catch(()=>{});return send(202,state);
   }
