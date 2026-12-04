@@ -43,6 +43,7 @@ jobs:
           (cd "$RUNNER_TEMP" && sha256sum app-image.tar.gz > app-image.tar.gz.sha256)
 
       - name: Setup SSH
+        id: ssh
         run: |
           test -n "${{ secrets.SSH_DEPLOY_KEY }}" || { echo "ERROR: SSH_DEPLOY_KEY secret is empty or missing" >&2; exit 1; }
           mkdir -p ~/.ssh
@@ -59,6 +60,22 @@ jobs:
             ServerAliveCountMax 8
             StrictHostKeyChecking yes
           EOF
+
+      - name: Check server space before upload
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          image_bytes=$(docker image inspect --format '{{.Size}}' loongjump-release:${{ github.sha }})
+          archive_bytes=$(stat -c %s "$RUNNER_TEMP/app-image.tar.gz")
+          reserve_bytes=$((image_bytes * 2 + archive_bytes + 268435456))
+          check_status=0
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+            "python3 - --root /root/loong-jump-v17 --apply --threshold 60 --reserve-bytes $reserve_bytes --image-bytes $image_bytes --backup-room" \
+            < scripts/server-storage.py | tee "$RUNNER_TEMP/storage-before.json" || check_status=$?
+          printf '### 发布前磁盘检查\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/storage-before.json" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+          exit "$check_status"
 
       - name: Upload source to server
         run: |
@@ -159,8 +176,16 @@ jobs:
             'cd /root/loong-jump-v17 && bash scripts/cleanup-images.sh --apply' \
             || echo "cleanup skipped (non-fatal)"
 
-      - name: Prune old pre-deploy backups
+      - name: Check server space after deployment
+        if: ${{ always() && steps.ssh.outcome == 'success' }}
+        timeout-minutes: 10
         run: |
+          set -euo pipefail
+          check_status=0
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
-            'cd /root/loong-jump-v17/backups && ls -1t pre-*.tar | tail -n +3 | xargs -r rm --' \
-            || echo "pre-deploy backup cleanup skipped (non-fatal)"
+            'python3 - --root /root/loong-jump-v17 --apply --threshold 60' \
+            < scripts/server-storage.py | tee "$RUNNER_TEMP/storage-after.json" || check_status=$?
+          printf '### 发布后磁盘检查\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/storage-after.json" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+          exit "$check_status"
