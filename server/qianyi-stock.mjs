@@ -48,7 +48,8 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const s=source({allowStale}),setting=one('SELECT * FROM qianyi_settings WHERE id=1'),catalog=all('SELECT sku,name FROM sku_settings');
   readCursor??=s.readCursor;
   rules=rules||JSON.parse(setting.warehouse_rules_json);
-  const grouped=aggregateQianyiStock(s.warehouses,s.inventory,rules,catalog),old=all('SELECT * FROM qianyi_stock_pools'),map=new Map(old.map(p=>[key(p.site,p.sku),p]));
+  const excluded=new Set(JSON.parse(setting.excluded_skus_json)),included=s.inventory.filter(r=>!excluded.has(r.sku));
+  const grouped=aggregateQianyiStock(s.warehouses,included,rules,catalog),old=all('SELECT * FROM qianyi_stock_pools'),map=new Map(old.map(p=>[key(p.site,p.sku),p]));
   const balances=all("SELECT * FROM inventory_balances WHERE channel IN ('TikTok','Shopee')"),byBalance=new Map(balances.map(b=>[key(b.site,b.sku)+b.channel,b]));
   const moves=all('SELECT rowid cursor,* FROM inventory_movements ORDER BY rowid'),recent=new Date(now().getTime()-7*86400000).toISOString();
   const byMoves=new Map();for(const m of moves){const k=key(m.site,m.sku);if(!byMoves.has(k))byMoves.set(k,[]);byMoves.get(k).push(m);}
@@ -75,8 +76,8 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const keys=new Set(pools.map(p=>key(p.site,p.sku)));
   const missing=new Map(old.map(p=>[key(p.site,p.sku),p]));
   for(const b of balances)if(!missing.has(key(b.site,b.sku))&&rules.some(r=>r.site===b.site))missing.set(key(b.site,b.sku),{site:b.site,sku:b.sku,total:0,available:0,allocated:0,unavailable:0,tiktok_qty:0,shopee_qty:0,movement_cursor:0});
-  for(const p of missing.values())if(!keys.has(key(p.site,p.sku)))pools.push({...p,tiktokQty:p.tiktok_qty,shopeeQty:p.shopee_qty,status:'review',issue:'本次源数据缺少该 SKU；保留上次余额',local:[],pending:[],cursor:p.movement_cursor,missing:true});
-  return {stale:now().getTime()-Date.parse(s.snapshot.fetched_at)>3600000,runId:s.snapshot.run_id,fetchedAt:s.snapshot.fetched_at,readCursor,pools,unmatched:grouped.unmatched,token:hash({run:s.snapshot.run_id,readCursor,version:setting.version,pools,rules})};
+  for(const p of missing.values())if(!keys.has(key(p.site,p.sku))&&!excluded.has(p.sku))pools.push({...p,tiktokQty:p.tiktok_qty,shopeeQty:p.shopee_qty,status:'review',issue:'本次源数据缺少该 SKU；保留上次余额',local:[],pending:[],cursor:p.movement_cursor,missing:true});
+  return {stale:now().getTime()-Date.parse(s.snapshot.fetched_at)>3600000,runId:s.snapshot.run_id,fetchedAt:s.snapshot.fetched_at,readCursor,pools,unmatched:grouped.unmatched,excludedSkus:[...excluded],token:hash({run:s.snapshot.run_id,readCursor,version:setting.version,pools,rules})};
  }
  function apply(actor,{readCursor,only,token,evidence}={}){
   db.exec('BEGIN IMMEDIATE');try{

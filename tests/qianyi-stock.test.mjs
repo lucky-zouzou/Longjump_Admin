@@ -91,3 +91,16 @@ test('finance keeps ERP non-sellable assets separate; stale views remain visible
   assert.throws(()=>f.stock.apply(f.users.admin),/超过1小时/);
  }finally{f.sqlite.close();}
 });
+test('explicit exclusions stay out of stock and daily sales even if the code later exists',async()=>{
+ const f=setup();try{
+  const {qianyiDayGroups}=await import('../lib/qianyi-model.mjs');
+  const svc=createQianyiSync({db:f.sqlite,client:{},credentials:()=>null,now});
+  const s=svc.settings();svc.configure(f.users.admin,{syncEnabled:false,importEnabled:false,startDate:'',version:s.version,stockSource:'qianyi',warehouseRules:rules,excludedSkus:['BAG-A'],confirmed:true});
+  const p=f.stock.preview();assert.equal(p.unmatched.length,0);assert.equal(p.pools.some(r=>r.sku==='BAG-A'),false);assert.deepEqual(p.excludedSkus,['BAG-A']);
+  f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),10);
+  const shop={id:'1',site:'印尼',channel:'TikTok',active:1,auth_status:'NORMAL'};
+  const order={shopId:1,orderNumber:'EXCLUDED',status:'SHIPPED',shippingTime:Date.parse('2026-12-03T06:00:00Z'),currency:'IDR',skuList:[{orderSkuId:1,sku:'BAG-A',quantity:2,payAmount:200}]};
+  let g=qianyiDayGroups([order],[shop],'2026-12-03',['BAG-A'])[0];assert.equal(g.orderCount,0);assert.deepEqual(g.rows,[]);assert.deepEqual(g.issues,[]);
+  g=qianyiDayGroups([{...order,skuList:[...order.skuList,{orderSkuId:2,sku:'KEEP',quantity:3,payAmount:300}]}],[shop],'2026-12-03',['BAG-A'])[0];assert.equal(g.orderCount,1);assert.equal(g.rows[0].sku,'KEEP');assert.equal(g.rows[0].qty,3);assert.equal(g.rows[0].amount,300);
+ }finally{f.sqlite.close();}
+});

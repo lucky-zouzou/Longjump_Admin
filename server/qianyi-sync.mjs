@@ -25,9 +25,12 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   if(input.importEnabled&&input.confirmed!==true)throw qianyiError(400,'请确认销售接管日期和库存规则');
   const stockSource=input.stockSource??s.stock_source;
   if(!['local','qianyi'].includes(stockSource)||s.stock_source==='qianyi'&&stockSource!=='qianyi')throw qianyiError(400,'库存已由千易接管，请先核对交接再更换来源');
+  const excluded=input.excludedSkus??JSON.parse(s.excluded_skus_json);
+  if(!Array.isArray(excluded)||excluded.length>100||excluded.some(x=>typeof x!=='string'||!x.trim()||x.length>150))throw qianyiError(400,'排除编码格式无效');
+  const excludedSkus=[...new Set(excluded.map(x=>x.trim()))];
   let rules=JSON.parse(s.warehouse_rules_json);
   if(stockSource==='qianyi'){if(input.confirmed!==true)throw qianyiError(400,'请确认仓库及份额分配规则');rules=validateWarehouseRules(stock.source().warehouses,input.warehouseRules||rules);}
-  db.exec('BEGIN IMMEDIATE');try{db.prepare('UPDATE qianyi_settings SET sync_enabled=?,import_enabled=?,start_date=?,actor_id=?,updated_at=?,version=version+1,stock_source=?,warehouse_rules_json=? WHERE id=1').run(+input.syncEnabled,+input.importEnabled,start,u.id,iso(),stockSource,JSON.stringify(rules));audit(u,'设置千易销售同步',{syncEnabled:input.syncEnabled,importEnabled:input.importEnabled,startDate:start,stockSource,warehouseRules:rules});db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return status(u);
+  db.exec('BEGIN IMMEDIATE');try{db.prepare('UPDATE qianyi_settings SET sync_enabled=?,import_enabled=?,start_date=?,actor_id=?,updated_at=?,version=version+1,stock_source=?,warehouse_rules_json=?,excluded_skus_json=? WHERE id=1').run(+input.syncEnabled,+input.importEnabled,start,u.id,iso(),stockSource,JSON.stringify(rules),JSON.stringify(excludedSkus));audit(u,'设置千易销售同步',{syncEnabled:input.syncEnabled,importEnabled:input.importEnabled,startDate:start,stockSource,warehouseRules:rules,excludedSkus});db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}return status(u);
  }
  const save=(kind,scope,from,to,payload,runId)=>db.prepare('INSERT INTO qianyi_snapshots VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(kind,scope) DO UPDATE SET from_date=excluded.from_date,to_date=excluded.to_date,payload_json=excluded.payload_json,count=excluded.count,fetched_at=excluded.fetched_at,run_id=excluded.run_id').run(kind,scope,from,to,JSON.stringify(payload),payload.length,iso(),runId);
  function materialize(u,g,s,match){
@@ -81,7 +84,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     // Wide query avoids assuming the ERP server's string-date timezone. Filter actual epoch times per site below.
     const count=days===7?7:1,fromDay=shift(date,1-count);
     const rows=(await c.orders({shopIdList:ids,shippingTimeFrom:shift(fromDay,-1)+' 00:00:00',shippingTimeTo:shift(date,1)+' 23:59:59',orderTag:0})).map(sanitizeQianyiOrder);
-    const groups=[];for(let i=0;i<count;i++){const day=shift(date,-i),daily=qianyiDayGroups(rows,shops,day);groups.push(...daily);save('daily',day,day,day,daily,runId);}
+    const groups=[];for(let i=0;i<count;i++){const day=shift(date,-i),daily=qianyiDayGroups(rows,shops,day,JSON.parse(s.excluded_skus_json));groups.push(...daily);save('daily',day,day,day,daily,runId);}
     save('orders','latest',fromDay,date,rows,runId);summary.counts.orders=groups.reduce((n,g)=>n+g.orderCount,0);
     // Read permissions and settings again after slow remote calls.
     const currentActor=actor(u,true),current=settings();if(current.version!==s.version)throw qianyiError(409,'同步期间配置发生变化，请重新同步','CONFIG_CHANGED');
@@ -115,7 +118,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   const snapshots=db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];
   const config=settings();
-  const matching=admin?qianyiMatchingReport(db.prepare('SELECT sku FROM sku_settings').all(),JSON.parse(db.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='products' AND scope='all'").get()?.payload_json||'[]'),daily):null;
+  const matching=admin?qianyiMatchingReport(db.prepare('SELECT sku FROM sku_settings').all(),JSON.parse(db.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='products' AND scope='all'").get()?.payload_json||'[]').filter(p=>!JSON.parse(config.excluded_skus_json).includes(p.sku)),daily):null;
   const stockIssues=[];
   if(admin&&config.stock_source!=='qianyi'&&daily[0]){
    const match=qianyiSkuMatcher(db.prepare('SELECT sku FROM sku_settings').all());

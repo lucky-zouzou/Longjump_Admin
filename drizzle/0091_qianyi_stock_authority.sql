@@ -1,5 +1,6 @@
 ALTER TABLE qianyi_settings ADD COLUMN stock_source TEXT NOT NULL DEFAULT 'local' CHECK(stock_source IN('local','qianyi'));
 ALTER TABLE qianyi_settings ADD COLUMN warehouse_rules_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE qianyi_settings ADD COLUMN excluded_skus_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE sales_imports ADD COLUMN inventory_effect TEXT NOT NULL DEFAULT 'deduct' CHECK(inventory_effect IN('deduct','external'));
 CREATE TABLE qianyi_stock_pools (
  site TEXT NOT NULL,sku TEXT NOT NULL,
