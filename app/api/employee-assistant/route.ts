@@ -1,3 +1,4 @@
+import {employeeConnection,employeeOptionsFromEnv} from '../../../lib/employee-model.mjs';
 import {validSalesContext} from '../../../lib/employee-sales-brief.mjs';
 import {validPlanContext} from '../../../lib/employee-plan-progress.mjs';
 import {validDecisionContext,validProductionContext} from '../../../lib/employee-decisions.mjs';
@@ -13,6 +14,7 @@ import {answerWithKnowledge,assistantHome} from '../../../lib/employee-assistant
 import {currentHandbook,importHandbook} from '../../../lib/employee-handbook-store.mjs';
 
 const headers={'Cache-Control':'private, no-store'};
+function modelOptions(){return typeof env.readEmployeeAssistantConfig==='function'?env.readEmployeeAssistantConfig():employeeOptionsFromEnv(env);}
 function problem(e:unknown) {
   return Response.json({error:e instanceof HttpError?e.message:'小品这次没连上。重新打开对话框试试吧。'},
     {status:e instanceof HttpError?e.status:503,headers});
@@ -26,7 +28,7 @@ export async function GET(request:Request) {
       return Response.json(await employeeActionCounts(database(),actor),{headers});
     }
     const page=new URL(request.url).searchParams.get('page')||'';
-    return Response.json({...assistantHome(actor,page),...(actor.role==='管理员'?{revision:actor.handbook?.revision||''}:{}),recent:await recentKnowledge(database(),actor,new Date().toISOString())},{headers});
+    return Response.json({...assistantHome(actor,page),connection:employeeConnection(modelOptions()),...(actor.role==='管理员'?{revision:actor.handbook?.revision||''}:{}),recent:await recentKnowledge(database(),actor,new Date().toISOString())},{headers});
   }
   catch(e) {return problem(e);}
 }
@@ -84,9 +86,7 @@ export async function POST(request:Request) {
       (input.previousStep!==undefined&&(!Number.isInteger(input.previousStep)||input.previousStep<0||input.previousStep>4))||
       (input.mode!==undefined&&!['auto','internal','public'].includes(input.mode))||
       (input.knowledgeId!==undefined&&(typeof input.knowledgeId!=='string'||!/^[0-9a-f]{64}$/.test(input.knowledgeId))))throw new HttpError(400,'无效的知识查询');
-    const configured=typeof env.readEmployeeAssistantKey==='function'?env.readEmployeeAssistantKey():env.OPENAI_API_KEY;
-    const key=typeof configured==='string'?configured.trim():'';
-    const response=await answerWithKnowledge(database(),actor,input,{apiKey:key,signal:request.signal});
+    const response=await answerWithKnowledge(database(),actor,input,{...modelOptions(),signal:request.signal});
     return Response.json(response,{headers});
   } catch(e) {return problem(e);}
 }

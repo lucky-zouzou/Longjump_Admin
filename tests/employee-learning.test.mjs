@@ -55,7 +55,7 @@ test('实时库存持续查账，敏感问题和无权入口拒绝学习，备�
 test('小品说明本环境模型配置与本地学习方式，不花费项目额度',async t=>{
   const {db,users}=setup(t);
   const ask=(question,apiKey)=>answerWithKnowledge(db,users.admin,{question},{apiKey,request:()=>assert.fail('询问能力不应调用外网')});
-  assert.match((await ask('系统可以和ChatGPT打通了？','fixture')).answer,/已经配置.*GPT-5.4 mini/);
-  assert.match((await ask('你接入OpenAI了吗？','')).answer,/配置 OpenAI 项目密钥后/);
+  assert.match((await ask('系统可以和ChatGPT打通了？','fixture')).answer,/配置的是 OpenAI.*gpt-5.4-mini/);
+  assert.match((await ask('你接入OpenAI了吗？','')).answer,/OpenAI的密钥配好并实测通过后/);
   assert.match((await ask('小品同学，你能自己训练自己吗？','')).answer,/对，就是这条/);
 });
