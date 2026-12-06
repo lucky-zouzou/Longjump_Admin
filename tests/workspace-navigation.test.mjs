@@ -15,7 +15,7 @@ for(const role of Object.keys(NAVIGATION_BY_ROLE))test(`${role}: 每个授权模
 });
 test('运营按站点保留业务隔离，范围财务不显示总部账册',()=>{
  const malaysia=all(actor('运营',{site:'马来西亚'}));assert(!malaysia.some(e=>['marketing-samples','wholesale','distribution','agent-pilot'].includes(e.page)));
- const scoped=all(actor('财务',{financeMode:'scoped'}));assert(scoped.every(e=>['attendance','finance-workbench'].includes(e.page)));assert(!scoped.some(e=>['cost-profit','finance-sales','execution-finance'].includes(e.page)));
+ const scoped=all(actor('财务',{financeMode:'scoped'}));assert(scoped.every(e=>['attendance','finance-workbench','production-tracking'].includes(e.page)));assert(!scoped.some(e=>['cost-profit','finance-sales','execution-finance'].includes(e.page)));
 });
 test('海运的执行和发货入口仅按已授予权限显示',()=>{
  const ordinary=all(actor('海运'));assert(!ordinary.some(e=>['execution-finance','wholesale','domestic-distribution'].includes(e.page)));

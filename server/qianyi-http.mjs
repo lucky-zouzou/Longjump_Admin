@@ -1,14 +1,17 @@
+import {parseWorkspace,workspaceHeader} from '../lib/operator-workspace.mjs';
 import {qianyiError} from './qianyi-client.mjs';
 export function createQianyiHandler(service,origin){return async(req,res,user)=>{
  res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json; charset=utf-8');
  const send=(s,b)=>{res.writeHead(s);res.end(JSON.stringify(b));};
  try{
   if(!user)throw qianyiError(401,'请先登录');
-  if(req.method==='GET')return send(200,service.status(user));
+  if(req.method==='GET'){const selected=parseWorkspace(req.headers[workspaceHeader]);if(selected&&user.role==='运营')user={...user,...selected,businessWorkspace:true};return send(200,service.status(user,{summary:new URL(req.url||'/api/qianyi',origin).searchParams.get('summary')==='1'}));}
   if(req.method!=='POST')throw qianyiError(405,'请求方式不支持');
   if(req.headers.origin!==origin)throw qianyiError(403,'请求来源无效');
   let text='';for await(const chunk of req){text+=chunk;if(Buffer.byteLength(text)>8192)throw qianyiError(413,'请求过大');}
   let input;try{input=JSON.parse(text);}catch{throw qianyiError(400,'请求格式无效');}
+  if(input.action==='refreshCases')return send(200,service.refreshCases(user));
+  if(input.action==='reconcileDaily')return send(200,service.reconcileDaily(user,input));
   if(input.action==='confirmStock')return send(200,service.confirmStock(user,input));
   if(input.action==='configure')return send(200,service.configure(user,input));
   if(input.action==='sync'){

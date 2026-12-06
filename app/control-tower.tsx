@@ -1,16 +1,19 @@
 "use client";
-import {SuccessMark,WorkspaceSkeleton,PendingStatus} from './interaction-feedback';
+import {OperatorWorkspaceProvider,OperatorWorkspaceSelect} from "./operator-workspaces";
+import {lazyWorkspace,WorkspaceBoundary,WorkspacePending} from "./workspace-boundary";
+const TransportImport=lazyWorkspace(()=>import("./transport-import"));
+import {SuccessMark,PendingStatus} from './interaction-feedback';
 import ContextHelp from './context-help';
 import ForecastEvidence from './forecast-evidence';
 import {createElement} from 'react';
 import {assistantName,wakeQuestion} from '../lib/employee-wake.mjs';
-const EmployeeAssistant=lazy(()=>import('./employee-assistant'));
+const EmployeeAssistant=lazyWorkspace(()=>import('./employee-assistant'));
 import SkuLabel, {SkuImagesProvider} from './sku-label';
 
-const BestWaybillLookup=lazy(()=>import("./best-tracking").then(m=>({default:m.BestWaybillLookup})));
-const ProductInformation=lazy(()=>import("./product-information"));
-const HistoryBrowser=lazy(()=>import("./history-browser"));
-import Overview from "./overview";
+const BestWaybillLookup=lazyWorkspace(()=>import("./best-tracking").then(m=>({default:m.BestWaybillLookup})));
+const ProductInformation=lazyWorkspace(()=>import("./product-information"));
+const HistoryBrowser=lazyWorkspace(()=>import("./history-browser"));
+const Overview=lazyWorkspace(()=>import("./overview"));
 import LoginTaskReminder from "./login-task-reminder";
 import {forgetTabReminder} from "../lib/login-task-reminder.mjs";
 import WorkspaceIcon from "./workspace-icons";
@@ -22,61 +25,70 @@ import {workplaceSection} from "../lib/role-workplace.mjs";
 import {hasIndependentLedger,workspaceUrl} from "../lib/workspace-model.mjs";
 import {createWorkspaceLoader} from "../lib/workspace-loader.mjs";
 import {parseWorkspaceResponse} from "../lib/workspace-response.mjs";
-const InboundReceipts=lazy(()=>import("./inbound-receipts"));
-const BusinessReviews=lazy(()=>import("./business-reviews"));
-const SalesAdSpend=lazy(()=>import("./sales-ad-spend"));
-const FinanceSalesDashboard=lazy(()=>import("./finance-sales-dashboard"));
-const SalesDashboard=lazy(()=>import("./sales-dashboard"));
-const ChannelStockTransfers=lazy(()=>import("./channel-stock-transfers"));
-const InventoryCountReview=lazy(()=>import("./inventory-count-review"));
+const InboundReceipts=lazyWorkspace(()=>import("./inbound-receipts"));
+const BusinessReviews=lazyWorkspace(()=>import("./business-reviews"));
+const SalesAdSpend=lazyWorkspace(()=>import("./sales-ad-spend"));
+const FinanceSalesDashboard=lazyWorkspace(()=>import("./finance-sales-dashboard"));
+const SalesDashboard=lazyWorkspace(()=>import("./sales-dashboard"));
+const ChannelStockTransfers=lazyWorkspace(()=>import("./channel-stock-transfers"));
+const InventoryCountReview=lazyWorkspace(()=>import("./inventory-count-review"));
 import type {CountRequest} from "./inventory-count-review";
 import {SITE_CURRENCIES,SALES_CURRENCIES} from "../lib/sales-data.mjs";
 
-const TableImport=lazy(()=>import("./table-import"));
-const MonthlyDemandEditor=lazy(()=>import("./monthly-demand-editor"));
-const MonthlyApprovals=lazy(()=>import("./monthly-approvals"));
-const ExecutionFinance=lazy(()=>import("./execution-finance"));
-const FactoryStock=lazy(()=>import("./factory-stock"));
-const FactoryDocuments=lazy(()=>import("./factory-documents"));
-const PurchasePreparation=lazy(()=>import("./factory-documents").then(m=>({default:m.PurchasePreparation})));
+const TableImport=lazyWorkspace(()=>import("./table-import"));
+const MonthlyDemandEditor=lazyWorkspace(()=>import("./monthly-demand-editor"));
+const MonthlyApprovals=lazyWorkspace(()=>import("./monthly-approvals"));
+const ExecutionFinance=lazyWorkspace(()=>import("./execution-finance"));
+const FactoryStock=lazyWorkspace(()=>import("./factory-stock"));
+const FactoryDocuments=lazyWorkspace(()=>import("./factory-documents"));
+const PurchasePreparation=lazyWorkspace(()=>import("./factory-documents").then(m=>({default:m.PurchasePreparation})));
 import './factory-documents.css';
-const SalesImportHistory=lazy(()=>import("./sales-import-history"));
+const SalesImportHistory=lazyWorkspace(()=>import("./sales-import-history"));
 import {matchImportItems} from "../lib/tabular-import.mjs";
-const ForecastSettings=lazy(()=>import("./forecast-settings"));
-const SkuCreate=lazy(()=>import("./sku-create"));
-const ProductionTracking=lazy(()=>import("./production-workflow"));
-const ProductionOrders=lazy(()=>import("./production-workflow").then(m=>({default:m.ProductionOrders})));
-const ReplenishmentExport=lazy(()=>import("./replenishment-export"));
-const ReplenishmentHistory=lazy(()=>import("./replenishment-history"));
-const TransportLegCard=lazy(()=>import("./transport-workflow"));
-const TransportCreated=lazy(()=>import("./transport-workflow").then(m=>({default:m.TransportCreated})));
-const PurchaseQuantityChanges=lazy(()=>import("./purchase-quantity-changes"));
-const PlanChanges=lazy(()=>import("./plan-changes"));
-const SupplyPicker=lazy(()=>import("./plan-changes").then(m=>({default:m.SupplyPicker})));
-const PurchaseReassign=lazy(()=>import("./plan-changes").then(m=>({default:m.PurchaseReassign})));
-const Distribution=lazy(()=>import("./distribution"));
-const DomesticDistribution=lazy(()=>import("./domestic-distribution"));
-const MarketingSamples=lazy(()=>import("./marketing-samples"));
-const Wholesale=lazy(()=>import("./wholesale"));
-const UserManagement=lazy(()=>import("./user-management"));
+const ForecastSettings=lazyWorkspace(()=>import("./forecast-settings"));
+const SkuCreate=lazyWorkspace(()=>import("./sku-create"));
+const ProductionTracking=lazyWorkspace(()=>import("./supply-timeline"));
+const ProductionOrders=lazyWorkspace(()=>import("./production-workflow").then(m=>({default:m.ProductionOrders})));
+const ReplenishmentExport=lazyWorkspace(()=>import("./replenishment-export"));
+const ReplenishmentHistory=lazyWorkspace(()=>import("./replenishment-history"));
+const TransportLegCard=lazyWorkspace(()=>import("./transport-workflow"));
+const TransportCreated=lazyWorkspace(()=>import("./transport-workflow").then(m=>({default:m.TransportCreated})));
+const PurchaseQuantityChanges=lazyWorkspace(()=>import("./purchase-quantity-changes"));
+const PlanChanges=lazyWorkspace(()=>import("./plan-changes"));
+const SupplyPicker=lazyWorkspace(()=>import("./plan-changes").then(m=>({default:m.SupplyPicker})));
+const PurchaseReassign=lazyWorkspace(()=>import("./plan-changes").then(m=>({default:m.PurchaseReassign})));
+const Distribution=lazyWorkspace(()=>import("./distribution"));
+const DomesticDistribution=lazyWorkspace(()=>import("./domestic-distribution"));
+const MarketingSamples=lazyWorkspace(()=>import("./marketing-samples"));
+const Wholesale=lazyWorkspace(()=>import("./wholesale"));
+const UserManagement=lazyWorkspace(()=>import("./user-management"));
 import type {ManagedUser} from "./user-management";
 import { WholesaleLanguageContext,useWholesalePreference } from "./wholesale-language";
 import { translateWholesale } from "../lib/wholesale-i18n.mjs";
-import { lazy,Suspense,useCallback, useEffect, useRef, useState } from "react";
+import { Suspense,useCallback, useEffect, useRef, useState } from "react";
 import { dataDomainsForRole, DATA_DOMAIN_LABELS, hasPermission, navigationForActor, navigationForRole, PERMISSION_LABELS, permissionsForRole, ROLE_PERMISSIONS } from "../lib/permissions.mjs";
 
-const PeopleWorkplace=lazy(()=>import("./people-workplace"));
-const ContentCenter=lazy(()=>import("./content-center"));
-const CreatorWorkspace=lazy(()=>import("./creator-workspace"));
-const CostProfit=lazy(()=>import("./cost-profit"));
-const SalesTargets=lazy(()=>import("./sales-targets"));
-const EvidenceWorkbench=lazy(()=>import("./evidence-workbench"));
-const Connections=lazy(()=>import("./connections"));
-const AgentPilot=lazy(()=>import("./agent-pilot"));
-const BusinessActions=lazy(()=>import("./business-actions"));
-const Clearance=lazy(()=>import("./clearance"));
-const Promotions=lazy(()=>import("./promotions"));
-const AfterSales=lazy(()=>import("./after-sales"));
+const PeopleWorkplace=lazyWorkspace(()=>import("./people-workplace"));
+const ContentCenter=lazyWorkspace(()=>import("./content-center"));
+const CreatorWorkspace=lazyWorkspace(()=>import("./creator-workspace"));
+const CostProfit=lazyWorkspace(()=>import("./cost-profit"));
+const SalesTargets=lazyWorkspace(()=>import("./sales-targets"));
+const EvidenceWorkbench=lazyWorkspace(()=>import("./evidence-workbench"));
+const Connections=lazyWorkspace(()=>import("./connections"));
+const AgentPilot=lazyWorkspace(()=>import("./agent-pilot"));
+const BusinessActions=lazyWorkspace(()=>import("./business-actions"));
+const Clearance=lazyWorkspace(()=>import("./clearance"));
+const Promotions=lazyWorkspace(()=>import("./promotions"));
+const AfterSales=lazyWorkspace(()=>import("./after-sales"));
+// Start only the selected workspace's code alongside its authorized data request.
+function preloadWorkspace(page:string,view=''){
+ const main:Record<string,{preload:()=>void}>={overview:Overview,connections:Connections,'agent-pilot':AgentPilot,'domestic-distribution':DomesticDistribution,'marketing-samples':MarketingSamples,distribution:Distribution,wholesale:Wholesale,reviews:BusinessReviews,attendance:PeopleWorkplace,'finance-workbench':PeopleWorkplace,'finance-sales':FinanceSalesDashboard,'content-center':ContentCenter,creators:CreatorWorkspace,'cost-profit':CostProfit,'sales-targets':SalesTargets,'business-actions':BusinessActions,clearance:Clearance,promotions:Promotions,'after-sales':AfterSales,'quality-incidents':AfterSales,'factory-stock':FactoryStock,'execution-finance':ExecutionFinance,'production-tracking':ProductionTracking,fulfillment:ProductionOrders,batches:TransportLegCard,users:UserManagement,audit:HistoryBrowser};
+ if(page==='inventory'){ChannelStockTransfers.preload();InventoryCountReview.preload();}
+ else if(page==='receipt')InboundReceipts.preload();
+ else if(page==='monthly')MonthlyDemandEditor.preload();
+ else if(page==='sales')(view==='imports'?SalesImportHistory:SalesDashboard).preload();
+ else main[page]?.preload();
+}
 const SITES = ["马来西亚", "印尼", "泰国", "越南", "菲律宾"];
 const CHANNELS = ["TikTok", "Shopee", "线下分销"];
 const REQUIRED_CHANNELS = ["TikTok", "Shopee"];
@@ -116,7 +128,7 @@ const navItems = [
   ["connections","连接与授权","⇄"],
   ["agent-pilot","单店 Agent 试运行","◎"],
   ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
-  ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["execution-finance","资金与采购执行","▦"], ["factory-stock","工厂成品仓","▦"], ["fulfillment","系列采购生产","▥"], ["production-tracking","生产动态","◉"], ["batches","海运批次","⇢"],
+  ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["execution-finance","资金与采购执行","▦"], ["factory-stock","工厂成品仓","▦"], ["fulfillment","系列采购生产","▥"], ["production-tracking","备货全链路","◉"], ["batches","海运批次","⇢"],
   ["master","主数据","⌘"], ["audit","审计日志","◷"], ["permissions","权限测试","⊙"],
 ];
 const fmt = (value:unknown) => Number(value || 0).toLocaleString("zh-CN");
@@ -142,12 +154,13 @@ async function readWorkspace(page:string,signal:AbortSignal,mode:"page"|"tasks"=
   catch(error){throw Object.assign(error as Error,{status:response.status});}
 }
 
-export default function ControlTower({identity}:{identity:Identity}) {return <WorkspaceGuard><ControlTowerWorkspace identity={identity}/></WorkspaceGuard>;}
+export default function ControlTower({identity}:{identity:Identity}) {return <WorkspaceGuard><OperatorWorkspaceProvider userId={identity.userId}><ControlTowerWorkspace identity={identity}/></OperatorWorkspaceProvider></WorkspaceGuard>;}
 function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const wholesaleLocale=useWholesalePreference(identity.userId);
   const [inventoryScope,setInventoryScope]=useState<Row|null>(null);
   const {route,navigate}=useWorkspaceRoute();
   const selectedTab=route.page;
+  useEffect(()=>{preloadWorkspace(selectedTab,route.view);},[selectedTab,route.view]);
   const [more,setMore]=useState(false);
   const [assistant,setAssistant]=useState<{question:string;scope:string}|null>(null);
   const [navQuery,setNavQuery]=useState("");
@@ -183,7 +196,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
     };
     window.addEventListener('keydown',keydown);return()=>{window.removeEventListener('keydown',keydown);mobile.removeEventListener('change',resize);previous?.focus();};
   },[more]);
-  const setTab=(page:string,task:Row={})=>{const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
+  const setTab=(page:string,task:Row={})=>{const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){preloadWorkspace(page,task.view||"");setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
   const loader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
   if(!loader.current)loader.current=createWorkspaceLoader(readWorkspace);
   const taskLoader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
@@ -217,7 +230,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         setData(result);
       }
       setConnectionError("");setLoading(false);
-      if(selectedTab==="home"){resolvedHome.current=result.module;navigate({page:result.module},true);}
+      if(selectedTab==="home"){preloadWorkspace(result.module);resolvedHome.current=result.module;navigate({page:result.module},true);}
     } catch(error) {
       if(generation!==requestGeneration.current)return;
       if([401,403].includes((error as Row)?.status)){lastTasks.current=null;setData(null);}
@@ -348,14 +361,15 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       <header className="topbar">
         <div className="workspace-breadcrumb"><span className="breadcrumb-section">{shellT(activeArea?.label||"工作台")}</span><WorkspaceIcon name="chevron"/><h2>{shellT(currentTitle)}</h2></div>
         <div className="workspace-top-actions">
+          <OperatorWorkspaceSelect/>
           <button type="button" className="btn employee-launch" aria-haspopup="dialog" onClick={()=>openAssistant()}>{assistantName}</button>
           {hasPermission(actor.role,"backup.export")&&<button className="btn" onClick={exportBackup}>{shellT("导出备份")}</button>}
-          <span className={`status-pill ${connectionError?"connection-failed":""}`} role="status" title={connectionError||`${shellT(hasIndependentLedger(selectedTab)?"导航已更新":"工作区已更新")} ${lastSync||"—"}`}>{connectionError?shellT("更新失败 · 数据可能已过时"):data.tasksDeferred?shellT("正在更新导航待办") :shellT(hasIndependentLedger(selectedTab)?"导航已同步":"已同步")}</span>{connectionError&&<button className="btn danger" onClick={()=>void refresh().catch(()=>{})}>{shellT("重新连接")}</button>}
+          <span className={`status-pill ${connectionError?"connection-failed":""}`} role="status" title={connectionError||`${shellT(hasIndependentLedger(selectedTab)?"导航已更新":"工作区已更新")} ${lastSync||"—"}`}>{connectionError?shellT("更新失败 · 数据可能已过时"):data.module!==tab?shellT("正在读取当前工作区…"):data.tasksDeferred?shellT("正在更新导航待办") :shellT(hasIndependentLedger(selectedTab)?"导航已同步":"已同步")}</span>{connectionError&&<button className="btn danger" onClick={()=>void refresh().catch(()=>{})}>{shellT("重新连接")}</button>}
         </div>
       </header>
       {assistant && assistant.scope===actorScope(actor) && <Suspense fallback={<p role="status">正在打开小品同学…</p>}><EmployeeAssistant key={tab} initialQuestion={assistant.question} page={tab} pageTitle={shellT(currentTitle)} close={()=>setAssistant(null)} go={(page,view,month,entity)=>{if(roleNav.includes(page)){setAssistant(null);setTab(page,{view,month,entity});}}}/></Suspense>}
       {activeArea&&<WorkspaceAreaTabs area={activeArea} selected={activeEntry} onNavigate={setTab} t={shellT}/>}
-      <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><Suspense fallback={<WorkspaceSkeleton kind={["overview","sales","finance-sales"].includes(tab)?"dashboard":"table"} label="正在打开工作区…"/>}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspaceSkeleton kind={["overview","sales","finance-sales"].includes(tab)?"dashboard":"table"} label="正在读取当前工作区…"/>}</div>:<>
+      <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><WorkspaceBoundary key={tab}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspacePending key={tab} onRetry={()=>void refresh(true).catch(()=>{})}/>}</div>:<>
         {actor.role==="运营" && (!actor.site || !actor.channel) && <div className="notice warn">当前账号尚未绑定站点和渠道，请联系管理员在“用户管理”中完成分配后再录入业务数据。</div>}
         {tab==="domestic-distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><DomesticDistribution initialView={route.view} initialOrderId={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="marketing-samples" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><MarketingSamples onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
@@ -388,14 +402,14 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="approval" && <Approvals data={data} act={act} busy={busy} goInventory={scope=>{setInventoryScope(scope);setTab("inventory");}} goWholesale={()=>setTab("wholesale")}/>}
         {tab==="factory-stock" && <FactoryStock/>}
         {tab==="execution-finance" && <ExecutionFinance/>}
-        {tab==="production-tracking" && <ProductionTracking rows={data.productionTracking||[]} generatedAt={data.generatedAt}/>}
+        {tab==="production-tracking" && <ProductionTracking/>}
         {tab==="fulfillment" && <Fulfillment data={data} act={act} busy={busy} onRefresh={()=>refresh(true)}/>}
         {tab==="batches" && <Batches data={data} act={act} busy={busy}/>}
         {tab==="master" && <MasterData data={data} act={act} busy={busy}/>}
         {tab==="audit" && <Audit data={data}/>}
         {tab==="users" && <UserManagement users={data.users} actorId={actor.id} act={act} busy={busy} onCreated={()=>refresh(true)}/>}
         {tab==="permissions" && <PermissionTest data={data}/>}
-      </>}</Suspense></div>
+      </>}</WorkspaceBoundary></div>
     </main>
     {more&&<div className="mobile-more" role="dialog" aria-modal="true" aria-label={shellT("更多工作区")}><div className="panel-head"><h3>{shellT("全部工作区")}</h3><button className="btn" aria-label={shellT("关闭导航")} onClick={()=>setMore(false)}><WorkspaceIcon name="close"/>{shellT("关闭")}</button></div>{navigation("mobile")}</div>}
     <nav className="mobile-nav workspace-mobile-nav" style={{gridTemplateColumns:`repeat(${mobileAreas.length+1},minmax(0,1fr))`}} aria-label={shellT("移动端导航")}>
@@ -427,10 +441,10 @@ function BrandWelcome({name}:{name:string|null}) {
 function PageHead({title,desc,children}:{title:string;desc:string;children?:React.ReactNode}) {
   return <div className="page-head"><div><h3>{title}</h3>{desc&&<ContextHelp title="业务说明">{desc}</ContextHelp>}</div>{children}</div>;
 }
-function Panel({title,desc,children,action,context=false,collapsible=false,lazyBody=false}:{title:string;desc?:string;context?:boolean;children:React.ReactNode;action?:React.ReactNode;collapsible?:boolean;lazyBody?:boolean}) {
+function Panel({title,desc,children,action,context=false,collapsible=false,lazyBody=true}:{title:string;desc?:string;context?:boolean;children:React.ReactNode;action?:React.ReactNode;collapsible?:boolean;lazyBody?:boolean}) {
   const [opened,setOpened]=useState(false);
-  if(collapsible)return <details className="panel disclosure-panel" onToggle={lazyBody?event=>{if(event.currentTarget.open)setOpened(true);}:undefined}><summary><span><strong>{title}</strong>{desc&&<small>{desc}</small>}</span><span className="disclosure-hint" aria-hidden="true">⌄</span></summary>{(!lazyBody||opened)&&<div className="disclosure-body">{action}{children}</div>}</details>;
-  return <section className="panel"><div className="panel-head"><div><h4>{title}</h4>{desc&&(context?<p>{desc}</p>:<ContextHelp title="说明">{desc}</ContextHelp>)}</div>{action}</div>{children}</section>;
+  if(collapsible)return <details className="panel disclosure-panel" onToggle={lazyBody?event=>{if(event.currentTarget.open)setOpened(true);}:undefined}><summary><span><strong>{title}</strong>{desc&&<small>{desc}</small>}</span><span className="disclosure-hint" aria-hidden="true">⌄</span></summary>{(!lazyBody||opened)&&<div className="disclosure-body">{action}<WorkspaceBoundary compact>{children}</WorkspaceBoundary></div>}</details>;
+  return <section className="panel"><div className="panel-head"><div><h4>{title}</h4>{desc&&(context?<p>{desc}</p>:<ContextHelp title="说明">{desc}</ContextHelp>)}</div>{action}</div><WorkspaceBoundary compact>{children}</WorkspaceBoundary></section>;
 }
 function Pill({children,tone="blue"}:{children:React.ReactNode;tone?:string}) { return <span className={`pill ${tone}`}>{children}</span>; }
 function Empty({children}:{children:React.ReactNode}) { return <div className="empty">{children}</div>; }
@@ -764,7 +778,7 @@ function SalesImport({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
   const canImport=hasPermission(actor.role,"sales.import");
   const updated=data.salesScopeStatus.filter(row=>row.updatedExpected).length;
   return <>
-    <PageHead title={canImport?"每日销售数据导入":"销售数据监控"} desc={canImport?`${actor.site} · ${actor.channel}｜由当前站点运营每日批量导入，系统自动扣减库存并更新补货建议`:"销售数据仅由各站点运营每日导入；可在此查看销售和投产比，并按岗位权限维护错误批次"}>
+    <PageHead title={canImport?"每日销售数据导入":"销售数据监控"} desc={canImport?`${actor.site} · ${actor.channel}｜由当前站点运营每日批量导入，系统自动扣减库存并更新补货建议`:"销售数据仅由各站点运营每日导入；可在此查看销量、销售额与广告费用，并按岗位权限维护错误批次"}>
       <Pill tone={updated===data.salesScopeStatus.length?"green":"red"}>昨日报完整 {updated}/{data.salesScopeStatus.length}</Pill>
     </PageHead>
     {!canImport&&<SalesDashboard actor={actor} refreshToken={data.generatedAt}/>}
@@ -805,10 +819,10 @@ function SalesImport({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
       <div className="form-actions"><button className="btn primary" disabled={busy||!manual.sku||!manual.qty||!form.sourceBatchRef||!actor.site&&actor.role==="运营"} onClick={addManual}>录入并扣库</button></div>
     </Panel>
     </>}
-    <SalesAdSpend data={data} act={act} busy={busy}/>
+    <WorkspaceBoundary compact><SalesAdSpend data={data} act={act} busy={busy}/></WorkspaceBoundary>
     <Panel collapsible lazyBody title="查询历史销售明细"><HistoryBrowser kind="sales" actor={actor} refreshToken={data.generatedAt}/></Panel>
-    <SalesImportHistory data={data} act={act} busy={busy}/>
-    {canImport&&<Panel collapsible lazyBody title="销售经营看板" desc="展开查看趋势、SKU排名和投产比；日常导入优先展示"><SalesDashboard actor={actor} refreshToken={data.generatedAt}/></Panel>}
+    <WorkspaceBoundary compact><SalesImportHistory data={data} act={act} busy={busy}/></WorkspaceBoundary>
+    {canImport&&<Panel collapsible lazyBody title="销售经营看板" desc="展开查看趋势、SKU销量排名和广告费用；日常导入优先展示"><SalesDashboard actor={actor} refreshToken={data.generatedAt}/></Panel>}
 
   </>;
 }
@@ -823,7 +837,7 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
   const canSubmit=hasPermission(actor.role,"inventory.count.submit")||hasPermission(actor.role,"inventory.adjust");
   return <>
     <PageHead title="库存余额与流水" desc="预留是可售账面中的锁定部分；可用等于账面可售减预留；运营盘点差异须经供应链复核"/>
-    <ChannelStockTransfers initialSite={actor.site||scope?.site||""} onChanged={onChanged}/>
+    <WorkspaceBoundary compact><ChannelStockTransfers initialSite={actor.site||scope?.site||""} onChanged={onChanged}/></WorkspaceBoundary>
     {scope&&<div className="notice info">当前定位：{scope.site} · {scope.channel} · <SkuLabel sku={scope.sku}/> <button className="btn" onClick={clearScope}>显示全部库存</button></div>}
     {canSubmit&&<Panel context collapsible title={actor.role==="管理员"?"批量导入期初库存 / 盘点修正":"批量导入盘点实数"} desc={actor.role==="管理员"?"按站点、渠道、SKU设置实盘数，直接修正可售库存；同一文件仅可成功导入一次":"只提交当前账号站点渠道的盘点差异，供应链复核后生效"}>
       <TableImport kind="inventory" busy={busy} defaults={{site:actor.site||"",channel:actor.channel||""}} contextKey={actor.id} templateRows={visibleInventory.map(r=>({site:r.site,channel:r.channel,sku:r.sku,name:r.name,countedQty:"",reason:""}))} confirmLabel={actor.role==="管理员"?"确认批量修正库存":"确认批量提交复核"} description="盘点实数是目标可售库存，不是新增数量；0代表清零。请填写调整原因，预留、待上架和隔离数量保持原业务口径。每次最多200行，整批成功或整批撤销。" onApply={async(rows,meta)=>{
@@ -845,8 +859,8 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
       </div>
       <div className="form-actions"><button className="btn primary" disabled={busy||!adjust.sku||adjust.reason.length<4} onClick={submitCount}>{actor.role==="管理员"?"确认修正":"提交复核"}</button></div>
     </Panel>}
-    {hasPermission(actor.role,"inventory.count.approve")&&<InventoryCountReview rows={data.countRequests} busy={busy} act={act}/>}
-    <HistoryBrowser kind="movements" actor={actor} refreshToken={data.generatedAt}/>
+    {hasPermission(actor.role,"inventory.count.approve")&&<WorkspaceBoundary compact><InventoryCountReview rows={data.countRequests} busy={busy} act={act}/></WorkspaceBoundary>}
+    <WorkspaceBoundary compact><HistoryBrowser kind="movements" actor={actor} refreshToken={data.generatedAt}/></WorkspaceBoundary>
   </>;
 }
 
@@ -931,7 +945,7 @@ function Fulfillment({data,act,busy,onRefresh}:{data:Snapshot;act:Act;busy:boole
       <div className="metric"><div className="label">待创建海运批次</div><div className="value">{fmt(data.metrics.readyToShipProductionOrderCount)}</div><div className="foot">可按SKU拆分发货</div></div>
       <div className="metric"><div className="label">运输主批次</div><div className="value">{fmt(data.transportBatches.length)}</div><div className="foot">可跨系列合柜，多目的地分腿</div></div>
     </div>
-    {["管理员","供应链","工厂"].includes(data.actor.role)&&<FactoryDocuments actor={data.actor} act={act} busy={busy} onRefresh={onRefresh}/>}
+    {["管理员","供应链","工厂"].includes(data.actor.role)&&<WorkspaceBoundary compact><FactoryDocuments actor={data.actor} act={act} busy={busy} onRefresh={onRefresh}/></WorkspaceBoundary>}
     {data.actor.role==="工厂"&&<ProductionOrders data={data} act={act} busy={busy}/>}
     <Panel title="系列采购单" desc="默认只展示系列汇总；SKU明细在生产单中追溯">
       <div className="table-wrap"><table><thead><tr><th>月份</th><th>系列</th><th>供应商</th><th className="num">SKU数</th><th className="num">下单数量</th><th>订单/交期</th><th>状态</th><th></th></tr></thead><tbody>{data.purchaseOrders.length===0?<tr><td colSpan={8}><Empty>管理员批准月度计划后自动生成系列采购单</Empty></td></tr>:data.purchaseOrders.map(order=><tr key={order.id} data-entity-id={order.id} tabIndex={-1}><td>{order.month}</td><td><strong>{order.series_name}</strong><div className="cell-note">{order.id}</div></td><td>{order.supplier_name}</td><td className="num">{fmt(order.visibleSkuCount)}</td><td className="num">{fmt(order.visibleQty)}</td><td>{order.order_ref||"—"}<div className="cell-note">{order.expected_completion_date||"待确认"}</div></td><td><Pill tone={order.status==="draft"?"red":order.status==="qc_rejected"?"red":"green"}>{order.workflow_version===1&&order.status==="supplier_confirmed"?"已批准下发工厂":statusLabel[order.status]||order.status}</Pill></td><td>{["draft","ordered"].includes(order.status)&&hasPermission(data.actor.role,"purchase.confirm")&&<button className="btn primary" disabled={busy} onClick={()=>confirmPurchase(order)}>确认接单</button>}<PurchaseReassign data={data} order={order} act={act} busy={busy}/></td></tr>)}</tbody></table></div>
@@ -946,7 +960,7 @@ function prorateForClient(allocations:Row[],total:number):Row[]{
 }
 
 function TransportControl({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}){
-  const [receivingLeg,setReceivingLeg]=useState(""),[createdId,setCreatedId]=useState(""),[showVoided,setShowVoided]=useState(false);
+  const [importMode,setImportMode]=useState(""),[receivingLeg,setReceivingLeg]=useState(""),[createdId,setCreatedId]=useState(""),[showVoided,setShowVoided]=useState(false);
   const voidedCount=data.transportBatches.flatMap(batch=>batch.legs).filter((leg:Row)=>leg.stage==="voided").length;
   const visibleBatches:Row[]=data.transportBatches.map(batch=>({...batch,voidedQty:batch.legs.filter((leg:Row)=>leg.stage==="voided").reduce((sum:number,leg:Row)=>sum+Number(leg.total_qty||0),0),legs:batch.legs.filter((leg:Row)=>showVoided||leg.stage!=="voided")})).filter(batch=>batch.legs.length);
   const activeLeg=data.transportBatches.flatMap(batch=>batch.legs).find(leg=>leg.id===receivingLeg);
@@ -960,11 +974,12 @@ function TransportControl({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}){
     const result=await act("createTransportBatch",{...form,items},"跨系列运输主批次已建立，并按目的地拆分运输分腿");if(result){setCreatedId(result.batchId);setCreating(false);setSelected({});setAllocationDraft({});setWarehouseDraft({});}
   };
   return <>
-    {hasPermission(data.actor.role,"transport.create")&&<Panel title="创建跨系列运输主批次" desc="同一柜可合并多个产品系列；系统按目的地仓拆分独立ETA和状态" action={<button className="btn primary" onClick={()=>setCreating(!creating)}>{creating?"收起":"新建运输批次"}</button>}>
+    {hasPermission(data.actor.role,"transport.create")&&<Panel title="创建跨系列运输主批次" desc="同一柜可合并多个产品系列；系统按目的地仓拆分独立ETA和状态" action={<div className="transport-actions"><button className="btn" disabled={busy} onClick={()=>setImportMode("allocation")}>调整站点份额</button><button className="btn primary" disabled={busy} onClick={()=>setImportMode("import")}>一键导入海运</button><button className="btn" onClick={()=>setCreating(!creating)}>{creating?"收起":"手动新建"}</button></div>}>
+      {importMode&&<TransportImport key={importMode} act={act} busy={busy} initialAllocation={importMode==="allocation"} onClose={()=>setImportMode("")} onCreated={id=>{setCreatedId(id);setImportMode("");}}/>}
       {!creating?<div className="notice info">新版采购单请到“系列采购与生产 → 采购、发货通知与装箱清单”，复核工厂装箱清单后创建海运批次。此处供历史订单使用，当前有 <strong>{ready.length}</strong> 个质检通过且未发完的SKU。建立主批次后仍保留生产单、系列和SKU追溯。</div>:<div className="inline-editor"><div className="form-grid"><Field label="运输主批次号"><input value={form.batchNo} onChange={e=>setForm({...form,batchNo:e.target.value})}/></Field><Field label="柜号"><input value={form.containerNo} onChange={e=>setForm({...form,containerNo:e.target.value})}/></Field><Field label="提单号"><input value={form.billNo} onChange={e=>setForm({...form,billNo:e.target.value})}/></Field><Field label="承运商"><select value={form.carrierName} onChange={e=>setForm({...form,carrierName:e.target.value})}><option value="">请选择</option>{data.businessPartners.filter(row=>row.type==="carrier"&&Number(row.active)).map(row=><option key={row.id}>{row.name}</option>)}</select></Field></div><div className="table-wrap"><table><thead><tr><th>系列</th><th>SKU</th><th className="num">剩余可发</th><th className="num">本批发货</th><th>目的地分配（可手调）/目的仓</th></tr></thead><tbody>{ready.length===0?<tr><td colSpan={5}><Empty>暂无质检通过且待发的SKU</Empty></td></tr>:ready.map(item=><tr key={item.id}><td>{item.seriesName}</td><td><SkuLabel sku={item.sku}/></td><td className="num">{fmt(item.remainingToShip)}</td><td className="num"><input className="qty-input" type="number" min="0" max={item.remainingToShip} value={selected[item.id]||"0"} onChange={e=>changeShipQty(item,e.target.value)}/></td><td>{(item.allocations||[]).map((row:Row)=>{const key=`${item.id}|${row.site}|${row.channel}`;return <div className="destination-allocation" key={key}><span>{row.site} · {row.channel}</span><input className="qty-input" type="number" min="0" value={allocationDraft[key]||"0"} onChange={e=>setAllocationDraft({...allocationDraft,[key]:e.target.value})}/><select value={warehouseDraft[key]||""} onChange={e=>setWarehouseDraft({...warehouseDraft,[key]:e.target.value})}><option value="">目的仓</option>{data.warehouses.filter(warehouse=>Number(warehouse.active)&&warehouse.site===row.site&&warehouse.channel===row.channel).map(warehouse=><option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>)}</select></div>})}</td></tr>)}</tbody></table></div><div className="notice info">短装或分批发货时，请人工确认每个SKU的目的地分配；系统会校验累计数量不能超过原始运营需求。</div><div className="form-actions"><button className="btn primary" disabled={busy||!form.batchNo||!form.carrierName||!Object.values(selected).some(value=>Number(value)>0)} onClick={create}>生成主批次与目的地分腿</button></div></div>}
     </Panel>}
-    <Panel title="运输主批次（默认汇总、异常优先）" desc="主批次可跨系列；每个目的地分腿拥有独立ETD、ETA、到港、清关、派送、到仓和上架状态" action={voidedCount>0?<button className="btn" onClick={()=>setShowVoided(!showVoided)}>{showVoided?"隐藏已删除旧单":`查看已删除旧单（${voidedCount}）`}</button>:undefined}>
-      {visibleBatches.length===0?<Empty>{voidedCount?"当前没有待处理的运输主批次，已删除旧单可展开追溯。":"暂无新版运输主批次"}</Empty>:<div className="batch-card-list">{visibleBatches.map(batch=><article className={classNames("batch-card",batch.exceptions.length&&"has-warning")} key={batch.id}><header><div><span>{batch.batch_no}</span><h4>{batch.carrier_name}</h4><p>{fmt(batch.series_count)}个系列 · {fmt(batch.visibleSkuCount)}个SKU · 原始发运 {fmt(batch.visibleQty)}件{batch.voidedQty>0&&`（已删除旧单 ${fmt(batch.voidedQty)}件）`}</p></div><Pill tone={batch.status==="completed"?"green":batch.exceptions.length?"amber":"blue"}>{batch.legs.every((leg:Row)=>leg.stage==="voided")?"已删除旧单":batch.status==="completed"?"已结束":batch.status==="booking"?"待订舱交接":"运输中"}</Pill></header>{createdId===batch.id&&batch.legs.some((leg:Row)=>leg.stage==="booking")&&<TransportCreated batchNo={batch.batch_no}/>}<div className="transport-leg-list">{batch.legs.map((leg:Row)=><TransportLegCard key={leg.id} leg={leg} carrier={batch.carrier_name} actor={data.actor} users={data.users} act={act} busy={busy} onReceive={()=>setReceivingLeg(receivingLeg===leg.id?"":leg.id)} receipt={activeLeg?.id===leg.id?<TransportReceipt key={leg.id} leg={leg} act={act} busy={busy} close={()=>setReceivingLeg("")}/>:undefined}/>)}</div></article>)}</div>}
+    <Panel title="运输主批次（默认汇总、异常优先）" desc="主批次可跨系列；每个目的地分腿拥有独立ETD、ETA、到港、清关、派送、到仓和上架状态" action={voidedCount>0?<button className="btn" onClick={()=>setShowVoided(!showVoided)}>{showVoided?"隐藏已关闭旧单":`查看已关闭旧单（${voidedCount}）`}</button>:undefined}>
+      {visibleBatches.length===0?<Empty>{voidedCount?"当前没有待处理的运输主批次，已关闭旧单可展开追溯。":"暂无新版运输主批次"}</Empty>:<div className="batch-card-list">{visibleBatches.map(batch=><article className={classNames("batch-card",batch.exceptions.length&&"has-warning")} key={batch.id}><header><div><span>{batch.batch_no}</span><h4>{batch.carrier_name}</h4><p>{fmt(batch.series_count)}个系列 · {fmt(batch.visibleSkuCount)}个SKU · 原始发运 {fmt(batch.visibleQty)}件{batch.voidedQty>0&&`（已关闭旧单 ${fmt(batch.voidedQty)}件）`}</p></div><Pill tone={batch.status==="completed"?"green":batch.exceptions.length?"amber":"blue"}>{batch.legs.every((leg:Row)=>leg.stage==="voided")?"已关闭旧单":batch.status==="completed"?"已结束":batch.status==="booking"?"待订舱交接":"运输中"}</Pill></header>{createdId===batch.id&&batch.legs.some((leg:Row)=>leg.stage==="booking")&&<TransportCreated batchNo={batch.batch_no}/>}<div className="transport-leg-list">{batch.legs.map((leg:Row)=><TransportLegCard key={leg.id} leg={leg} carrier={batch.carrier_name} actor={data.actor} users={data.users} act={act} busy={busy} onReceive={()=>setReceivingLeg(receivingLeg===leg.id?"":leg.id)} receipt={activeLeg?.id===leg.id?<TransportReceipt key={leg.id} leg={leg} act={act} busy={busy} close={()=>setReceivingLeg("")}/>:undefined}/>)}</div></article>)}</div>}
     </Panel>
   </>;
 }
@@ -1049,7 +1064,7 @@ function MasterData({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}){
   return <>
     <PageHead title="供应链主数据" desc="先绑定供应商、工厂账号、承运商账号和目的仓，再允许生成采购、生产与发运单"/>
     <button className="btn" onClick={()=>setShowProducts(!showProducts)}>{showProducts?"收起商品资料":"商品资料与SKU匹配"}</button>
-    {showProducts&&<ProductInformation/>}
+    {showProducts&&<WorkspaceBoundary compact><ProductInformation/></WorkspaceBoundary>}
     <div className="grid-2 master-create-grid">
       <Panel collapsible title="新增合作方" desc="工厂和承运商必须绑定具体责任账号">
         <div className="form-grid"><Field label="类型"><select value={partner.type} onChange={e=>setPartner({...partner,type:e.target.value,assignedUserId:""})}><option value="supplier">供应商</option><option value="factory">工厂</option><option value="carrier">承运商</option></select></Field><Field label="编码"><input value={partner.code} onChange={e=>setPartner({...partner,code:e.target.value})}/></Field><Field label="名称"><input value={partner.name} onChange={e=>setPartner({...partner,name:e.target.value})}/></Field><Field label="默认交期（天）"><input type="number" min="0" value={partner.defaultLeadDays} onChange={e=>setPartner({...partner,defaultLeadDays:e.target.value})}/></Field><Field label="联系方式" span={2}><input value={partner.contact} onChange={e=>setPartner({...partner,contact:e.target.value})}/></Field><Field label={`绑定${partnerRole}账号`} span={2}><select value={partner.assignedUserId} onChange={e=>setPartner({...partner,assignedUserId:e.target.value})}><option value="">{partner.type==="supplier"?"可不绑定":"请选择负责人"}</option>{data.users.filter(user=>user.role===partnerRole&&Number(user.active)).map(user=><option value={user.id} key={user.id}>{user.name} · {user.email}</option>)}</select></Field></div><div className="form-actions"><button className="btn primary" disabled={busy||!partner.code||!partner.name||(partner.type!=="supplier"&&!partner.assignedUserId)} onClick={savePartner}>保存合作方</button></div>

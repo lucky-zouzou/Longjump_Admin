@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
-import {mutateExecution,readExecution,executionFinanceSummary,executionTasks,fxMonitor,executionAdvertising} from '../lib/execution-finance.mjs';
+import {mutateExecution,readExecution,executionFinanceSummary,executionTasks,fxMonitor,executionAdvertising,executionScopes} from '../lib/execution-finance.mjs';
 import {navigationForActor} from '../lib/permissions.mjs';
 import {parseWorkspaceResponse} from '../lib/workspace-response.mjs';
 import {executionActor} from '../lib/execution-access.mjs';
@@ -9,8 +9,8 @@ import {mutateFinanceLedger} from '../lib/finance-ledger.mjs';
 import {domesticCapabilities,readDomesticDistribution} from '../lib/domestic-distribution.mjs';
 import {readWholesale,indonesiaDate} from '../lib/wholesale.mjs';
 const D=new Date(Date.now()+8*3600000).toISOString().slice(0,10);
-function setup(options={}){const f=fixture(options);f.sea={id:'sea-1',role:'海运',name:'测试海运'};f.sqlite.prepare('INSERT INTO users(id,email,name,role,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('sea-1','sea@test.example','测试海运','海运',D,D);f.callEx=(a,p)=>mutateExecution(f.db,a,{operationId:crypto.randomUUID(),...p});f.get=id=>f.sqlite.prepare('SELECT * FROM execution_records WHERE id=?').get(id);f.step=(a,id,action,extra={})=>f.callEx(a,{id,version:f.get(id).version,action,businessDate:D,...extra});f.grant=()=>f.callEx(f.users.admin,{action:'grant',userId:f.sea.id,capabilities:['withdrawals','procurement','advertising','dispatch'],reason:'测试岗位授权'});return f;}
-const withdrawal=(extra={})=>({action:'create',kind:'withdrawal',reference:crypto.randomUUID(),businessDate:D,site:'印尼',channel:'TikTok',currency:'IDR',amount:'1000',evidence:'平台凭据-TEST',destination:'测试公司银行',withdrawnAt:new Date().toISOString(),expectedDate:D,...extra});
+function setup(options={}){const f=fixture(options);for(const s of executionScopes)f.sqlite.prepare('INSERT INTO qianyi_shops VALUES(?,?,?,?,?,1,?,?)').run('TEST-'+s.site+'-'+s.channel,s.site==='印尼'&&s.channel==='TikTok'?'TEST店':'TEST '+s.site+s.channel,s.site,s.channel,'IDR','NORMAL',D);f.sea={id:'sea-1',role:'海运',name:'测试海运'};f.sqlite.prepare('INSERT INTO users(id,email,name,role,created_at,updated_at) VALUES(?,?,?,?,?,?)').run('sea-1','sea@test.example','测试海运','海运',D,D);f.callEx=(a,p)=>mutateExecution(f.db,a,{operationId:crypto.randomUUID(),...p});f.get=id=>f.sqlite.prepare('SELECT * FROM execution_records WHERE id=?').get(id);f.step=(a,id,action,extra={})=>f.callEx(a,{id,version:f.get(id).version,action,businessDate:D,...extra});f.grant=()=>f.callEx(f.users.admin,{action:'grant',userId:f.sea.id,capabilities:['withdrawals','procurement','advertising','dispatch'],reason:'测试岗位授权'});return f;}
+const withdrawal=(extra={})=>({action:'create',kind:'withdrawal',reference:crypto.randomUUID(),businessDate:D,site:'印尼',channel:'TikTok',shopId:'TEST-印尼-TikTok',currency:'IDR',amount:'1000',evidence:'平台凭据-TEST',destination:'测试公司银行',withdrawnAt:new Date().toISOString(),expectedDate:D,...extra});
 const cash=()=>({amount:'1000',sourceAmount:'1000',currency:'IDR',feeAmount:'0',bankReference:crypto.randomUUID(),account:'TEST银行',actualConfirmed:true,evidence:'TEST银行凭据',reason:'核实到账'});
 async function purchase(f){return (await f.callEx(f.sea,{action:'create',kind:'procurement',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',site:'印尼',supplier:'测试配件厂',warehouse:'TEST印尼仓',purpose:'包包挂饰测试',evidence:'TEST报价单',lines:[{name:'挂饰',category:'配件',qty:10,unitPrice:'2.50'}]})).id;}
 function budget(f){const id=crypto.randomUUID();f.sqlite.prepare("INSERT INTO workplace_units(id,name,legal_entity,site,timezone,department,workplace,active) VALUES('u','测试','TEST','印尼','Asia/Shanghai','运营','中国',1)").run();f.sqlite.prepare("INSERT INTO workplace_requests VALUES(?,?,'expense',?,'u',?,'approved',1,?,NULL,NULL,?,?)").run(id,crypto.randomUUID(),f.users.indonesia.id,D,JSON.stringify({category:'advertising',currency:'CNY',channel:'TikTok',shop:'TEST店',budget:{version:1,approvedAmountMinor:10000,adAccount:'TEST-AD'}}),D,D);return id;}
@@ -45,3 +45,47 @@ test('selected ad detail never includes another station sales in the same curren
 test('workspace parser accepts only explicitly delegated modules for sea',async()=>{const actor={id:'TEST',role:'海运',executionCapabilities:['withdrawals','dispatch']},snapshot={actor,module:'execution-finance',myTasks:[]};assert.equal((await parseWorkspaceResponse(new Response(JSON.stringify(snapshot)),{snapshot:true})).module,'execution-finance');await assert.rejects(()=>parseWorkspaceResponse(new Response(JSON.stringify({...snapshot,actor:{...actor,executionCapabilities:[]}})),{snapshot:true}),/不完整/);});
 
 test('advertising can receive remaining approved funds after a partial recharge',async()=>{const f=setup();await f.grant();const bid=budget(f),id=(await f.callEx(f.sea,{action:'create',kind:'advertising',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',purpose:'TEST分期拨款',destination:'TEST账户',lines:[{budgetId:bid,amount:'100'}]})).id;await f.step(f.users.admin,id,'approve',{reason:'TEST独立审批'});await f.step(f.users.finance,id,'payment',{...cash(),amount:'40'});const line=JSON.parse(f.get(id).data_json).lines[0];await f.step(f.sea,id,'recharge',{lineId:line.id,amount:'40',transaction:'TEST-PART1',evidence:'TEST充值'});await f.step(f.users.finance,id,'payment',{...cash(),amount:'60'});await f.step(f.sea,id,'recharge',{lineId:line.id,amount:'60',transaction:'TEST-PART2',evidence:'TEST充值'});assert.equal(f.get(id).status,'complete');assert.equal((await executionFinanceSummary(f.db)).currencies.find(r=>r.currency==='CNY').advanceMinor,0);f.sqlite.close();});
+
+test('shop withdrawals isolate same-country same-platform balances, reminders, receipts and finance evidence',async()=>{
+ const f=setup();try{await f.grant();const second='TEST-ID-TK-2';f.sqlite.prepare("INSERT INTO qianyi_shops VALUES(?, 'TEST第二店','印尼','TikTok','IDR',1,'NORMAL',?)").run(second,D);
+ const before=new Date(Date.parse(D+'T00:00:00+08:00')).toISOString();
+ for(const [shopId,amount] of [['TEST-印尼-TikTok','1000'],[second,'2000']])await f.callEx(f.sea,withdrawal({kind:'balance',shopId,amount,balanceAt:before}));
+ const id=(await f.callEx(f.sea,withdrawal({amount:'300'}))).id;
+ let summary=await executionFinanceSummary(f.db);assert.equal(summary.balances.find(b=>b.data.shopId===second).pendingMinor,200000);assert.equal(summary.balances.find(b=>b.data.shopId==='TEST-印尼-TikTok').pendingMinor,70000);assert.equal(summary.currencies.find(c=>c.currency==='IDR').pendingWithdrawalMinor,270000);
+ await f.step(f.users.finance,id,'receipt',{...cash(),amount:'300',sourceAmount:'300'});const doc=JSON.parse(f.sqlite.prepare("SELECT data_json FROM finance_documents WHERE kind='platform_receipt'").get().data_json);assert.equal(doc.shopId,'TEST-印尼-TikTok');assert.equal(doc.shopName,'TEST店');
+ summary=await executionFinanceSummary(f.db);assert.equal(summary.shops.find(s=>s.shopId==='TEST-印尼-TikTok').receivedMinor,30000);assert.equal(summary.shops.find(s=>s.shopId===second).receivedMinor,0);
+ f.sqlite.prepare("UPDATE qianyi_shops SET name='TEST店改名' WHERE id='TEST-印尼-TikTok'").run();const view=await readExecution(f.db,f.sea);assert.equal(view.shops.find(s=>s.id==='TEST-印尼-TikTok').name,'TEST店改名');assert.equal(view.records.find(r=>r.id===id).data.shopName,'TEST店');
+ const tasks=(await executionTasks(f.db,f.sea)).filter(t=>t.title==='更新店铺待提现余额');assert.equal(tasks.length,9);assert(!tasks.some(t=>t.taskKey.endsWith(second)));
+ }finally{f.sqlite.close();}
+});
+test('new money records reject missing, inactive or mismatched shops and use server-side names',async()=>{
+ const f=setup();try{await f.grant();for(const p of [{shopId:''},{shopId:'DOES-NOT-EXIST'},{site:'马来西亚'},{channel:'Shopee'}])await assert.rejects(()=>f.callEx(f.sea,withdrawal(p)),/店铺/);
+ const id=(await f.callEx(f.sea,withdrawal({shopName:'伪造名称'}))).id;assert.equal(JSON.parse(f.get(id).data_json).shopName,'TEST店');f.sqlite.prepare("UPDATE qianyi_shops SET active=0 WHERE id='TEST-印尼-TikTok'").run();await assert.rejects(()=>f.callEx(f.sea,withdrawal()),/在用|使用/);await f.step(f.users.finance,id,'receipt',cash());assert.equal(f.get(id).status,'complete');assert(!(await executionTasks(f.db,f.sea)).some(t=>t.taskKey==='execution:shop:TEST-印尼-TikTok'));
+ }finally{f.sqlite.close();}
+});
+test('legacy aggregate balances remain unassigned and are never duplicated into individual shop balances',async()=>{
+ const f=setup();try{await f.grant();const old=(await f.callEx(f.sea,withdrawal({kind:'balance',balanceAt:new Date().toISOString(),amount:'900'}))).id;const data=JSON.parse(f.get(old).data_json);for(const k of ['shopId','shopName','shop','shopSource'])delete data[k];f.sqlite.prepare('UPDATE execution_records SET data_json=? WHERE id=?').run(JSON.stringify(data),old);
+ await f.callEx(f.sea,withdrawal({kind:'balance',balanceAt:new Date().toISOString(),amount:'400'}));await f.callEx(f.sea,withdrawal({amount:'100'}));
+ const result=await executionFinanceSummary(f.db),legacy=result.balances.find(b=>!b.data.shopId);assert.equal(legacy.pendingMinor,90000);assert.equal(result.currencies[0].unassignedPendingWithdrawalMinor,90000);assert(result.currencies[0].pendingWithdrawalMinor<=40000);assert.equal(result.balances.length,2);
+ }finally{f.sqlite.close();}
+});
+test('advertising funds bind approved shop IDs and ignore a forged recharge shop',async()=>{
+ const f=setup();try{await f.grant();const bid=budget(f),id=(await f.callEx(f.sea,{action:'create',kind:'advertising',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',purpose:'TEST店铺充值',destination:'TEST账户',lines:[{budgetId:bid,amount:'100',shopId:'FORGED'}]})).id;
+ const line=JSON.parse(f.get(id).data_json).lines[0];assert.equal(line.shopId,'TEST-印尼-TikTok');await f.step(f.users.admin,id,'approve',{reason:'TEST核对'});await f.step(f.users.finance,id,'payment',{...cash(),amount:'100'});await f.step(f.sea,id,'recharge',{lineId:line.id,shopId:'FORGED',amount:'100',transaction:'TEST-SHOP-RECHARGE',evidence:'TEST凭证'});
+ const event=JSON.parse(f.sqlite.prepare("SELECT data_json FROM execution_events WHERE action='recharge'").get().data_json);assert.equal(event.shopId,'TEST-印尼-TikTok');const summary=await executionFinanceSummary(f.db);assert.equal(summary.shops.find(s=>s.shopId==='TEST-印尼-TikTok').rechargedMinor,10000);const doc=JSON.parse(f.sqlite.prepare("SELECT data_json FROM finance_documents WHERE kind='supplier_payment'").get().data_json);assert.equal(doc.budgetLines[0].shopId,'TEST-印尼-TikTok');
+ }finally{f.sqlite.close();}
+});
+test('ambiguous legacy budget names do not select an arbitrary shop, and IDs survive renames',async()=>{
+ const f=setup();try{await f.grant();const bid=budget(f),make=()=>f.callEx(f.sea,{action:'create',kind:'advertising',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',purpose:'TEST',destination:'TEST',lines:[{budgetId:bid,amount:'50'}]});f.sqlite.prepare("INSERT INTO qianyi_shops VALUES('TEST-DUP','TEST店','印尼','TikTok','IDR',1,'NORMAL',?)").run(D);await assert.rejects(make,/未匹配/);assert.equal((await readExecution(f.db,f.sea)).budgets[0].shopReady,false);
+ const b=JSON.parse(f.sqlite.prepare('SELECT data_json FROM workplace_requests WHERE id=?').get(bid).data_json);b.shopId='TEST-印尼-TikTok';f.sqlite.prepare('UPDATE workplace_requests SET data_json=? WHERE id=?').run(JSON.stringify(b),bid);f.sqlite.prepare("UPDATE qianyi_shops SET name='TEST renamed' WHERE id='TEST-印尼-TikTok'").run();const id=(await make()).id;assert.equal(JSON.parse(f.get(id).data_json).lines[0].shop,'TEST renamed');
+ }finally{f.sqlite.close();}
+});
+test('advertising-only delegates cannot read shop withdrawal balances through derived summaries',async()=>{
+ const f=setup();try{await f.grant();await f.callEx(f.sea,withdrawal());await f.callEx(f.users.admin,{action:'grant',userId:f.sea.id,capabilities:['advertising'],reason:'TEST仅充值'});const result=await readExecution(f.db,f.sea);assert.deepEqual(result.shopFunds,[]);assert.deepEqual(result.balances,[]);assert.deepEqual(result.summary,[]);assert(!result.records.some(r=>r.kind==='withdrawal'));
+ }finally{f.sqlite.close();}
+});
+
+test('shop deactivation between validation and commit rolls back the entire financial operation',async()=>{
+ const f=setup();try{await f.grant();const original=f.db.batch;let changed=false;f.db.batch=async statements=>{if(!changed&&statements.some(s=>s.sql.startsWith('INSERT INTO execution_records'))){changed=true;f.sqlite.prepare("UPDATE qianyi_shops SET active=0 WHERE id='TEST-印尼-TikTok'").run();}return original(statements);};await assert.rejects(()=>f.callEx(f.sea,withdrawal()),/变化/);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM execution_records').get().n,0);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM execution_events').get().n,0);
+ }finally{f.sqlite.close();}
+});
