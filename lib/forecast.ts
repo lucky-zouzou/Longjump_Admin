@@ -8,8 +8,8 @@ const cleanText=(v:unknown,n:number)=>String(v||'').slice(0,n);
 export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:string|ReadonlySet<string>):Promise<{suggestions:AnyRow[];salesDaily:AnyRow[];policies:AnyRow[]}>{
  if(!asOf){
   const now=new Date(),sites=actor.role==='运营'?[actor.site]:['马来西亚','印尼','泰国','越南','菲律宾'];
-  const days=[...new Set<string>(sites.map((site:string)=>localDay(now,site)))],parts=[];
-  for(const day of days){const part=await loadForecast(db,actor,day,focusKey),matches=(r:AnyRow)=>localDay(now,r.site)===day;parts.push({...part,suggestions:part.suggestions.filter(matches),salesDaily:part.salesDaily.filter(matches)});}
+  const siteDays=new Map<string,string>(sites.map((site:string)=>[site,localDay(now,site)])),days=[...new Set<string>(siteDays.values())],parts=[];
+  for(const day of days){const part=await loadForecast(db,actor,day,focusKey),matches=(r:AnyRow)=>{if(!siteDays.has(r.site))siteDays.set(r.site,localDay(now,r.site));return siteDays.get(r.site)===day;};parts.push({...part,suggestions:part.suggestions.filter(matches),salesDaily:part.salesDaily.filter(matches)});}
   return {suggestions:parts.flatMap(p=>p.suggestions),salesDaily:parts.flatMap(p=>p.salesDaily),policies:parts[0]?.policies||[]};
  }
  const all=async(sql:string,args:unknown[]=[]):Promise<AnyRow[]> => (await db.prepare(sql).bind(...args).all()).results||[];

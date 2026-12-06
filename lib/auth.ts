@@ -1,3 +1,4 @@
+import {operatorWorkspaceActor,parseWorkspace,workspaceHeader} from './operator-workspace.mjs';
 import {executionActor} from './execution-access.mjs';
 import {financeMode,scopedFinanceRequestAllowed} from './finance-scope.mjs';
 import { getChatGPTUser } from "../app/chatgpt-auth";
@@ -31,7 +32,8 @@ export async function requireActor(request: Request): Promise<Actor> {
     row = { ...row, email:identity.email, name:identity.displayName };
   }
   if (!row || Number(row.active) !== 1) throw new HttpError(403, "账号已停用，请联系管理员");
-  const staffGuide = ['/api/employee-assistant','/api/workplace','/api/workplace/files'].includes(url.pathname) && ['GET','POST'].includes(request.method);
+  const progressRead=request.method==='GET' && (url.pathname==='/api/supply-timeline' || url.pathname==='/api/system' && url.searchParams.get('module')==='production-tracking' && [...url.searchParams.entries()].every(([key,value])=>key==='module'||key==='navigation'&&['shell','page','tasks'].includes(value)));
+  const staffGuide = progressRead || (url.pathname==='/api/operator-workspaces' && request.method==='GET') || ['/api/employee-assistant','/api/workplace','/api/workplace/files'].includes(url.pathname) && ['GET','POST'].includes(request.method);
   if(!staffGuide && row.role==='员工' && url.pathname.startsWith('/api/') && !(url.pathname==='/api/system' && request.method==='GET' && [...url.searchParams.entries()].every(([key,value])=>key==='module'||key==='navigation'&&['shell','page','tasks'].includes(value)) && ['home','attendance','finance-workbench',null].includes(url.searchParams.get('module'))))throw new HttpError(403,'员工账号仅可使用已授权人员与费用工作区');
   if(!staffGuide && row.role==='拍摄剪辑' && url.pathname.startsWith('/api/') &&
     !(['/api/content-center','/api/content-center/materials'].includes(url.pathname)||url.pathname==='/api/system' && request.method==='GET' &&
@@ -41,7 +43,10 @@ export async function requireActor(request: Request): Promise<Actor> {
   const marketingSamples = ['/api/marketing-samples','/api/inventory/transfers'].includes(url.pathname) && ['GET','POST'].includes(request.method);
   if(!staffGuide && row.role==='达人BD'&&url.pathname.startsWith('/api/')&&!(url.pathname==='/api/creators'||marketingSamples||pilot||url.pathname==='/api/system'&&request.method==='GET'))throw new HttpError(403,'达人BD账号仅可访问已分配的达人协作及脱敏生产动态');
   const mode=await financeMode(db,row);if(mode==='scoped'&&!scopedFinanceRequestAllowed(request))throw new HttpError(403,'范围财务仅可访问已授权组织的费用与审批，中央账册由总部财务管理');
-  return await executionActor(db,{ financeMode:mode,id:String(row.id), email:String(row.email), name:String(row.name), role:row.role as Role, site:row.site ? String(row.site) : null, channel:row.channel ? String(row.channel) : null, active:true });
+  const result=await executionActor(db,{ financeMode:mode,id:String(row.id), email:String(row.email), name:String(row.name), role:row.role as Role, site:row.site ? String(row.site) : null, channel:row.channel ? String(row.channel) : null, active:true });
+  if(result.role!=='运营')return result;
+  const personal=progressRead||url.pathname==='/api/operator-workspaces';
+  return await operatorWorkspaceActor(db,result,personal?null:parseWorkspace(request.headers.get(workspaceHeader)||(request.method==='GET'?url.searchParams.get('_workspace'):null)));
 }
 
 export function requireRole(actor: Actor, roles: Role[]) {

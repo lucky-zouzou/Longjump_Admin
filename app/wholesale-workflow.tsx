@@ -1,4 +1,5 @@
 "use client";
+import {workspaceResourceUrl} from '../lib/operator-workspace-client.mjs';
 import {useState} from 'react';
 import {useWholesaleLanguage} from './wholesale-language';
 import {WholesaleProgress} from './distribution-order-progress';
@@ -19,7 +20,7 @@ export default function WholesaleWorkflow({order:o,data,busy,mutate,refresh,noti
 
  const field=(label:string,child:React.ReactNode)=><label className="wh-field"><span>{label}</span>{child}</label>;
  const person=(label:string,value:string,set:(s:string)=>void,supplyOnly=false)=>field(label,<select required value={value} onChange={e=>set(e.target.value)}><option value="">{tr('选择负责人','Pilih penanggung jawab')}</option>{staff.filter((u:Row)=>!supplyOnly||u.role==='供应链').map((u:Row)=><option key={u.id} value={u.id}>{u.name}</option>)}</select>);
- const documentLink=(kind:string,label:string)=><a className="btn" href={`/api/wholesale/export?mode=${kind}&orderId=${encodeURIComponent(o.id)}&version=${o.version}&lang=${language}`}>{label}</a>;
+ const documentLink=(kind:string,label:string)=><a className="btn" href={workspaceResourceUrl(`/api/wholesale/export?mode=${kind}&orderId=${encodeURIComponent(o.id)}&version=${o.version}&lang=${language}`)}>{label}</a>;
  const upload=async(file?:File)=>{if(!file)return;setUploading(true);try{const form=new FormData();form.append('orderId',o.id);form.append('file',file);const response=await fetch(`/api/wholesale/files?lang=${language}`,{method:'POST',body:form});const result=await response.json();if(!response.ok)throw Error(result.errorKey||result.error);setProofIds(v=>[...v,result.id]);await refresh();notice(tr('打包照片已保存，核对后确认打包。','Foto tersimpan. Periksa lalu konfirmasi pengemasan.'));}catch(e){notice(e instanceof Error?t(e.message):tr('上传失败，请重试','Unggah gagal. Coba lagi.'));}finally{setUploading(false);}};
  const patch=(index:number,key:string,value:string)=>setItems(v=>v.map((row,i)=>i===index?{...row,[key]:value,...(['sku','unitPrice'].includes(key)?{priceRequestId:''}:{})}:row));
  return <section className="wh-flow" aria-label={tr('订单履约流程','Alur pemenuhan pesanan')}>

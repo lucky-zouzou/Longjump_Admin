@@ -1,4 +1,5 @@
 "use client";
+import {workspaceResourceUrl} from '../lib/operator-workspace-client.mjs';
 import SkuLabel from './sku-label';
 
 import {useCallback,useEffect,useRef,useState} from 'react';
@@ -49,7 +50,7 @@ export default function FieldSales({month}:{month:string}){
  const due=data.followups.filter((r:Row)=>visible(r));
  const startForm=(kind:string)=>{if(selected==='new'&&form.kind===kind){setOpenSequence(n=>n+1);return;}setForm({...form,kind,customerId:'',note:'',contractNo:'',businessDate:today(),endDate:today()});openRecord('new');};
  const total=(key:string)=>contrib.reduce((s:number,r:Row)=>s+Number(r[key]||0),0);
- const filesView=(ids:Row[])=><div className="field-files">{ids.map(f=><a key={f.id} href={`/api/field-sales/files?id=${encodeURIComponent(f.id)}`} target="_blank" rel="noreferrer">{f.content_type.startsWith('image/')?<img loading="lazy" src={`/api/field-sales/files?id=${encodeURIComponent(f.id)}`} alt={l('带上传日期的照片','Foto bertanggal unggah')}/>:<span>PDF</span>}<small>{f.name}<br/>{stamp(f.created_at)}</small></a>)}</div>;
+ const filesView=(ids:Row[])=><div className="field-files">{ids.map(f=><a key={f.id} href={workspaceResourceUrl(`/api/field-sales/files?id=${encodeURIComponent(f.id)}`)} target="_blank" rel="noreferrer">{f.content_type.startsWith('image/')?<img loading="lazy" src={workspaceResourceUrl(`/api/field-sales/files?id=${encodeURIComponent(f.id)}`)} alt={l('带上传日期的照片','Foto bertanggal unggah')}/>:<span>PDF</span>}<small>{f.name}<br/>{stamp(f.created_at)}</small></a>)}</div>;
  return <div className="field-sales">
   <p className={`field-sync ${syncError?'error':''}`} role="status">{syncError||`${l('每15秒自动同步 · 最近成功','Sinkronisasi tiap 15 detik · Terakhir')}: ${stamp(data.syncedAt)}`}</p>{write&&tab==='visits'&&<div className="field-quick-actions"><button className="btn primary" onClick={()=>startForm('visit')}>{l('＋ 登记拜访','＋ Catat kunjungan')}</button><button className="btn" onClick={()=>startForm('leave')}>{l('申请请假','Ajukan cuti')}</button></div>}<div className="field-heading"><div><h3>{l('外勤销售工作台','Ruang Kerja Sales Lapangan')}</h3><p>{l('每天3家不同客户 · 周末双休 · 时间按印尼西部 WIB','3 pelanggan berbeda per hari · Sabtu/Minggu libur · Waktu WIB')}</p></div><div className="wh-actions">{!sales&&<label>{l('销售人员','Sales')}<select value={person} onChange={e=>setPerson(e.target.value)}><option value="">{l('全体销售','Semua sales')}</option>{data.users.map((u:Row)=><option key={u.id} value={u.id}>{u.name}{u.active?'':l('（已停用）',' (nonaktif)')}</option>)}</select></label>}<button className="btn" disabled={busy} onClick={()=>load().catch(e=>setNotice(e.message))}>{l('刷新','Muat ulang')}</button></div></div>
   {notice&&<div role="status" className="wh-notice">{t(notice)}<button onClick={()=>setNotice('')} aria-label={l('关闭','Tutup')}>×</button></div>}

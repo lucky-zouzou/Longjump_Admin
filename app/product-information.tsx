@@ -1,5 +1,6 @@
 /* eslint-disable @next/next/no-img-element -- Authenticated original product images are served by the local API. */
 'use client';
+import {workspaceResourceUrl} from '../lib/operator-workspace-client.mjs';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { profileFields, profileNumericFields, profileMeasurements } from '../lib/product-information-model.mjs';
 import { useDirtyGuard } from './workspace-hooks';
@@ -275,7 +276,7 @@ export default function ProductInformation({initialSku=''}:{initialSku?:string}=
         </thead>
         <tbody>{shown.map((row: Row) => <tr key={row.sku} className={selected?.sku === row.sku ? 'pi-selected' : ''}>
             <td>
-            <div className="pi-product">{row.image_id ? <img loading="lazy" src={'/api/product-information/files?id=' + encodeURIComponent(row.image_id)} alt={row.name || row.sku}/> : <span className="pi-no-photo">待补图</span>}<div>
+            <div className="pi-product">{row.image_id ? <img loading="lazy" src={workspaceResourceUrl('/api/product-information/files?id=' + encodeURIComponent(row.image_id))} alt={row.name || row.sku}/> : <span className="pi-no-photo">待补图</span>}<div>
             <strong>{row.sku}</strong>
             <small>{row.name}</small>
             </div>
@@ -363,8 +364,8 @@ export default function ProductInformation({initialSku=''}:{initialSku?:string}=
                 </label>
                 <p>尺寸测算单箱体积 {measurements.calculatedCartonVolume == null ? '待补齐' : display(measurements.calculatedCartonVolume) + ' m³'} · 按装箱量测算单件体积 {measurements.calculatedUnitVolume == null ? '待补齐' : display(measurements.calculatedUnitVolume) + ' m³'}</p>{Number(quantity) > 0 && Number.isInteger(Number(quantity)) && Number(form.cartonQty) > 0 && <p>满箱 {Math.floor(Number(quantity) / Number(form.cartonQty))} 箱 · 余量 {Number(quantity) % Number(form.cartonQty)} 件 · 按整箱包装共 {Math.ceil(Number(quantity) / Number(form.cartonQty))} 箱{(form.cartonVolumeCbm || measurements.calculatedCartonVolume) && <> · 预计 {money(Math.ceil(Number(quantity) / Number(form.cartonQty)) * Number(form.cartonVolumeCbm || measurements.calculatedCartonVolume))} m³</>}</p>}{measurements.warnings.map((warning: string) => <p key={warning} className="notice warn">{warning}</p>)}</section>
       <h4>商品图片</h4>
-                <div className="pi-images">{detail.files.map((file: Row) => <a key={file.id} href={'/api/product-information/files?id=' + file.id} target="_blank" rel="noreferrer">
-                    <img src={'/api/product-information/files?id=' + file.id} loading="lazy" alt={selected.name}/>
+                <div className="pi-images">{detail.files.map((file: Row) => <a key={file.id} href={workspaceResourceUrl('/api/product-information/files?id=' + file.id)} target="_blank" rel="noreferrer">
+                    <img src={workspaceResourceUrl('/api/product-information/files?id=' + file.id)} loading="lazy" alt={selected.name}/>
                     <small>{file.actor_name} · {file.created_at.slice(0, 10)}</small>
                     </a>)}</div>{catalog.canWrite && <label className="pi-upload">补充商品图片<input type="file" accept="image/jpeg,image/png,image/webp" disabled={busy} onChange={e => {
                             const file = e.target.files?.[0];

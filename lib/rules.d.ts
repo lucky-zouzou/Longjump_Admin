@@ -1,5 +1,5 @@
 export const REQUIRED_MONTHLY_SCOPES: Array<{site:string;channel:string}>;
-export function missingMonthlyScopes(submissions:Array<{site:string;channel:string}>):Array<{site:string;channel:string}>;
+export function missingMonthlyScopes(submissions:Array<{site:string;channel:string}>, required?:Array<{site:string;channel:string}>):Array<{site:string;channel:string}>;
 export function allocationMatchesTotal(total:number,allocations:Array<{qty:number}>):boolean;
 export function prorateAllocations(allocations:Array<{site?:string;channel?:string;qty?:number}>,targetQty:number):Array<{site:string;channel:string;qty:number}>;
 export function roundSupplyQuantity(value:number,minOrderQty?:number,orderMultiple?:number):number;

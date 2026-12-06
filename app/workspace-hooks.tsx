@@ -10,6 +10,7 @@ export function WorkspaceGuard({children}:{children:React.ReactNode}){
   return <Guard.Provider value={value}>{children}</Guard.Provider>;
 }
 export function useDirtyGuard(dirty:boolean){const guard=useContext(Guard),id=useRef(Symbol());useEffect(()=>{guard.register(id.current,dirty);return()=>guard.remove(id.current);},[guard,dirty]);return guard.confirm;}
+export function useWorkspaceReload(){const guard=useContext(Guard);return useCallback(()=>{if(guard.confirm())window.location.reload();},[guard]);}
 export function useWorkspaceRoute(){
   const [route,setRoute]=useState<Route>(()=>readWorkspaceRoute(typeof window==='undefined'?'':window.location.search));
   const latest=useRef(route);latest.current=route;const guard=useContext(Guard);

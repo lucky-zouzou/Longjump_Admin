@@ -27,6 +27,8 @@ if(seen.has('feishu_settings'))sqlite.exec('DELETE FROM feishu_settings');
 if(seen.has('feishu_sync_state'))sqlite.exec('DELETE FROM feishu_sync_state');
 if(seen.has('feishu_reminder_settings'))sqlite.exec('DELETE FROM feishu_reminder_settings');
 if(seen.has('agent_pilot_settings'))sqlite.exec('DELETE FROM agent_pilot_settings');
+if(seen.has('reconciliation_clock'))sqlite.exec('DELETE FROM reconciliation_clock');
+if(seen.has('operator_workspace_clock'))sqlite.exec('DELETE FROM operator_workspace_clock');
 if(seen.has('qianyi_settings'))sqlite.exec('DELETE FROM qianyi_settings');
 for(const table of manifest.tables){let count=0;const insert=sqlite.prepare(`INSERT INTO "${table.name}" (${table.columns.map(c=>'"'+c+'"').join(',')}) VALUES (${table.columns.map(()=>'?').join(',')})`);for(const page of table.pages){if(!manifest.entries.some(e=>e.path===page)||!page.startsWith(`tables/${table.name}/`))throw Error('Invalid data page reference');const rows=JSON.parse(readFileSync(join(unpack,page),'utf8'));if(!Array.isArray(rows))throw Error('Invalid data page');for(const row of rows){if(Object.keys(row).length!==table.columns.length)throw Error('Row column count mismatch');insert.run(...table.columns.map(c=>row[c]));count++;}}if(count!==table.count)throw Error(`Row count mismatch: ${table.name}`);}for(const t of triggers)sqlite.exec(t.sql);sqlite.exec('COMMIT')}catch(e){sqlite.exec('ROLLBACK');throw e}
  // Restored delivery history may precede messages already sent. Require a fresh test before resuming notifications.

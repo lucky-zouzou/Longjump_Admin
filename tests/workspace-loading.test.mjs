@@ -150,3 +150,12 @@ test('补货首屏携带首个 SKU 曲线，按 SKU 读取结果与完整预测�
     assert.deepEqual(trend.projection,row.projection);
   }
 });
+
+test('基础资料首屏只读取合作方、目的仓和账号，不加载商品与销售全量',async t=>{
+ const f=systemFixture();t.after(()=>f.sqlite.close());svc.setActor(f.users.admin);
+ const queries=[],prepare=f.db.prepare;f.db.prepare=sql=>{queries.push(sql);return prepare(sql);};
+ const result=await parseWorkspaceResponse(await svc.GET(new Request('http://localhost/api/system?module=master&navigation=page')),{snapshot:true});
+ assert.deepEqual(result.skuSettings,[]);assert.ok(result.users.length>0);
+ assert.ok(queries.every(sql=>!/(sku_settings|sales_records|inventory_balances)/.test(sql)));
+ assert.equal(queries.length,3);
+});

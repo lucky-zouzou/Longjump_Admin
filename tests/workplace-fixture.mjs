@@ -4,6 +4,7 @@ import {mutateExpense,expenseRequest} from '../lib/finance-workbench.mjs';
 import {uploadWorkplaceProof} from '../lib/workplace-files.mjs';
 export async function workplaceFixture(){
  const f=fixture(),s=f.sqlite;
+ s.prepare("INSERT INTO qianyi_shops VALUES('TEST-SHOP-ID','TEST store','印尼','TikTok','IDR',1,'NORMAL','2026-11-23')").run();
  const add=(id,role,site=null)=>{const a={id,name:'TEST-ONLY '+id,role,site};s.prepare('INSERT INTO users(id,email,name,role,site,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)').run(id,id+'@example.test',a.name,role,site,'2026-01-01','2026-01-01');f.users[id]=a;return a;};
  add('manager','运营主管','印尼');add('hr','员工');add('finance2','财务');add('boss','运营主管');add('studio','拍摄剪辑','印尼');
  const config=(p)=>configure(f.db,f.users.admin,p);for(const [id,site,tz] of [['ID','印尼','Asia/Jakarta'],['MY','马来西亚','Asia/Kuala_Lumpur']])await config({action:'unit',id,name:'TEST '+id,legalEntity:'TEST ENTITY '+id,site,timezone:tz,department:'TEST ops',workplace:'TEST office'});

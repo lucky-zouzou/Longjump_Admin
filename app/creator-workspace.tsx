@@ -1,4 +1,5 @@
 "use client";
+import {workspaceResourceUrl} from '../lib/operator-workspace-client.mjs';
 import SkuLabel from './sku-label';
 import SampleItemsImport from './marketing-sample-items-import';
 
@@ -16,7 +17,7 @@ import {CreatorOverview,CreatorDossierList,CreatorDossierDetail,CreatorPractices
 import {sampleItems,sampleRoundUrl} from '../lib/marketing-sample-application.mjs';
 type R=Record<string,any>;
 type Field={key:string;label:string;type?:string;options?:[string,string][];optional?:boolean;hint?:string};
-function EvidenceFiles({files}:{files?:R[]}){return <>{(files||[]).map(f=><a key={f.id} href={'/api/creators?evidenceFile='+encodeURIComponent(f.id)} target="_blank" rel="noreferrer">{f.name} ↗ </a>)}</>;}
+function EvidenceFiles({files}:{files?:R[]}){return <>{(files||[]).map(f=><a key={f.id} href={workspaceResourceUrl('/api/creators?evidenceFile='+encodeURIComponent(f.id))} target="_blank" rel="noreferrer">{f.name} ↗ </a>)}</>;}
 const pictures=(label:string,optional=false):Field=>field('attachments',label,'images',optional);
 const names:R={requestCreate:'发起合作需求',requestEdit:'保存条件修订',requestConfirm:'确认并进入履约',requestCancel:'取消合作需求',requestAccept:'接收合作需求',practiceUse:'登记经验使用',bdName:'校正BD显示姓名',bdMaintain:'维护BD评级',leadAssignment:'设置BD组长',roundResult:'登记／修订本轮效果',practiceCreate:'提交可复用经验',practiceRevise:'完善经验',practiceArchive:'停用经验',intakeCreate:'运营提交建档',capability:'维护／核验能力画像',caseCreate:'沉淀合作经验',caseRevise:'完善合作经验',caseReview:'审核经验入库',caseArchive:'停用经验案例',edit:'维护达人资料',cancel:'终止合作',scope:'配置店铺分工',create:'新建达人档案',contact:'记录首次触达',reply:'记录回复',handoff:'交接给 BD',accept:'承接交接',return:'退回补充',queue:'安排承接时间',follow:'新增跟进',pause:'暂停跟进',resume:'恢复跟进',round:'提交合作条件',approve:'批准合作',reject:'退回合作提案',extension:'申请延期',extensionApprove:'审批延期',dispatch:'登记真实寄样',receipt:'登记样品签收',content:'登记内容与验收',contentReview:'复验内容',complete:'完成交付',observe:'记录观察结果',finance:'财务核算与修订',tier:'调整关系分层'};
 const kindNames:R={video:'视频达人',live:'直播达人',both:'视频＋直播达人'};
@@ -159,7 +160,7 @@ function CreatorForm({initial,data,busy,error,onClose,onSave}:{initial:R;data:R;
  const close=()=>{if(!busy&&(!dirty||confirm()))onClose();};
  useEffect(()=>{const prev=document.activeElement as HTMLElement;closeButton.current?.focus();return()=>prev?.focus?.();},[]);
  const p=[...data.profiles,...data.archivedProfiles].find((x:R)=>x.id===v.creatorId),scope=data.scopes.find((s:R)=>s.id===(p?.scope_id||v.scopeId));
- const assigned=data.users.filter((u:R)=>u.active&&[scope?.operator_id,scope?.backup_id,(v.action==='create'&&data.actor.role==='达人BD'?data.actor.id:p?.bd_id||scope?.bd_id)].includes(u.id)).map((u:R)=>[u.id,`${u.name} · ${u.role}`] as [string,string]);
+ const assigned=data.users.filter((u:R)=>u.active&&[scope?.operator_id,scope?.backup_id,...(scope?.shop_operator_ids||[]),(v.action==='create'&&data.actor.role==='达人BD'?data.actor.id:p?.bd_id||scope?.bd_id)].includes(u.id)).map((u:R)=>[u.id,`${u.name} · ${u.role}`] as [string,string]);
  const follow:Field[]=[{key:'nextOwner',label:'下一步唯一负责人',options:assigned},field('nextAt','下次跟进时间','datetime-local'),field('nextAction','下一步具体行动','textarea')];
  const sku:Field={key:'sku',label:'合作 SKU',options:data.skus.map((s:R)=>[s.sku,s.sku+' · '+s.name])};
  let fields:Field[]=[];
@@ -175,7 +176,7 @@ function CreatorForm({initial,data,busy,error,onClose,onSave}:{initial:R;data:R;
   case 'caseReview':fields=[field('shareConfirmed','已核对本经验及凭证可向公司五站共享','checkbox',true),{key:'decision',label:'审核决定',options:[['approve','通过／确认继续适用'],['return','退回完善']]},field('note','审核依据、适用边界与限制','textarea')];break;
   case 'caseArchive':fields=[field('note','停用原因，历史复用记录继续保留','textarea')];break;
   case 'scope':fields=[{key:'site',label:'国家',options:creatorSites.map(s=>[s,s])},{key:'platform',label:'平台',options:[['TikTok','TikTok'],['Shopee','Shopee']]},field('shop','店铺名称'),{key:'operatorId',label:'主责运营',options:data.users.filter((u:R)=>u.active&&u.role==='运营').map((u:R)=>[u.id,u.name])},{key:'backupId',label:'备份运营',optional:true,options:data.users.filter((u:R)=>u.active&&u.role==='运营').map((u:R)=>[u.id,u.name])},{key:'bdId',label:'负责 BD',options:data.users.filter((u:R)=>u.active&&u.role==='达人BD').map((u:R)=>[u.id,u.name])}];break;
-  case 'create':fields=[{key:'scopeId',label:'国家／平台／店铺',options:data.scopes.map((s:R)=>[s.id,`${s.site} / ${s.platform} / ${s.shop}`])},...(data.actor.role==='管理员'?[{key:'sourceUserId',label:'来源运营',options:data.users.filter((u:R)=>[scope?.operator_id,scope?.backup_id].includes(u.id)).map((u:R)=>[u.id,u.name])}]:[]),field('platformId','平台唯一 ID（不是昵称）'),field('name','达人／直播主名称'),{key:'kind',label:'合作类型',options:options(kindNames)},field('profileUrl','平台主页','url'),field('contact','联系方式'),field('language','沟通语言'),field('fit','匹配依据','textarea'),{...evidence,optional:true},...follow];break;
+  case 'create':fields=[{key:'scopeId',label:'国家／平台／店铺',options:data.scopes.map((s:R)=>[s.id,`${s.site} / ${s.platform} / ${s.shop}`])},...(data.actor.role==='管理员'?[{key:'sourceUserId',label:'来源运营',options:data.users.filter((u:R)=>[scope?.operator_id,scope?.backup_id,...(scope?.shop_operator_ids||[])].includes(u.id)).map((u:R)=>[u.id,u.name])}]:[]),field('platformId','平台唯一 ID（不是昵称）'),field('name','达人／直播主名称'),{key:'kind',label:'合作类型',options:options(kindNames)},field('profileUrl','平台主页','url'),field('contact','联系方式'),field('language','沟通语言'),field('fit','匹配依据','textarea'),{...evidence,optional:true},...follow];break;
   case 'edit':fields=[field('name','达人名称'),{key:'kind',label:'合作类型',options:options(kindNames)},field('profileUrl','主页链接','url'),field('contact','联系方式'),field('language','语言'),field('fit','匹配依据','textarea'),evidence,note];break;
   case 'contact':case 'reply':fields=[time,note,evidence,...follow];break;
   case 'handoff':fields=[sku,field('fit','受众与产品匹配依据','textarea'),field('intent','明确合作意向','textarea'),field('proposal','形式、数量及预期排期','textarea'),field('quote','费用与佣金诉求','textarea'),field('openIssues','待解决问题（无则写无）','textarea'),field('trial','没有历史销售数据，按试合作候选处理','checkbox',true),time,evidence,...follow.filter(f=>f.key!=='nextOwner')];break;

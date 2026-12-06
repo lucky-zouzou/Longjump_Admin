@@ -1,4 +1,5 @@
 "use client";
+import OperatorShopConfig from "./operator-shop-config";
 
 import {useEffect,useRef,useState,type ReactNode} from "react";
 
@@ -66,6 +67,7 @@ export default function UserManagement({users,actorId,busy,act,onCreated}:Props)
   };
 
   return <>
+    <OperatorShopConfig/>
     <div className="page-head">
       <div><h3>用户管理</h3></div>
       {canCreate&&<button className="btn primary" disabled={busy||saving} aria-expanded={creating} aria-controls="create-user-form" onClick={()=>{if(creating)closeForm();else{setCreating(true);setMessage("");}}}>{creating?"收起表单":"＋ 新增用户"}</button>}

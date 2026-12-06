@@ -1,3 +1,6 @@
+import {businessScopes,businessDailyScopes} from "../../../lib/business-directory.mjs";
+import {previewTransportImport} from "../../../lib/transport-import.mjs";
+import {cancelTransportLeg} from "../../../lib/transport-cancel.mjs";
 import {stockProductionQty,stockReadyQty,productionStockStatements} from "../../../lib/factory-stock.mjs";
 import {deliveryQuantityChain} from "../../../lib/delivery-quantity-chain.mjs";
 import {forecastChanges} from "../../../lib/forecast-observations.mjs";
@@ -141,7 +144,7 @@ export async function GET(request:Request) {
       const result=await readHistory(database(),actor,Object.fromEntries(requestUrl.searchParams));
       return requestUrl.searchParams.get("export")==="1"?new Response(historyCsv(result),{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename="${result.kind}-history.csv"`,"cache-control":"no-store"}}):Response.json(result);
     }
-    if(actor.financeMode==='scoped')return Response.json({actor,module:requestUrl.searchParams.get('module')==='attendance'?'attendance':'finance-workbench',currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},myTasks:await workspaceTasks(database(),actor)},{headers:{'Cache-Control':'private,no-store'}});
+    if(actor.financeMode==='scoped'&&requestUrl.searchParams.get('module')!=='production-tracking')return Response.json({actor,module:requestUrl.searchParams.get('module')==='attendance'?'attendance':'finance-workbench',currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},myTasks:await workspaceTasks(database(),actor)},{headers:{'Cache-Control':'private,no-store'}});
     const requestedModule=requestUrl.searchParams.get("module")||(actor.role==="员工"?"attendance":actor.role==="达人BD"?"creators":actor.role==="拍摄剪辑"?"content-center":"");
     const module=requestedModule==="home"?(mobileModules(actor.role)[0]||"overview"):requestedModule;
     if(module&&!navigationForActor(actor).includes(module))throw new HttpError(403,"当前账号无权打开此工作区");
@@ -240,7 +243,8 @@ export async function GET(request:Request) {
     const salesCounts=new Map<string,{today:number;week:number;yesterday:number}>();
     for(const r of salesSkuRows){const key=r.site+'|'+r.channel,c=salesCounts.get(key)||{today:0,week:0,yesterday:0};c.today+=r.qtyToday;c.week+=r.qty;c.yesterday+=r.qtyYesterday;salesCounts.set(key,c);}
     const salesScopeMap=new Map<string,AnyRow>(salesScopeRows.map((row)=>[`${row.site}|${row.channel}`,row]));
-    const salesScopeStatus=REQUIRED_MONTHLY_SCOPES
+    const requiredScopes=salesSummary?await businessDailyScopes(database(),windows):[];
+    const salesScopeStatus=requiredScopes
       .filter((row)=>actor.role!=="运营"||(row.site===actor.site&&row.channel===actor.channel))
       .map((row)=>{
         const status=salesScopeMap.get(`${row.site}|${row.channel}`)??{};
@@ -432,7 +436,8 @@ export async function GET(request:Request) {
 
     const currentMonth = monthKey();
     const submittedSet = new Set(submissionScopeRows.filter((r) => r.month === currentMonth).map((r) => `${r.site}|${r.channel}`));
-    const monthlyStatus = REQUIRED_MONTHLY_SCOPES.map((r) => ({ ...r, submitted:submittedSet.has(`${r.site}|${r.channel}`) }));
+    const monthlyRequired=(summary||needs("monthlyStatus"))?await businessScopes(database(),currentMonth+'-01',currentMonth+'-'+new Date(Number(currentMonth.slice(0,4)),Number(currentMonth.slice(5)),0).getDate()):[];
+    const monthlyStatus = monthlyRequired.map((r) => ({ ...r, submitted:submittedSet.has(`${r.site}|${r.channel}`) }));
     const negativeInventory = inventory.filter((r) => Number(r.qty) < 0);
     const reservationIssues=inventory.filter(r=>Number(r.qty)<Number(r.reserved_qty||0)).map(r=>({level:"critical",type:"预留库存不足",detail:`${r.site} · ${r.channel} · ${r.sku}：账面${r.qty}件，已预留${r.reserved_qty}件，线下发货将被阻止`}));
     const supplyIssues:AnyRow[]=suggestions.filter((row)=>["critical","data","eta"].includes(String(row.alertLevel))).map((row)=>({
@@ -464,7 +469,7 @@ export async function GET(request:Request) {
       reservedQty:inventory.reduce((sum,r)=>sum+Number(r.reserved_qty||0),0),
       quarantineQty:inventory.reduce((sum,r)=>sum+Number(r.quarantine_qty||0),0),
       negativeSkuCount:negativeInventory.length,
-      salesToday:salesScopeStatus.reduce((sum,r) => sum + Number(r.salesToday), 0)+offlineSales.todayQty,
+      salesToday:[...salesCounts.values()].reduce((sum,r) => sum + Number(r.today), 0)+offlineSales.todayQty,
       sales7Qty:salesSkuRows.reduce((sum,r)=>sum+Number(r.qty),0)+offlineSales.periodQty,
       salesWindowFrom:windows[0].start,salesWindowTo:windows[0].end,salesWindows:windows,
       offlineSales7Qty:offlineSales.periodQty,
@@ -605,6 +610,14 @@ export async function POST(request:Request) {
     if (action === "receiveShipmentBatch") return await receiveShipmentBatch(actor,payload);
     if (action === "confirmShipmentShelf") return await confirmShipmentShelf(actor,payload);
     if (action === "createTransportBatch") return await createTransportBatch(actor,payload);
+    if (action === "previewTransportImport") return Response.json(await previewTransportImport(database(),actor,payload));
+    if (action === "importTransportBatch") {
+      const preview=await previewTransportImport(database(),actor,payload);
+      if(!preview.ok)throw new HttpError(409,preview.errors.map((e:AnyRow)=>`第${e.row}行：${e.message}`).join("；"));
+      if(preview.sourceKey!==payload.sourceKey)throw new HttpError(409,"订单数量或装箱状态已变化，请重新匹配文件");
+      return createTransportBatch(actor,{...payload,...preview.payload});
+    }
+    if (action === "cancelTransportLeg") return Response.json(await cancelTransportLeg(database(),actor,payload));
     if (action === "voidTransportLeg") return Response.json(await voidTransportLeg(database(),actor,payload));
     if (action === "advanceTransportLeg") return await advanceTransportLeg(actor,payload);
     if (action === "updateTransportLegPlan") return await updateTransportLegPlan(actor,payload);
@@ -924,7 +937,9 @@ async function submitPlan(actor:Actor,payload:AnyRow) {
   const month=cleanText(payload.month,7);
   if (!/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400,"月份无效");
   const submissions=await all("SELECT * FROM monthly_submissions WHERE month=?",[month]);
-  const missing=missingMonthlyScopes(submissions);
+  const scopeVersion=await database().prepare("SELECT version FROM reconciliation_clock WHERE id='global'").first<AnyRow>();
+  const required=await businessScopes(database(),month+'-01',month+'-'+new Date(Number(month.slice(0,4)),Number(month.slice(5)),0).getDate());
+  const missing=missingMonthlyScopes(submissions,required);
   if(missing.length) throw new HttpError(409,`仍有${missing.length}个站点渠道未提交，不能进入审批`);
   const summary=new Map<string,{sku:string;name:string;total:number;allocations:Array<{site:string;channel:string;qty:number}>}>();
   for(const submission of submissions){
@@ -954,7 +969,7 @@ async function submitPlan(actor:Actor,payload:AnyRow) {
   const statement=existing
     ? db.prepare(sql).bind(actor.id,actor.role,JSON.stringify({items,demandItems,seriesOrders,purchaseDocuments:procurement.documents}),timestamp,approvalId)
     : db.prepare(sql).bind(approvalId,month,actor.id,actor.role,JSON.stringify({items,demandItems,seriesOrders,purchaseDocuments:procurement.documents}),timestamp,timestamp);
-  await atomicBatch(db,[...procurement.guards,...submissions.map(row=>guardStatement(db,actor,"submitPlan","EXISTS (SELECT 1 FROM monthly_submissions WHERE id=? AND version=?)",[row.id,row.version])),guardStatement(db,actor,"submitPlan",existing?"EXISTS (SELECT 1 FROM approval_requests WHERE id=? AND version=? AND status IN ('rejected','withdrawn'))":"NOT EXISTS (SELECT 1 FROM approval_requests WHERE type='monthly_plan' AND month=?)",existing?[existing.id,existing.version]:[month]),statement,audit(actor,existing?"重新提交月度计划审批":"按系列提交月度计划审批","approval",approvalId,{month,fromStatus:existing?.status??null,fromVersion:existing?.version??null,status:"pending",version:Number(existing?.version||0)+1,creatorId:actor.id,creatorRole:actor.role,seriesCount:seriesOrders.length,skuCount:items.length,totalQty:items.reduce((s,r)=>s+r.total,0),plan:{items,demandItems,seriesOrders,purchaseDocuments:procurement.documents}})]);
+  await atomicBatch(db,[guardStatement(db,actor,"plan.scope","(SELECT version FROM reconciliation_clock WHERE id='global')=?",[scopeVersion?.version||0]),...procurement.guards,...submissions.map(row=>guardStatement(db,actor,"submitPlan","EXISTS (SELECT 1 FROM monthly_submissions WHERE id=? AND version=?)",[row.id,row.version])),guardStatement(db,actor,"submitPlan",existing?"EXISTS (SELECT 1 FROM approval_requests WHERE id=? AND version=? AND status IN ('rejected','withdrawn'))":"NOT EXISTS (SELECT 1 FROM approval_requests WHERE type='monthly_plan' AND month=?)",existing?[existing.id,existing.version]:[month]),statement,audit(actor,existing?"重新提交月度计划审批":"按系列提交月度计划审批","approval",approvalId,{month,fromStatus:existing?.status??null,fromVersion:existing?.version??null,status:"pending",version:Number(existing?.version||0)+1,creatorId:actor.id,creatorRole:actor.role,seriesCount:seriesOrders.length,skuCount:items.length,totalQty:items.reduce((s,r)=>s+r.total,0),plan:{items,demandItems,seriesOrders,purchaseDocuments:procurement.documents}})]);
   return Response.json({ok:true,approvalId,version:Number(existing?.version||0)+1,seriesCount:seriesOrders.length,skuCount:items.length});
 }
 
@@ -1262,7 +1277,7 @@ async function advanceTransportLeg(actor:Actor,payload:AnyRow){
   if(!legId||!evidenceRef||note.length<2) throw new HttpError(400,"推进节点必须填写业务凭证和说明");
   const db=database(),leg=await db.prepare("SELECT * FROM transport_legs WHERE id=?").bind(legId).first<AnyRow>();
   if(!leg) throw new HttpError(404,"目的地运输分腿不存在");
-  if(leg.stage==="voided")throw new HttpError(409,"该运输单已关联历史到仓核销，不能继续推进或重复收货");
+  if(leg.stage==="voided")throw new HttpError(409,"该运输单已关闭，不能继续推进或重复收货");
   const transition=TRANSPORT_FLOW[leg.stage];
   if(!transition) throw new HttpError(409,leg.stage==="awaiting_receipt"?"该分腿需登记到仓":"该分腿已进入上架阶段");
   if(leg.stage==="booking") requireBusinessPermission(actor,"transport.advance.supply");
@@ -1280,7 +1295,7 @@ async function updateTransportLegPlan(actor:Actor,payload:AnyRow){
   const legId=cleanText(payload.legId,120),eta=cleanText(payload.eta,10),etd=cleanText(payload.etd,10),reason=cleanText(payload.reason,500);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(eta)||eta<chinaDate()||reason.length<3) throw new HttpError(400,"请填写今天或未来的ETA及调整原因");
   const db=database(),leg=await db.prepare("SELECT * FROM transport_legs WHERE id=?").bind(legId).first<AnyRow>();
-  if(leg?.stage==="voided")throw new HttpError(409,"该运输单已关联历史到仓核销，不能再调整ETA");
+  if(leg?.stage==="voided")throw new HttpError(409,"该运输单已关闭，不能再调整ETA");
   if(!leg||!["booking","sea_freight","port_arrived","customs_clearance","last_mile_delivery"].includes(leg.stage)) throw new HttpError(409,"该分腿当前不能调整ETA");
   if(actor.role!=="管理员") requireAssignedActor(actor,"海运",leg.assigned_user_id,"运输分腿");
   const timestamp=nowIso();
@@ -1293,7 +1308,7 @@ async function receiveTransportLeg(actor:Actor,payload:AnyRow){
   const legId=cleanText(payload.legId,120),receiptNo=cleanText(payload.receiptNo,100),proofRef=cleanText(payload.proofRef,240),note=cleanText(payload.note,500);
   if(!legId||!receiptNo||!proofRef) throw new HttpError(400,"请填写到仓单号和到仓凭证");
   const db=database(),leg=await db.prepare("SELECT * FROM transport_legs WHERE id=?").bind(legId).first<AnyRow>();
-  if(leg?.stage==="voided")throw new HttpError(409,"该运输单已关联历史到仓核销，不能重复登记实收库存");
+  if(leg?.stage==="voided")throw new HttpError(409,"该运输单已关闭，不能重复登记实收库存");
   if(!leg||leg.stage!=="awaiting_receipt") throw new HttpError(409,"该目的地分腿当前不在等待到仓节点");
   if(actor.role==="海运") requireAssignedActor(actor,"海运",leg.assigned_user_id,"运输分腿");
   const expectedVersion=payload.version==null?Number(leg.version):Number(payload.version);
@@ -1329,7 +1344,7 @@ async function confirmTransportShelf(actor:Actor,payload:AnyRow){
   const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=int(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
   if(!legItemId||!Number.isInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
   const db=database(),item=await db.prepare("SELECT li.*,l.site,l.channel,l.id leg_id,l.batch_id,l.stage,bi.name FROM transport_leg_items li JOIN transport_legs l ON l.id=li.leg_id JOIN transport_batch_items bi ON bi.id=li.batch_item_id WHERE li.id=?").bind(legItemId).first<AnyRow>();
-  if(item?.stage==="voided")throw new HttpError(409,"该运输单已关联历史到仓核销，不能再登记上架");
+  if(item?.stage==="voided")throw new HttpError(409,"该运输单已关闭，不能再登记上架");
   if(!item||item.stage!=="shelf_pending") throw new HttpError(409,"该SKU当前不在待上架节点");
   requireScope(actor,item.site,item.channel);
   if(shelvedQty>Number(item.pending_shelf_qty||0)) throw new HttpError(409,"上架数量超过待上架数量");

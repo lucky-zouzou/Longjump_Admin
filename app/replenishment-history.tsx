@@ -41,7 +41,7 @@ export default function ReplenishmentHistory({actor,currentMonth,refreshToken,in
   const changeMonth=(value:string)=>{setMonth(value);setPage(1);setSearch('');};
   return <section className="panel replenishment-history" aria-labelledby={id+'-title'}>
     <div className="rh-heading"><div><h3 id={id+'-title'}>历史补货计划</h3></div>
-      <div className="rh-buttons"><button className="btn" onClick={()=>{changeMonth(lastMonth);setOpen(true);setReload(n=>n+1);}}>查看上月计划</button><button className="btn primary" aria-expanded={open} aria-controls={id+'-content'} onClick={()=>{setOpen(!open);if(!open)setReload(n=>n+1);}}>{open?'收起历史':'查看历史月份'}</button></div>
+      <div className="rh-buttons"><a className="btn" href={'?page=production-tracking&month='+month}>查看全链路</a><button className="btn" onClick={()=>{changeMonth(lastMonth);setOpen(true);setReload(n=>n+1);}}>查看上月计划</button><button className="btn primary" aria-expanded={open} aria-controls={id+'-content'} onClick={()=>{setOpen(!open);if(!open)setReload(n=>n+1);}}>{open?'收起历史':'查看历史月份'}</button></div>
     </div>
     {open&&<div id={id+'-content'} className="rh-content">
       <div className="rh-filters"><label>备货月份<select value={month} onChange={e=>changeMonth(e.target.value)}>{months.map(m=><option key={m} value={m}>{m}{m===lastMonth?' · 上个月':m===currentMonth?' · 本月':''}</option>)}</select></label>

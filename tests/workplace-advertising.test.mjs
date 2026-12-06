@@ -7,7 +7,7 @@ import {workplaceTasks} from '../lib/workplace-tasks.mjs';
 import {workplaceCsv} from '../lib/workplace-export.mjs';
 
 const time=t=>t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-11-23T05:00:00Z')});
-const payload=(extra={})=>({action:'advertisingCreate',operationId:crypto.randomUUID(),startDate:'2026-11-24',endDate:'2026-11-30',currency:'CNY',amount:100,shop:'TEST store',adAccount:'TEST TikTok ad account',purpose:'TEST ONLY creative campaign',...extra});
+const payload=(extra={})=>({action:'advertisingCreate',operationId:crypto.randomUUID(),startDate:'2026-11-24',endDate:'2026-11-30',currency:'CNY',amount:100,shop:'TEST store',shopId:'TEST-SHOP-ID',adAccount:'TEST TikTok ad account',purpose:'TEST ONLY creative campaign',...extra});
 const create=async(f,extra={},actor=f.users.indonesia)=>(await mutateExpense(f.db,actor,payload(extra))).id;
 const count=(f,table)=>f.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n;
 const approve=async(f,id,amount=80)=>{await f.change(f.users.manager,id,'managerApprove');return f.change(f.users.finance,id,'advertisingApprove',{approvedAmount:amount});};
@@ -124,4 +124,12 @@ test('广告预算：校验后发生关账或反关账时整笔申请回滚，�
    assert.equal(count(f,'workplace_requests'),0);assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM workplace_events WHERE action='advertisingCreate'").get().n,0);assert.equal(count(f,'finance_documents'),1);
   }finally{f.sqlite.close();}
  }
+});
+
+test('广告申请选择千易在用店铺，服务器强制岗位范围且保存店铺编号',async t=>{
+ time(t);const f=await workplaceFixture();try{
+ f.sqlite.prepare("INSERT INTO qianyi_shops VALUES('TEST-OTHER','TEST别国店','马来西亚','TikTok','MYR',1,'NORMAL','2026-11-23')").run();
+ const view=await readExpenses(f.db,f.users.indonesia);assert.deepEqual(view.shops.map(s=>s.id),['TEST-SHOP-ID']);await assert.rejects(create(f,{shopId:'TEST-OTHER'}),/店铺与国家/);await assert.rejects(create(f,{shopId:''}),/店铺/);
+ const id=await create(f,{shop:'伪造名称'}),r=await expenseRequest(f.db,id);assert.equal(r.data.shopId,'TEST-SHOP-ID');assert.equal(r.data.shop,'TEST store');f.sqlite.prepare("UPDATE qianyi_shops SET active=0 WHERE id='TEST-SHOP-ID'").run();await assert.rejects(create(f),/正在使用/);
+ }finally{f.sqlite.close();}
 });

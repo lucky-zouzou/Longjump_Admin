@@ -36,6 +36,25 @@ function setup({records=[order()],fail={},set=[]}={}){const f=fixture();let rows
  if(type.includes('TRANSACTION'))return set;return [];
  }};const svc=createQianyiSync({db:f.sqlite,client:remote,credentials:()=>null,now:clock});return {...f,svc,remote,fail,setRows:r=>{rows=r;},enable:()=>svc.configure(f.users.admin,{version:svc.settings().version,syncEnabled:true,importEnabled:true,startDate:day,confirmed:true})};}
 
+test('collapsed ERP cards read metadata only and preserve current account scope',async t=>{
+ const f=setup({set:[{shopId:1,currency:'MYR',settlementAmount:100}]});t.after(()=>f.sqlite.close());
+ await f.svc.sync(f.users.admin,{date:day});
+ const queries=[],prepare=f.sqlite.prepare.bind(f.sqlite);f.sqlite.prepare=sql=>{queries.push(sql);return prepare(sql);};
+ const summary=f.svc.status(f.users.admin,{summary:true});
+ assert.equal(summary.summary,true);assert.equal(summary.shops.length,1);assert.equal(summary.daily[0].scope,day);
+ assert.ok(queries.every(sql=>!sql.includes('payload_json')&&!/SELECT \* FROM qianyi_snapshots/.test(sql)));
+ for(const key of ['stock','matching','settlements','runs','settings','batches'])assert.equal(summary[key],undefined);
+ assert.equal(f.svc.status(f.users.malaysia,{summary:true}).shops.length,1);
+ assert.equal(f.svc.status(f.users.indonesia,{summary:true}).shops.length,0);
+ f.sqlite.prepare("UPDATE users SET active=0 WHERE id=?").run(f.users.malaysia.id);
+ assert.throws(()=>f.svc.status(f.users.malaysia,{summary:true}),e=>e.status===403);
+ assert.throws(()=>f.svc.status(f.users.sales,{summary:true}),e=>e.status===403);
+ const full=f.svc.status(f.users.admin);assert.ok(full.daily[0].groups.length);assert.ok(full.settlements.length);
+ const h=createQianyiHandler(f.svc,'https://admin.example.test');let code,body;
+ await h({method:'GET',url:'/api/qianyi?summary=1',headers:{}},{setHeader(){},writeHead(s){code=s;},end(s){body=JSON.parse(s);}},f.users.admin);
+ assert.equal(code,200);assert.deepEqual(body,JSON.parse(JSON.stringify(summary)));
+});
+
 test('client sends official multipart signature to allowlisted HTTPS origin',async()=>{let observed;const c=client(async(url,init)=>{observed={url,fields:Object.fromEntries(init.body),redirect:init.redirect};return response({result:[],total:0});});await c.list('QUERY_SHOP_LIST');assert.equal(observed.url,'https://www.qianyierp.com/api/v1/shop');assert.equal(observed.redirect,'error');assert.equal(observed.fields.sign,signQianyi(observed.fields,cfg.appSecret));assert.equal(observed.fields.appSecret,undefined);assert.equal(Object.keys(QIANYI_SERVICES).length,10);});
 test('client rejects mutation and nonapproved hosts before network',async()=>{let n=0;const fetchImpl=async()=>{n++;return response({result:[]});};await assert.rejects(client(fetchImpl).query('CREATE_SALES_ORDER',{}),e=>e.code==='SERVICE_NOT_ALLOWED');await assert.rejects(createQianyiClient({...cfg,baseUrl:'https://example.test'},{fetchImpl}).query('QUERY_SHOP_LIST',{}));assert.equal(n,0);});
 test('inner errors never become successful empty reports or echo remote sensitive messages',async()=>{const c=client(async()=>response({state:'failure',errorCode:'DENIED',errorMsg:'PRIVATE_SECRET'}));await assert.rejects(c.query('QUERY_SHOP_LIST',{}),e=>e.code==='DENIED'&&!e.message.includes('PRIVATE'));});
