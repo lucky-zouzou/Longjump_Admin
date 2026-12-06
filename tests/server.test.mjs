@@ -185,6 +185,13 @@ test('独立服务器：公司登录、禁止伪造身份、岗位隔离、出�
  assert.equal((await request('sales','/api/inventory-baseline',{action:'status'})).status,403);
  assert.deepEqual((await request('admin','/api/inventory-baseline',{action:'status'})).body,{active:false});
  assert.equal((await fetch(origin+'/api/inventory-baseline',{method:'POST',headers:{cookie:cookies.admin,origin:'https://attacker.test','content-type':'application/json'},body:JSON.stringify({action:'apply'})})).status,403);
+ // Reproduce the screenshot: Indonesia already owns YN001, then Vietnam tries the same code.
+ const warehouse={action:'saveWarehouse',site:'印尼',channel:'TikTok',code:'YN001',name:'印尼TK发货仓',capacityQty:0};
+ assert.equal((await request('admin','/api/system',warehouse)).status,200);
+ const duplicateWarehouse=await request('admin','/api/system',{...warehouse,site:'越南',name:'越南TikTok仓'});
+ assert.equal(duplicateWarehouse.status,409);assert.match(duplicateWarehouse.body.error,/YN001.*印尼.*TikTok/);
+ assert.equal((await request('admin','/api/system',{...warehouse,site:'越南',code:'VN001',name:'越南TikTok仓'})).status,200);
+ const warehouseView=await request('admin','/api/system');assert.equal(warehouseView.body.warehouses.length,2);assert.equal(warehouseView.body.warehouses.find(w=>w.site==='越南').code,'VN001');
  // Account creation must work through the real company login and production router.
  assert.equal((await fetch(origin+'/api/users')).status,401);
  assert.deepEqual((await request('admin','/api/users')).body,{canCreate:true,loginMode:'company'});
