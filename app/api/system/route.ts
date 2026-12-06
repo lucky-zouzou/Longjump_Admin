@@ -1815,9 +1815,17 @@ async function saveWarehouse(actor:Actor,payload:AnyRow){
   validSiteChannel(site,channel);
   if(!code||!name||!Number.isInteger(capacityQty)||capacityQty<0) throw new HttpError(400,"请完整填写仓库编码、名称和容量");
   const db=database(),timestamp=nowIso(),targetId=idValue||makeId("warehouse");
+  const duplicateCode=await db.prepare("SELECT site,channel,name FROM warehouses WHERE code=? AND id<>?").bind(code,targetId).first<AnyRow>();
+  if(duplicateCode) throw new HttpError(409,`仓库编码 ${code} 已被 ${duplicateCode.site} · ${duplicateCode.channel} 的「${duplicateCode.name}」使用；编码在全部站点中必须唯一，请更换未使用的编码`);
   if(active&&await db.prepare("SELECT id FROM warehouses WHERE site=? AND channel=? AND active=1 AND id<>?").bind(site,channel,targetId).first()) throw new HttpError(409,"当前库存按站点＋渠道核算，每个站点渠道只能启用一个主目的仓；请先停用原仓库");
-  if(idValue){const result=await db.prepare("UPDATE warehouses SET site=?,channel=?,code=?,name=?,capacity_qty=?,active=?,updated_at=? WHERE id=?").bind(site,channel,code,name,capacityQty,active,timestamp,idValue).run();if(!result.meta.changes)throw new HttpError(404,"仓库不存在");}
-  else await db.prepare("INSERT INTO warehouses (id,site,channel,code,name,capacity_qty,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(targetId,site,channel,code,name,capacityQty,active,timestamp,timestamp).run();
+  try {
+    if(idValue){const result=await db.prepare("UPDATE warehouses SET site=?,channel=?,code=?,name=?,capacity_qty=?,active=?,updated_at=? WHERE id=?").bind(site,channel,code,name,capacityQty,active,timestamp,idValue).run();if(!result.meta.changes)throw new HttpError(404,"仓库不存在");}
+    else await db.prepare("INSERT INTO warehouses (id,site,channel,code,name,capacity_qty,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").bind(targetId,site,channel,code,name,capacityQty,active,timestamp,timestamp).run();
+  } catch(error) {
+    // Another request may claim the code after the lookup; keep the database constraint as the final guard.
+    if(/UNIQUE constraint failed: warehouses\.code|idx_warehouse_code/i.test(String(error))) throw new HttpError(409,`仓库编码 ${code} 已被使用，请刷新清单并更换未使用的编码`);
+    throw error;
+  }
   await audit(actor,"维护仓库主数据","warehouse",targetId,{site,channel,code,name,capacityQty,active}).run();
   return Response.json({ok:true,id:targetId});
 }

@@ -185,6 +185,13 @@ test('独立服务器：公司登录、禁止伪造身份、岗位隔离、出�
  assert.equal((await request('sales','/api/inventory-baseline',{action:'status'})).status,403);
  assert.deepEqual((await request('admin','/api/inventory-baseline',{action:'status'})).body,{active:false});
  assert.equal((await fetch(origin+'/api/inventory-baseline',{method:'POST',headers:{cookie:cookies.admin,origin:'https://attacker.test','content-type':'application/json'},body:JSON.stringify({action:'apply'})})).status,403);
+ // Reproduce the screenshot: Indonesia already owns YN001, then Vietnam tries the same code.
+ const warehouse={action:'saveWarehouse',site:'印尼',channel:'TikTok',code:'YN001',name:'印尼TK发货仓',capacityQty:0};
+ assert.equal((await request('admin','/api/system',warehouse)).status,200);
+ const duplicateWarehouse=await request('admin','/api/system',{...warehouse,site:'越南',name:'越南TikTok仓'});
+ assert.equal(duplicateWarehouse.status,409);assert.match(duplicateWarehouse.body.error,/YN001.*印尼.*TikTok/);
+ assert.equal((await request('admin','/api/system',{...warehouse,site:'越南',code:'VN001',name:'越南TikTok仓'})).status,200);
+ const warehouseView=await request('admin','/api/system');assert.equal(warehouseView.body.warehouses.length,2);assert.equal(warehouseView.body.warehouses.find(w=>w.site==='越南').code,'VN001');
  // Account creation must work through the real company login and production router.
  assert.equal((await fetch(origin+'/api/users')).status,401);
  assert.deepEqual((await request('admin','/api/users')).body,{canCreate:true,loginMode:'company'});
@@ -259,7 +266,7 @@ test('独立服务器：公司登录、禁止伪造身份、岗位隔离、出�
  assert.equal((await request('newops','/api/system')).body.inventory.find(r=>r.sku==='HTTP-IMPORT').qty,12);
  assert.equal((await request('newops','/api/system',{action:'bulkImport',kind:'inventory',rows:[{...stockRows[0],site:'印尼',countedQty:2}],...importMeta})).status,403);
  const importedReceipt={receiptNo:'HTTP-RCV-1',businessDate:new Date(Date.now()+8*3600_000).toISOString().slice(0,10),note:'历史在途货物实际签收',sku:'HTTP-BAG',site:'印尼',channel:'TikTok',qty:3,proofRef:'仓库签收001'};
- await request('admin','/api/system',{action:'saveWarehouse',code:'HTTP-ID-TK',name:'HTTP主仓',site:'印尼',channel:'TikTok',active:true,capacityQty:0});
+ assert.equal((await request('admin','/api/system',{action:'saveWarehouse',id:warehouseView.body.warehouses.find(w=>w.site==='印尼').id,code:'HTTP-ID-TK',name:'HTTP主仓',site:'印尼',channel:'TikTok',active:true,capacityQty:0})).status,200);
  const inboundPreview=await request('admin','/api/system',{action:'previewInbound',rows:[importedReceipt]});assert.equal(inboundPreview.status,200,JSON.stringify(inboundPreview.body));
  assert.equal((await request('admin','/api/system',{action:'bulkImport',kind:'inbound',rows:inboundPreview.body.rows,previewToken:inboundPreview.body.token,confirmed:true,...importMeta})).status,200);
  const invalidBatch=await request('admin','/api/system',{action:'bulkImport',kind:'inbound',rows:[{...importedReceipt,receiptNo:'HTTP-RCV-2'},importedReceipt],...importMeta});assert.equal(invalidBatch.status,409);
