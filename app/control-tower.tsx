@@ -28,6 +28,7 @@ import {parseWorkspaceResponse} from "../lib/workspace-response.mjs";
 const InboundReceipts=lazyWorkspace(()=>import("./inbound-receipts"));
 const BusinessReviews=lazyWorkspace(()=>import("./business-reviews"));
 const SalesAdSpend=lazyWorkspace(()=>import("./sales-ad-spend"));
+const AssignedReconciliation=lazyWorkspace(()=>import("./reconciliation-work"));
 const OperatingFinance=lazyWorkspace(()=>import("./operating-finance"));
 const FinanceSalesDashboard=lazyWorkspace(()=>import("./finance-sales-dashboard"));
 const SalesDashboard=lazyWorkspace(()=>import("./sales-dashboard"));
@@ -197,7 +198,8 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
     };
     window.addEventListener('keydown',keydown);return()=>{window.removeEventListener('keydown',keydown);mobile.removeEventListener('change',resize);previous?.focus();};
   },[more]);
-  const setTab=(page:string,task:Row={})=>{const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){preloadWorkspace(page,task.view||"");setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
+  const [reconciliationKey,setReconciliationKey]=useState("");
+  const setTab=(page:string,task:Row={})=>{if(task.reconciliationKey){setReconciliationKey(task.reconciliationKey);return true;}const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){preloadWorkspace(page,task.view||"");setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
   const loader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
   if(!loader.current)loader.current=createWorkspaceLoader(readWorkspace);
   const taskLoader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
@@ -220,6 +222,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       const result=await loader.current!.load(selectedTab,{force});
       if(!result||generation!==requestGeneration.current)return;
       const scope=actorScope(result.actor);
+      if(lastTasks.current?.scope&&lastTasks.current.scope!==scope)setReconciliationKey("");
       const previous=lastTasks.current?.scope===scope?lastTasks.current:null;
       if(result.tasksDeferred){
         if(!previous)setLastSync("");
@@ -412,6 +415,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="users" && <UserManagement users={data.users} actorId={actor.id} act={act} busy={busy} onCreated={()=>refresh(true)}/>}
         {tab==="permissions" && <PermissionTest data={data}/>}
       </>}</WorkspaceBoundary></div>
+      {reconciliationKey&&<Suspense fallback={<p role="status">正在读取任务…</p>}><AssignedReconciliation key={actorScope(actor)+reconciliationKey} caseKey={reconciliationKey} onClose={()=>setReconciliationKey("")} onSaved={()=>{lastTasks.current=null;void refresh(true);}}/></Suspense>}
     </main>
     {more&&<div className="mobile-more" role="dialog" aria-modal="true" aria-label={shellT("更多工作区")}><div className="panel-head"><h3>{shellT("全部工作区")}</h3><button className="btn" aria-label={shellT("关闭导航")} onClick={()=>setMore(false)}><WorkspaceIcon name="close"/>{shellT("关闭")}</button></div>{navigation("mobile")}</div>}
     <nav className="mobile-nav workspace-mobile-nav" style={{gridTemplateColumns:`repeat(${mobileAreas.length+1},minmax(0,1fr))`}} aria-label={shellT("移动端导航")}>
@@ -1021,7 +1025,7 @@ function Batches({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
   const legacyConfirmed=(batch:Row,allocation:Row)=>batch.evidence.some((row:Row)=>row.stage==="on_shelf"&&row.site===allocation.site&&row.channel===allocation.channel);
   return <>
     <PageHead title="海运批次控制塔" desc="默认按批次汇总并将异常置顶；展开后追溯到每个SKU">
-      <Pill tone={data.metrics.exceptionBatchCount?"red":"green"}>{data.metrics.exceptionBatchCount?`${data.metrics.exceptionBatchCount}个异常批次`:"批次运行正常"}</Pill>
+      <Pill tone={data.metrics.exceptionBatchCount||data.metrics.transportExceptionCount?"red":"green"}>{data.metrics.exceptionBatchCount||data.metrics.transportExceptionCount?"有运输异常待处理":"批次运行正常"}</Pill>
     </PageHead>
     <div className="metrics">
       <div className="metric"><div className="label">进行中主批次</div><div className="value">{fmt(data.metrics.activeTransportBatchCount)}</div><div className="foot">跨系列、多目的地履约</div></div>

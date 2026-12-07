@@ -152,8 +152,9 @@ export async function GET(request:Request) {
     if(module&&navigation==="tasks"){
       return Response.json(publicSystemSnapshot({module,actor,myTasks:await workspaceTasks(database(),actor),generatedAt:nowIso()},actor.role),{headers:{"Cache-Control":"private, no-store"}});
     }
-    // Overview and approval display task totals as business data on the first render.
-    const deferTasks=navigation==="page"&&Boolean(module)&&!["overview","approval"].includes(module);
+    // Read task totals separately, including overview. Never hold the business
+    // first paint behind every workflow's task aggregation.
+    const deferTasks=navigation==="page"&&Boolean(module)&&module!=="approval";
     const taskFields=async()=>deferTasks?{myTasks:[],tasksDeferred:true}:{myTasks:await workspaceTasks(database(),actor)};
     const needs=(field:string)=>!module||(MODULE_FIELDS[module as keyof typeof MODULE_FIELDS] as readonly string[]|undefined)?.includes(field);
     const forecastTrend=requestUrl.searchParams.get("forecastTrend");
