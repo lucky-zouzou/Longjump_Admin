@@ -1,4 +1,4 @@
-.of-workspace{display:grid;gap:24px;min-width:0;color:var(--text,#263b38)}
+.of-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:24px;min-width:0;color:var(--text,#263b38)}
 .of-heading{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap}.of-heading h1,.of-heading h2{margin:0}.of-heading p,.of-heading>span{color:#6a7d79;font-size:14px;margin:8px 0 0}
 .of-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:16px}.of-filters label{font-size:13px;color:#58716b;display:grid;gap:8px}.of-filters input,.of-filters select,.of-detail textarea{width:100%;min-height:42px;border:1px solid #d4dfda;border-radius:10px;padding:9px 12px;background:#fff;color:inherit}.of-detail textarea{margin:10px 0;min-height:84px}
 .of-tabs{display:flex;gap:26px;border-bottom:1px solid #dce3dd;overflow:auto}.of-tabs button{background:none;border:0;border-bottom:3px solid transparent;padding:14px 0;color:#6a7d79;font-weight:600;white-space:nowrap}.of-tabs button[aria-pressed=true]{border-color:#286d61;color:#286d61}.of-tabs button:focus-visible,.of-shop:focus-visible{outline:2px solid #286d61;outline-offset:4px}
@@ -8,3 +8,5 @@
 .of-composition,.of-bridge{display:grid;gap:14px;margin:25px 0}.of-composition>div,.of-bridge>div{display:grid;grid-template-columns:130px 1fr 110px;gap:18px;align-items:center;font-size:13px}.of-composition>div>div,.of-bridge>div>div{height:10px;border-radius:6px;background:#edf1ed;overflow:hidden}.of-composition i,.of-bridge i{display:block;height:100%;border-radius:6px;background:#639d8c}.of-bridge i.negative{background:#bc727b}.of-composition b,.of-bridge b{text-align:right;font-variant-numeric:tabular-nums}.of-delta{display:block;font-size:28px;margin-top:20px}
 @media(max-width:1050px){.of-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.of-heading .form-actions{flex-wrap:wrap}}
 @media(max-width:600px){.of-workspace{gap:18px}.of-kpi{padding:18px}.of-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.of-tabs{gap:20px}.of-composition>div,.of-bridge>div{grid-template-columns:100px 1fr 80px;gap:8px}.of-table td:first-child,.of-table th:first-child{min-width:140px;max-width:170px}.of-shop{max-width:150px}}
+
+.of-workspace>*{min-width:0}.of-workspace .cp-card{min-width:0}
