@@ -8,7 +8,7 @@ import {assistantName,wakeQuestion} from '../lib/employee-wake.mjs';
 type Entry={id:string;title:string};
 type Topic={scope:'internal'|'public';key:string;title:string};
 type Mode='auto'|'internal'|'public';
-type Home={edition?:string;revision?:string;role:string;intro:string;dailyGuide?:string;suggestions?:Entry[];guides:Entry[];recent:Topic[]};
+type Home={connection?:{provider:string;model:string;label:string;region:string;configured:boolean};edition?:string;revision?:string;role:string;intro:string;dailyGuide?:string;suggestions?:Entry[];guides:Entry[];recent:Topic[]};
 type Citation={start:number;end:number;url:string;title:string};
 type DecisionContext={month:string;channel:string;site:string;metric:string;order:string;selectedSites?:string[];aggregate?:boolean;byPlatform?:boolean;targetRanking?:boolean};
 type SalesContext={range:string;sites:string[];channel:string;compare:string;from?:string;to?:string};
@@ -17,7 +17,7 @@ type ProductionContext={site:string;channel:string;sku:string};
 type Answer={salesContext?:SalesContext;learnable?:boolean;personalMatch?:boolean;planContext?:PlanContext;brief?:{period:string;details:string[]};productionContext?:ProductionContext;decisionContext?:DecisionContext;ledger?:{page:string;label:string;view?:string;month?:string;entity?:string}|null;questions?:string[];topic?:Topic;saved?:boolean;verifiedAt?:string;citations?:Citation[];choices?:Entry[];step?:number;answer:string;notice:string;source:string;intent:string;guide:(Entry & {steps:string[];next:string;page:string;view?:string})|null};
 type Turn={id:string;question:string;reply:Answer;encouragement:string};
 type AskOptions={salesContext?:SalesContext;planContext?:PlanContext;productionContext?:ProductionContext;decisionContext?:DecisionContext;previous?:string;previousStep?:number;guideId?:string;mode?:Mode;knowledgeId?:string};
-const sources:Record<string,string>={'learned-guide':'学过的问法 · 岗位手册','ledger':'业务台账','conversation':'小品同学','unavailable':'小品同学','knowledge':'公司知识库','openai':'模型匹配 · 岗位手册','public-data':'公开数据源','public-web':'公开网页检索','public-unavailable':'外部资料查询'};
+const sources:Record<string,string>={'learned-guide':'学过的问法 · 岗位手册','ledger':'业务台账','conversation':'小品同学','unavailable':'小品同学','knowledge':'公司知识库','openai':'模型匹配 · 岗位手册','qwen':'千问匹配 · 岗位手册','public-data':'公开数据源','public-web':'公开网页检索','public-unavailable':'外部资料查询'};
 function currentStep(reply?:Answer){
   if(reply?.intent!=='step'||!reply.guide)return 0;
   return reply.step??reply.guide.steps.indexOf(reply.answer)+1;
@@ -263,7 +263,7 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
         onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){e.preventDefault();if(home&&!busy)ask();}}}/>
         <button className="employee-send" disabled={!home||busy||!draft.trim()}>问小品<WorkspaceIcon name="arrow"/></button>
       </div>
-      <small>模型启用时，你写的问题可能会发给 OpenAI。客户和订单资料别放进来哦。</small>
+      <small>{home?.connection?.configured?`需要模型理解时，问题会交给${home.connection.label}${home.connection.region?'（'+home.connection.region+'）':''}。客户和订单资料别放进来哦。`:'现在由本地岗位手册和业务台账帮你解答。'}</small>
     </form>
   </dialog>;
 }

@@ -170,6 +170,15 @@ jobs:
           echo "healthcheck timeout" >&2
           exit 1
 
+      - name: Verify business release readiness
+        timeout-minutes: 5
+        run: |
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+            'docker exec loong-jump-v17-app-1 node scripts/release-readiness.mjs' | tee "$RUNNER_TEMP/business-readiness.json"
+          printf '### 业务发布检查\n\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/business-readiness.json" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Clean up old release images
         run: |
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \

@@ -47,6 +47,17 @@ test('独立服务器：公司登录、禁止伪造身份、岗位隔离、出�
  const cookies={};for(const who of ['admin','sales','supply','warehouse','finance'])cookies[who]=await login(who,who==='sales');
  const request=async(who,path,payload)=>{const r=await fetch(origin+path,{method:payload?'POST':'GET',headers:{cookie:cookies[who],origin,...(payload?{'content-type':'application/json'}:{})},...(payload?{body:JSON.stringify({...payload,operationId:crypto.randomUUID()})}:{})});const text=await r.text();let body;try{body=JSON.parse(text)}catch{body=text}return {status:r.status,body}};
 
+
+ { const path='/api/operating-finance?month=2026-11';
+ assert.equal((await fetch(origin+path)).status,401);
+ assert.equal((await request('admin',path)).status,200);
+ assert.equal((await request('finance',path)).status,200);
+ assert.equal((await request('sales',path)).status,403);
+ assert.equal((await request('supply',path)).status,403);
+ assert.equal((await fetch(origin+path,{method:'POST',headers:{cookie:cookies.admin,origin:'https://wrong.example','content-type':'application/json'},body:'{}'})).status,403);
+ const exported=await fetch(origin+path+'&format=csv',{headers:{cookie:cookies.admin}});assert.equal(exported.status,200);assert.match(exported.headers.get('content-type'),/text\/csv/);assert.match(await exported.text(),/店铺/);
+ assert.equal((await request('admin',path,{action:'save',month:'2026-11',basis:'actual',shopId:'forged',values:{ads:0},evidence:'TEST',confirmed:true})).status,403);
+ }
  const assistantPath='/api/employee-assistant';
  const guideHome=await request('finance',assistantPath);
  assert.equal(guideHome.status,200);assert.ok(guideHome.body.guides.some(g=>g.id==='finance-day'));

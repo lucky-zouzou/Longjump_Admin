@@ -28,6 +28,7 @@ import {parseWorkspaceResponse} from "../lib/workspace-response.mjs";
 const InboundReceipts=lazyWorkspace(()=>import("./inbound-receipts"));
 const BusinessReviews=lazyWorkspace(()=>import("./business-reviews"));
 const SalesAdSpend=lazyWorkspace(()=>import("./sales-ad-spend"));
+const OperatingFinance=lazyWorkspace(()=>import("./operating-finance"));
 const FinanceSalesDashboard=lazyWorkspace(()=>import("./finance-sales-dashboard"));
 const SalesDashboard=lazyWorkspace(()=>import("./sales-dashboard"));
 const ChannelStockTransfers=lazyWorkspace(()=>import("./channel-stock-transfers"));
@@ -82,7 +83,7 @@ const Promotions=lazyWorkspace(()=>import("./promotions"));
 const AfterSales=lazyWorkspace(()=>import("./after-sales"));
 // Start only the selected workspace's code alongside its authorized data request.
 function preloadWorkspace(page:string,view=''){
- const main:Record<string,{preload:()=>void}>={overview:Overview,connections:Connections,'agent-pilot':AgentPilot,'domestic-distribution':DomesticDistribution,'marketing-samples':MarketingSamples,distribution:Distribution,wholesale:Wholesale,reviews:BusinessReviews,attendance:PeopleWorkplace,'finance-workbench':PeopleWorkplace,'finance-sales':FinanceSalesDashboard,'content-center':ContentCenter,creators:CreatorWorkspace,'cost-profit':CostProfit,'sales-targets':SalesTargets,'business-actions':BusinessActions,clearance:Clearance,promotions:Promotions,'after-sales':AfterSales,'quality-incidents':AfterSales,'factory-stock':FactoryStock,'execution-finance':ExecutionFinance,'production-tracking':ProductionTracking,fulfillment:ProductionOrders,batches:TransportLegCard,users:UserManagement,audit:HistoryBrowser};
+ const main:Record<string,{preload:()=>void}>={overview:Overview,connections:Connections,'agent-pilot':AgentPilot,'domestic-distribution':DomesticDistribution,'marketing-samples':MarketingSamples,distribution:Distribution,wholesale:Wholesale,reviews:BusinessReviews,attendance:PeopleWorkplace,'finance-workbench':PeopleWorkplace,'operating-finance':OperatingFinance,'finance-sales':FinanceSalesDashboard,'content-center':ContentCenter,creators:CreatorWorkspace,'cost-profit':CostProfit,'sales-targets':SalesTargets,'business-actions':BusinessActions,clearance:Clearance,promotions:Promotions,'after-sales':AfterSales,'quality-incidents':AfterSales,'factory-stock':FactoryStock,'execution-finance':ExecutionFinance,'production-tracking':ProductionTracking,fulfillment:ProductionOrders,batches:TransportLegCard,users:UserManagement,audit:HistoryBrowser};
  if(page==='inventory'){ChannelStockTransfers.preload();InventoryCountReview.preload();}
  else if(page==='receipt')InboundReceipts.preload();
  else if(page==='monthly')MonthlyDemandEditor.preload();
@@ -127,7 +128,7 @@ type Act = (action:string,payload:Row,success:string,onError?:(message:string)=>
 const navItems = [
   ["connections","连接与授权","⇄"],
   ["agent-pilot","单店 Agent 试运行","◎"],
-  ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
+  ["operating-finance","店铺经营核算","◈"], ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
   ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["execution-finance","资金与采购执行","▦"], ["factory-stock","工厂成品仓","▦"], ["fulfillment","系列采购生产","▥"], ["production-tracking","备货全链路","◉"], ["batches","海运批次","⇢"],
   ["master","主数据","⌘"], ["audit","审计日志","◷"], ["permissions","权限测试","⊙"],
 ];
@@ -382,6 +383,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="content-center" && <ContentCenter key={route.entity} initialId={route.entity} tasks={data.myTasks.filter(t=>t.tab===tab)}/>}
         {tab==="creators" && <CreatorWorkspace initialId={route.entity}/>}
         {tab==="cost-profit" && <CostProfit navigationManaged key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
+        {tab==="operating-finance" && <OperatingFinance initialMonth={route.month}/>}
         {tab==="finance-sales" && <FinanceSalesDashboard key={route.month} initialMonth={route.month} onMonthChange={month=>setTab("finance-sales",{month})}/>}
         {tab==="sales-targets" && <SalesTargets key={route.month} initialMonth={route.month} personal={route.view==='compass'} onNavigate={(page,view,month)=>setTab(page,{view,month})}/>}
         {tab==="business-actions" && route.view==='evidence' && <EvidenceWorkbench key={route.entity} initialKey={route.entity} site="" channel="" refresh="" standalone/>}
