@@ -138,7 +138,8 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    daily:db.prepare("SELECT scope,fetched_at FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 1").all(),
    takeover:{enabled:!!config.import_enabled,startDate:config.start_date}};}
   const shops=db.prepare('SELECT * FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope),allowed=new Set(shops.map(x=>x.id));
-  const batches=db.prepare('SELECT * FROM qianyi_sales_batches ORDER BY business_date DESC LIMIT 1000').all().filter(scope).slice(0,100);
+  const batchWhere=u.role==='运营'?' WHERE site=? AND channel=?':'',batchArgs=u.role==='运营'?[u.site,u.channel]:[];
+  const batches=db.prepare('SELECT * FROM qianyi_sales_batches'+batchWhere+' ORDER BY business_date DESC LIMIT 1000').all(...batchArgs);
   const daily=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all().map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(group=>Object.fromEntries(Object.entries(group).filter(([key])=>key!=='lines')))}));
   const snapshots=db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];

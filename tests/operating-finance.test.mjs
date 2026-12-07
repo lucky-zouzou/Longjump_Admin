@@ -1,3 +1,4 @@
+import {mutateStoreCosts} from '../lib/store-cost-statements.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
@@ -45,4 +46,14 @@ test('manual financial follow-up records owner and review date, closes only afte
  assert.equal((await f.read()).rows[0].followup.state,'recheck');
  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM reconciliation_events WHERE case_key LIKE 'operating-finance:%'").get().n,2);
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM agent_pilot_events').get().n,0);
+});
+
+
+test('reviewed expense statements feed real store report, corrections invalidate previous financial approval',async t=>{
+ const f=await setup(t);let r=await f.read(),row=r.rows.find(s=>s.id==='1');assert.equal(row.automatic.actual.ads,null);
+ const p={action:'costStatementSave',revision:0,shopId:'1',category:'ads',from:day,to:day,currency:'MYR',amount:10,reference:'ADS-REAL-SOURCE',evidence:'TEST whole store period actual consumption',confirmed:true};
+ const statement=await mutateStoreCosts(f.db,f.users.finance,p);await mutateStoreCosts(f.db,f.users.admin,{action:'costStatementReview',key:statement.key,revision:1,evidence:'TEST independently checked'});
+ r=await f.read();assert.equal(r.rows.find(s=>s.id==='1').automatic.actual.ads,1500);assert.equal(r.rows.find(s=>s.id==='2').automatic.actual.ads,null);
+ await f.save('actual');assert.equal((await f.read()).rows.find(s=>s.id==='1').actualStale,false);
+ await mutateStoreCosts(f.db,f.users.finance,{...p,key:statement.key,revision:2,amount:11});row=(await f.read()).rows.find(s=>s.id==='1');assert.equal(row.actualStale,true);assert.equal(row.actual.ads,null);
 });

@@ -127,10 +127,12 @@ test('库存首屏跳过各类无关单据，导航补读只返回待办且与�
     }finally{f.db.prepare=prepare;}
   }
   svc.setActor(f.users.admin);
-  for(const module of ['overview','approval']){
+  for(const module of ['approval']){
     const first=await(await read(module,'page')).json(),full=await(await read(module)).json();
     assert.deepEqual(first.myTasks,full.myTasks);assert.equal(first.tasksDeferred,undefined);
   }
+  const firstOverview=await(await read('overview','page')).json(),fullOverview=await(await read('overview')).json(),overviewTasks=await(await read('overview','tasks')).json();
+  assert.equal(firstOverview.tasksDeferred,true);assert.deepEqual(firstOverview.myTasks,[]);assert.deepEqual(firstOverview.metrics,fullOverview.metrics);assert.deepEqual(overviewTasks.myTasks,fullOverview.myTasks);
   svc.setActor({...f.users.admin,role:'工厂'});
   assert.equal((await read('business-actions','tasks')).status,403);
 });

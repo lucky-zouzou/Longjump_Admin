@@ -92,7 +92,7 @@ assert.deepEqual(f.sqlite.prepare('SELECT id,active FROM users ORDER BY id').all
 test('difference followup requires owner/date/evidence and closes only after verified source recheck',async t=>{
  const f=setup(t);await f.sync();refreshCase(f.sqlite,{key:'TEST',kind:'stock',scope:{site:'马来西亚',sku:'BAG-A'},sourceVersion:'v1',issue:'TEST discrepancy',at:now().toISOString()});
  await assert.rejects(mutateErpReconciliation(f.db,f.users.finance,{action:'case',caseKey:'TEST',version:1,state:'resolved'}),/不能手工/);
- await mutateErpReconciliation(f.db,f.users.finance,{action:'case',caseKey:'TEST',version:1,state:'waiting_source',ownerId:f.users.supply.id,reviewDate:'2026-12-05',evidence:'Waiting for factory source evidence'});
+ await mutateErpReconciliation(f.db,f.users.finance,{action:'case',caseKey:'TEST',version:1,state:'waiting_source',ownerId:f.users.supply.id,reviewDate:new Date(Date.now()+86400000).toISOString().slice(0,10),evidence:'Waiting for factory source evidence'});
  refreshCase(f.sqlite,{key:'TEST',kind:'stock',scope:{site:'马来西亚',sku:'BAG-A'},sourceVersion:'v1',issue:'TEST discrepancy',at:now().toISOString()});assert.equal(f.sqlite.prepare("SELECT state FROM reconciliation_cases WHERE case_key='TEST'").get().state,'waiting_source');
  refreshCase(f.sqlite,{key:'TEST',kind:'stock',scope:{site:'马来西亚',sku:'BAG-A'},sourceVersion:'v2',issue:'',at:now().toISOString()});assert.equal(f.sqlite.prepare("SELECT state FROM reconciliation_cases WHERE case_key='TEST'").get().state,'resolved');assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM reconciliation_events').get().n,2);
 });
