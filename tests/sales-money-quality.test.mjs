@@ -5,6 +5,8 @@ import {qianyiDayGroups} from '../lib/qianyi-model.mjs';
 import {financeSalesEvidence} from '../lib/finance-sales-evidence.mjs';
 import {readFinanceSalesSource} from '../lib/finance-sales-source.mjs';
 import {salesFactStatements} from '../lib/sales-facts.mjs';
+import {costSalesSources} from '../lib/cost-sale-sources.mjs';
+import {settlementSources} from '../lib/settlement-source.mjs';
 import {readSalesDashboard} from '../lib/sales-dashboard.mjs';
 test('zero USD conflicting with shop currency is pending, never relabelled or multiplied',()=>{
  for(const site of ['印尼','菲律宾'])assert.equal(qianyiMoneyQuality({site,currency:'USD',amount:0}).amount,null);
@@ -23,10 +25,14 @@ function seed(f){
 }
 test('historical finance, operating dashboard and target totals agree: quantities retained, placeholders missing',async()=>{
  const f=fixture();try{const day=seed(f);const evidence=await financeSalesEvidence(f.db,day,day),bad=evidence.online.find(r=>r.currency==='USD');assert.equal(bad.amountMinor,null);assert.equal(bad.qty,34);assert.equal(bad.currencyIssueCount,1);assert.equal(bad.expectedCurrency,'IDR');
+ assert.equal((await costSalesSources(f.db,f.users.admin)).find(r=>r.id==='bad').reported_amount,null);
+ f.sqlite.prepare("UPDATE sales_imports SET report_kind='complete' WHERE id='quality'").run();
+ const docs=[{business_key:'TEST',site:'印尼',channel:'Shopee',currency:'USD',data:{from:day,to:day,gross:1000}}];
+ assert.equal((await settlementSources(f.db,docs))[0].sourceRevenueMinor,null);
  const facts=(await f.db.batch(salesFactStatements(f.db,day,day)))[0].results;assert.equal(facts.find(r=>r.currency==='USD').revenue,null);assert.equal(facts.find(r=>r.currency==='USD').revenueMissing,1);
  const report=await readSalesDashboard(f.db,f.users.admin,{from:day,to:day},day);assert.equal(report.scopes.find(r=>r.currency==='USD').revenue,null);
  assert.equal(f.sqlite.prepare("SELECT reported_amount FROM sales_records WHERE id='bad'").get().reported_amount,0,'source remains intact');
- f.sqlite.prepare("UPDATE sales_records SET source_ref='MANUAL' WHERE id='bad'").run();assert.equal((await financeSalesEvidence(f.db,day,day)).online.find(r=>r.currency==='USD').amountMinor,0,'manual confirmed zeros unchanged');
+ f.sqlite.prepare("UPDATE sales_records SET source_ref='MANUAL' WHERE id='bad'").run();assert.equal((await financeSalesEvidence(f.db,day,day)).online.find(r=>r.currency==='USD').amountMinor,0,'manual confirmed zeros unchanged');assert.equal((await settlementSources(f.db,docs))[0].sourceRevenueMinor,0);assert.equal((await costSalesSources(f.db,f.users.admin)).find(r=>r.id==='bad').reported_amount,0);
  }finally{f.sqlite.close();}
 });
 test('source inspection is finance-only and does not grant ERP mutation rights',async()=>{
