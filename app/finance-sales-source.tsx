@@ -1,0 +1,13 @@
+'use client';
+import {useEffect,useRef,useState} from 'react';
+type Source={importId?:string;currency?:string;date?:string;site?:string;channel?:string};
+type Row={id:string;revision:number;shopName:string;order:string;sku:string;qty:number;sourceAmount:number|null;currency:string;expectedCurrency:string|null;amount:number|null;issue:string};
+type Data={rows:Row[];total:number;limit:number;closed:boolean;financeHref:string};
+export default function FinanceSalesSource({source,close}:{source:Source;close:()=>void}){
+ const [loaded,setLoaded]=useState<{key:string;data?:Data;error?:string}|null>(null),[page,setPage]=useState(1);
+ const key=new URLSearchParams({source:source.importId||'',currency:source.currency||'',page:String(page)}).toString(),data=loaded?.key===key?loaded.data:null,error=loaded?.key===key?loaded.error:'';
+ const dialog=useRef<HTMLDialogElement>(null);
+ useEffect(()=>{dialog.current?.showModal();},[]);
+ useEffect(()=>{const ctl=new AbortController();fetch('/api/finance-sales?'+key,{cache:'no-store',signal:ctl.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error||'来源读取失败');if(!ctl.signal.aborted)setLoaded({key,data:d});}).catch(e=>{if(!ctl.signal.aborted)setLoaded({key,error:e.message});});return()=>ctl.abort();},[key]);
+ return <dialog ref={dialog} className="fs-source-dialog" onCancel={close} aria-labelledby="fs-source-title"><header><div><h2 id="fs-source-title">销售来源核对</h2><p>{source.date} · {source.site} · {source.channel}</p></div><button className="btn" onClick={close}>关闭</button></header>{error&&<p role="alert">{error}</p>}{!data&&!error&&<p role="status">正在读取原始订单…</p>}{data&&<><p>按实际发货记录核对。零金额且币种冲突的订单保留销量，收入标为待核实。</p><div className="fs-table"><table><thead><tr><th>店铺 / 订单</th><th>SKU / 数量</th><th>千易原币金额</th><th>核对状态</th></tr></thead><tbody>{data.rows.map((r:Row)=><tr key={r.id}><td>{r.shopName}<small>{r.order} · v{r.revision}</small></td><td>{r.sku}<small>{r.qty} 件</small></td><td>{r.sourceAmount??'未提供'} {r.currency}<small>店铺币种 {r.expectedCurrency||'待核'}</small></td><td>{r.issue|| (r.amount==null?'金额待核实':'已读取源金额')}</td></tr>)}</tbody></table></div>{!data.total&&<p>这份日报未关联逐单千易来源，请到千易来源与差异复查核对。</p>}<div className="fs-pagination"><button className="btn" disabled={page<=1} onClick={()=>setPage(page-1)}>上一页</button><span>{data.total} 条 · 第 {page} 页</span><button className="btn" disabled={page*data.limit>=data.total} onClick={()=>setPage(page+1)}>下一页</button></div><p>财务可从平台结算、退款凭据带入核定表单，补齐正确币种与金额并保存修订。千易原始订单由源系统纠正后重新同步，原始记录保留追溯。</p><a className="btn" href={data.financeHref}>进入财务结算核对 →</a>{data.closed&&<p>该期间已关账，修订须先按流程反关账。</p>}</>}</dialog>;
+}
