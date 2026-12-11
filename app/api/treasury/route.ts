@@ -1,0 +1,7 @@
+import {database} from '../../../lib/database';
+import {requireActor,HttpError} from '../../../lib/auth';
+import {readTreasury,mutateTreasury,TreasuryError} from '../../../lib/treasury.mjs';
+import {ConflictError} from '../../../lib/atomic.mjs';
+function error(e:unknown){if(e instanceof HttpError||e instanceof TreasuryError||e instanceof ConflictError)return Response.json({error:e.message},{status:e.status});if(e instanceof Error&&'status' in e)return Response.json({error:e.message},{status:Number(e.status)});if(/UNIQUE|CHECK|guard_|immutable/.test(String(e)))return Response.json({error:'编号重复或数据已变化，请刷新核对'},{status:409});console.error('Treasury',e);return Response.json({error:'暂时无法处理，请重试'},{status:500});}
+export async function GET(request:Request){try{return Response.json(await readTreasury(database(),await requireActor(request)),{headers:{'Cache-Control':'private,no-store'}});}catch(e){return error(e);}}
+export async function POST(request:Request){try{const actor=await requireActor(request);if(request.headers.get('origin')&&request.headers.get('origin')!==new URL(request.url).origin)throw new HttpError(403,'请求来源无效');const raw=await request.text();if(raw.length>200000)throw new HttpError(413,'内容过大');let p;try{p=JSON.parse(raw);if(!p||typeof p!=='object'||Array.isArray(p))throw Error();}catch{throw new HttpError(400,'请求格式错误');}return Response.json(await mutateTreasury(database(),actor,p));}catch(e){return error(e);}}
