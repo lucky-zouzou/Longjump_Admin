@@ -5,7 +5,7 @@ import {readFileSync,statSync} from 'node:fs';
 export const QIANYI_SERVICES=Object.freeze({
  QUERY_SHOP_LIST:'shop',QUERY_WAREHOUSE_LIST:'warehouse',QUERY_SIMPLE_LIST_SKU:'sku',QUERY_SYS_SKU_LIST_SKU:'sku',
  QUERY_SALES_ORDER_LIST:'salesOrder',QUERY_SALES_ORDER_NUMBER_LIST:'salesOrder',
- QUERY_RETURN_ORDER_LIST:'returnOrder',QUERY_SIMPLE_LIST_INVENTORY_V2:'inventory',
+ QUERY_RETURN_ORDER_LIST:'returnOrder',QUERY_SIMPLE_LIST_INVENTORY_V2:'inventory',QUERY_INVENTORY_LOG_LIST:'inventory',
  QUERY_SHOPEE_TRANSACTION_DETAIL_LIST:'report',QUERY_TIKTOK_TRANSACTION_DETAIL_LIST:'report',
 });
 const hosts=new Set(['https://www.qianyierp.com','https://asia.qianyierp.com']);

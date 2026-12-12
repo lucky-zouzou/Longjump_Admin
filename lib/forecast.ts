@@ -1,3 +1,5 @@
+import {currentInventory} from './qianyi-inventory-view.mjs';
+import {historicalExecutionClosures} from './historical-execution.mjs';
 import {transitLots} from './transit-stock.mjs';
 import {localDay} from './promotion-model.mjs';
 import {forecastPlan} from './forecast-model.mjs';
@@ -24,7 +26,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
    const base=scoped?scope.clause:'';
    return all('SELECT * FROM '+table+base+(keys?(base?' AND ':' WHERE ')+filter:''),[...(scoped?scope.args:[]),...skuArgs]);
  };
- const [inventory,skuSettings,batches,productionOrderRows,productionItemRows,purchaseItems,shipmentRows,shipmentItemRows,transportLegRows,transportItemRows,transportLegItemRows,receipts,policies,corrections]=await Promise.all([
+ const [inventoryRaw,skuSettings,batches,productionOrderRows,productionItemRows,purchaseItems,shipmentRows,shipmentItemRows,transportLegRows,transportItemRows,transportLegItemRows,receipts,policies,corrections]=await Promise.all([
    readRows('inventory_balances',skuFilter,true),readRows('sku_settings'),readRows('production_batches'),
    readRows('series_production_orders',`id IN (SELECT production_order_id FROM series_production_order_items WHERE ${skuFilter})`),
    readRows('series_production_order_items'),readRows('series_purchase_order_items'),
@@ -33,6 +35,8 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
    readRows('transport_leg_items'),readRows('shipment_receipt_items',`batch_item_id IN (SELECT id FROM shipment_batch_items WHERE ${skuFilter})`),
    readRows('supply_policies',skuFilter,true),readRows('sales_demand_corrections',skuFilter,true)
  ]);
+ const inventory=await currentInventory(db,inventoryRaw);
+ const historicalClosed=new Set((await historicalExecutionClosures(db)).map((r:AnyRow)=>r.order_id));
  const purchaseItemById=new Map<string,AnyRow>(purchaseItems.map((r:AnyRow)=>[r.id,r]));
  const shippedByProductionItem=new Map<string,number>();for(const r of shipmentItemRows)shippedByProductionItem.set(r.production_order_item_id,(shippedByProductionItem.get(r.production_order_item_id)||0)+Number(r.shipped_qty));for(const r of transportItemRows)shippedByProductionItem.set(r.production_order_item_id,(shippedByProductionItem.get(r.production_order_item_id)||0)+Number(r.shipped_qty));
     const cutoff28 = chinaDate(-56);
@@ -85,7 +89,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
     }
     for(const item of productionItemRows){
       const order=productionOrderById.get(item.production_order_id);
-      if(!order||order.status==="cancelled")continue;
+      if(!order||order.status==="cancelled"||historicalClosed.has(order.id))continue;
       const purchaseItem=purchaseItemById.get(item.purchase_order_item_id);
       if(!purchaseItem) continue;
       const baseQty=["failed","rejected"].includes(order.qc_status)?Number(item.stock_qty||0):["completed","completed_with_variance"].includes(order.status)?Math.min(Number(item.planned_qty),Number(item.produced_qty||0)+Number(item.stock_qty||0)):Number(item.planned_qty||0);
@@ -151,9 +155,9 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
         dailyCoverage:dayKeys.map((date)=>importedDates.has(date)),
         offlineDailySales:offlineSales.get(key)??Array(56).fill(0),
         offlineCoverage:dayKeys.map(date=>Boolean(offlineStarts.get(key)&&date>=offlineStarts.get(key)!)),
-        arrivalLots:arrivals,productionArrivalLots:productionArrivals.get(key)||[],asOf,inventoryKnown:inventoryByKey.has(key),
+        arrivalLots:arrivals,productionArrivalLots:productionArrivals.get(key)||[],asOf,inventoryKnown:inventoryByKey.has(key)&&row.quotaKnown!==false,
         currentQty:Number(row.qty)-Number(row.reserved_qty||0),
-        pendingShelf:warehousePending.get(key)??Number(row.pending_shelf_qty||0),
+        pendingShelf:row.stockSource==='qianyi'?0:warehousePending.get(key)??Number(row.pending_shelf_qty||0),
         seaInTransit:seaTransit.get(key)??0,
         productionInProgress:productionPipeline.get(key)??0,
         productionLeadDays:Number(setting.production_lead_days??21),
@@ -167,7 +171,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
         daysSinceLastImport:scopeCoverage.last_sale_date ? Math.max(0,-Number(daysFromToday(scopeCoverage.last_sale_date))) : null,
       },policy,correctionsByKey.get(key)||[],dayKeys,chinaDate());
       return {
-        ...row,...plan,bookQty:inventoryByKey.has(key)?Number(row.qty):null,qty:inventoryByKey.has(key)?Number(row.qty)-Number(row.reserved_qty||0):null,
+        ...row,...plan,...(row.stockSource==='qianyi'&&row.quotaKnown===false?{alertLabel:'千易库存待同步',alertReason:'本次未返回当前份额，历史值不参与补货测算'}:{}),bookQty:inventoryByKey.has(key)&&row.quotaKnown!==false?Number(row.qty):null,qty:inventoryByKey.has(key)&&row.quotaKnown!==false?Math.max(0,Number(row.qty)-Number(row.reserved_qty||0)):null,
         seaInTransit:seaTransit.get(key)??0,
         productionInProgress:productionPipeline.get(key)??0,
         pendingShelfQty:warehousePending.get(key)??Number(row.pending_shelf_qty||0),

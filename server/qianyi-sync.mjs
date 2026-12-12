@@ -2,6 +2,7 @@ import {persistDayEvidence,persistFinancialEvidence,refreshCase,evidenceHash} fr
 import {createHash,randomUUID} from 'node:crypto';
 import {createQianyiClient,readQianyiCredentials,qianyiError} from './qianyi-client.mjs';
 import {qianyiDate,qianyiShops,qianyiDayGroups,sanitizeQianyiOrder,sanitizeQianyiReturn,sanitizeQianyiSettlement} from '../lib/qianyi-model.mjs';
+import {persistInventoryLogs} from './qianyi-outbound.mjs';
 import {createQianyiStock,validateWarehouseRules} from './qianyi-stock.mjs';
 import {qianyiSkuMatcher,resolveQianyiRows,qianyiMatchingReport} from '../lib/qianyi-matching.mjs';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
@@ -120,8 +121,15 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    await step('returns',async()=>{const rows=(await c.list('QUERY_RETURN_ORDER_LIST',{shopIdList:ids,updateTimeFrom:from,updateTimeTo:to,withoutType:true})).map(sanitizeQianyiReturn);db.exec('BEGIN IMMEDIATE');try{save('returns','all',from,to,rows,runId);persistFinancialEvidence(db,'return',rows,active,runId,iso());db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}summary.counts.returns=rows.length;});
    await step('products',async()=>{const rows=(await c.list('QUERY_SIMPLE_LIST_SKU')).map(x=>pick(x,['sku','title','type','enable','purchaseCost','purchaseCostUnit','price','priceUnit']));save('products','all',date,date,rows,runId);summary.counts.products=rows.length;});
    await step('inventory',async()=>{
-    const readCursor=stock.cursor();db.prepare('INSERT INTO qianyi_stock_reads VALUES(?,?,?)').run(runId,readCursor,iso());
     const warehouses=(await c.list('QUERY_WAREHOUSE_LIST')).filter(w=>w.status==='UNLOCK').map(x=>pick(x,['id','name','country','timezoneId','status']));save('warehouses','all',date,date,warehouses,runId);
+    // Logs are read before inventory. A matching outbound must be observable
+    // before the physical snapshot begins; query failure never freezes physical stock.
+    if(s.stock_source==='qianyi')await step('inventoryLogs',async()=>{
+     const fromDay=shift(qianyiDate(now()),-30),toDay=shift(qianyiDate(now()),1),logs=[];
+     for(const w of warehouses)logs.push({w,rows:await c.list('QUERY_INVENTORY_LOG_LIST',{warehouseName:w.name,operateTimeFrom:fromDay+' 00:00:00',operateTimeTo:toDay+' 00:00:00',createTimeFrom:fromDay+' 00:00:00',createTimeTo:toDay+' 00:00:00',inventoryType:'AVAILABLE'})});
+     db.exec('BEGIN IMMEDIATE');try{let count=0;for(const x of logs)count+=persistInventoryLogs(db,x.rows,x.w,runId,iso(),{from:fromDay,to:toDay});save('inventoryLogs','status',fromDay,toDay,[{status:'available',count}],runId);db.exec('COMMIT');summary.counts.inventoryLogs=count;}catch(e){db.exec('ROLLBACK');throw e;}
+    });
+    const readCursor=stock.cursor();db.prepare('INSERT INTO qianyi_stock_reads VALUES(?,?,?)').run(runId,readCursor,iso());
     const rows=[];for(const w of warehouses)rows.push(...(await c.list('QUERY_SIMPLE_LIST_INVENTORY_V2',{warehouse:w.name,showEmpty:true,originCurrency:true,fillCostAndGoods:true})).map(x=>pick(x,['sku','skuName','warehouse','warehouseId','total','available','allocated','unavailable','shippingQuantity','totalCost','totalGoods','currency'])));
     save('inventory','all',date,date,rows,runId);summary.counts.inventory=rows.length;
     if(settings().stock_source==='qianyi'){const current=actor(u,true);if(settings().version!==s.version)throw qianyiError(409,'配置发生变化，库存未覆盖');const result=stock.apply(current,{readCursor});summary.counts.stockAligned=result.pools.filter(r=>r.status==='ready').length;summary.counts.stockReview=result.pools.filter(r=>r.status!=='ready').length;for(const r of result.pools)refreshCase(db,{key:JSON.stringify(['stock',r.site,r.sku]),kind:'stock',scope:{site:r.site,sku:r.sku},sourceVersion:evidenceHash([r.site,r.sku,r.total,r.available,r.allocated,r.unavailable,r.tiktokQty,r.shopeeQty,r.local,r.pending,r.issue]),issue:r.status==='ready'?'':r.issue||'库存待核对',at:iso()});}
@@ -158,7 +166,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    }
   }
   return {configured:!!credentials()||!!client,admin,finance,settings:admin?config:null,takeover:{enabled:!!config.import_enabled,startDate:config.start_date},shops,batches,daily,snapshots,settlements,running,
-   matching,stockIssues,reviewCandidates:admin?db.prepare("SELECT json_extract(j.value,'$.date') date,json_extract(j.value,'$.site') site,json_extract(j.value,'$.channel') channel,json_extract(j.value,'$.sourceFingerprint') fingerprint,json_array_length(j.value,'$.lines') lines FROM qianyi_snapshots s,json_each(s.payload_json) j WHERE s.kind='daily' ORDER BY s.scope DESC LIMIT 1000").all():[],stock:admin?stock.status():null,
+   matching,stockIssues,reviewCandidates:admin?db.prepare("SELECT json_extract(j.value,'$.date') date,json_extract(j.value,'$.site') site,json_extract(j.value,'$.channel') channel,json_extract(j.value,'$.sourceFingerprint') fingerprint,json_array_length(j.value,'$.lines') lines FROM qianyi_snapshots s,json_each(s.payload_json) j WHERE s.kind='daily' ORDER BY s.scope DESC LIMIT 1000").all():[],stock:admin?{...stock.status(),logError:JSON.parse(db.prepare("SELECT summary_json FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 1").get()?.summary_json||'{}').errors?.find(e=>e.resource==='inventoryLogs')?.message||'',logRead:db.prepare("SELECT fetched_at,run_id FROM qianyi_snapshots WHERE kind='inventoryLogs' AND scope='status'").get()||null}:null,
    runs:admin?db.prepare('SELECT * FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 5').all().map(x=>({...x,summary:JSON.parse(x.summary_json),summary_json:undefined})):[]};
  }
  function confirmStock(a,input){const u=actor(a,true);if(running)throw qianyiError(409,'同步正在进行，请完成后核对');if(settings().stock_source!=='qianyi')throw qianyiError(409,'请先配置千易库存接管');if(typeof input.token!=='string'||input.token.length!==64)throw qianyiError(400,'请刷新库存核对清单');stock.apply(u,{only:{site:String(input.site||''),sku:String(input.sku||'')},token:input.token,evidence:String(input.evidence||'')});return refreshCases(u);}

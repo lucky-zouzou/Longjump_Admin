@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,readdirSync,mkdtempSync,rmSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {marketingSamplesFixture} from './marketing-samples-fixture.mjs';
@@ -62,10 +63,38 @@ test('MCN inventory shortage is atomic and a stale review cannot reserve twice',
 
 test('schema upgrade retains legacy orders, descendants, inventory and immutable history with foreign keys enabled',async t=>{
  const f=setup(t),{id}=await f.create();await f.approve(id);await f.assign(id);await f.ship(id);await f.cost(id);await f.cost(id,'freight');
+ // An old migration must run on its actual predecessor, never replay on the
+ // current schema (later migrations add shipment fields that 0079 cannot know).
+ const legacy=new DatabaseSync(':memory:');t.after(()=>legacy.close());
+ const migrations=readdirSync(new URL('../drizzle/',import.meta.url)).filter(n=>n.endsWith('.sql')&&n<'0079_').sort();
+ for(const name of migrations)legacy.exec(readFileSync(new URL('../drizzle/'+name,import.meta.url),'utf8'));
+ const quote=n=>'"'+n.replaceAll('"','""')+'"';
+ const triggers=legacy.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger'").all();
+ const names=legacy.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all();
+ // Load synthetic legacy data without firing posting/immutability triggers.
+ // Restore every trigger and enable foreign keys before exercising the upgrade.
+ legacy.exec('PRAGMA foreign_keys=OFF; BEGIN');
+ try{
+  for(const trigger of triggers)legacy.exec('DROP TRIGGER '+quote(trigger.name));
+  for(const {name}of names){
+   const columns=legacy.prepare('PRAGMA table_info('+quote(name)+')').all().map(c=>c.name);
+   legacy.exec('DELETE FROM '+quote(name));
+   const insert=legacy.prepare('INSERT INTO '+quote(name)+'('+columns.map(quote).join(',')+') VALUES('+columns.map(()=>'?').join(',')+')');
+   for(const row of f.sqlite.prepare('SELECT '+columns.map(quote).join(',')+' FROM '+quote(name)).all())insert.run(...columns.map(c=>row[c]));
+  }
+  for(const trigger of triggers)legacy.exec(trigger.sql);
+  legacy.exec('COMMIT');
+ }catch(e){legacy.exec('ROLLBACK');throw e;}
+ legacy.exec('PRAGMA foreign_keys=ON');assert.deepEqual(legacy.prepare('PRAGMA foreign_key_check').all(),[]);
  const tables=['marketing_sample_orders','marketing_sample_items','marketing_sample_shipments','marketing_sample_receipts','marketing_sample_costs','marketing_sample_cost_sources','marketing_sample_files','marketing_sample_events'];
- const snapshot=()=>Object.fromEntries(tables.map(name=>[name,f.sqlite.prepare('SELECT * FROM '+name+' ORDER BY rowid').all().map(r=>JSON.parse(JSON.stringify(r)))]));
- const before=snapshot(),stock={...f.stock()},clock=f.sqlite.prepare("SELECT version FROM creator_clock WHERE id='global'").get().version;
- f.sqlite.exec('BEGIN IMMEDIATE');try{f.sqlite.exec(readFileSync(new URL('../drizzle/0079_mcn_marketing_samples.sql',import.meta.url),'utf8'));f.sqlite.exec('COMMIT');}catch(e){f.sqlite.exec('ROLLBACK');throw e;}
- assert.deepEqual(snapshot(),before);assert.deepEqual({...f.stock()},stock);assert.equal(f.sqlite.prepare("SELECT version FROM creator_clock WHERE id='global'").get().version,clock);assert.deepEqual(f.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(f.sqlite.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
- assert.throws(()=>f.sqlite.prepare('DELETE FROM marketing_sample_shipments').run(),/immutable/);assert.throws(()=>f.sqlite.prepare("UPDATE marketing_sample_orders SET creator_id=NULL WHERE id=?").run(id),/CHECK/);
+ const snapshot=()=>Object.fromEntries(tables.map(name=>[name,legacy.prepare('SELECT * FROM '+name+' ORDER BY rowid').all().map(r=>JSON.parse(JSON.stringify(r)))]));
+ const stock=()=>legacy.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all();
+ const before=snapshot(),inventory=stock(),clock=legacy.prepare("SELECT version FROM creator_clock WHERE id='global'").get().version;
+ legacy.exec('BEGIN IMMEDIATE');try{legacy.exec(readFileSync(new URL('../drizzle/0079_mcn_marketing_samples.sql',import.meta.url),'utf8'));legacy.exec('COMMIT');}catch(e){legacy.exec('ROLLBACK');throw e;}
+ const upgraded=snapshot();
+ // MCN columns are introduced with explicit creator defaults; old fields stay exact.
+ assert.equal(upgraded.marketing_sample_orders[0].party_type,'creator');
+ for(const row of upgraded.marketing_sample_orders)for(const key of ['party_type','mcn_key','mcn_json','content_json'])delete row[key];
+ assert.deepEqual(upgraded,before);assert.deepEqual(stock(),inventory);assert.equal(legacy.prepare("SELECT version FROM creator_clock WHERE id='global'").get().version,clock);assert.deepEqual(legacy.prepare('PRAGMA foreign_key_check').all(),[]);assert.equal(legacy.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
+ assert.throws(()=>legacy.prepare('DELETE FROM marketing_sample_shipments').run(),/immutable/);assert.throws(()=>legacy.prepare("UPDATE marketing_sample_orders SET creator_id=NULL WHERE id=?").run(id),/CHECK/);
 });

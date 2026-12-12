@@ -48,3 +48,31 @@ test('客户收货确认及撤销记录随备份恢复，原批次关联和历�
  }finally{rmSync(root,{recursive:true,force:true})}
 });
 test('备份保留策略：日常7天、每月1号保留12个月、其余文件不动',()=>{const root=mkdtempSync(join(tmpdir(),'lj-prune-'));try{const now=Date.parse('2026-11-06T12:00:00Z'),mk=(name,day)=>{writeFileSync(join(root,name),'x');utimesSync(join(root,name),day/1000,day/1000)};mk('LOONGJUMP-2026-10-01.tar',Date.parse('2026-10-01T08:00:00Z'));mk('LOONGJUMP-2026-11-01.tar',Date.parse('2026-11-01T08:00:00Z'));mk('LOONGJUMP-2026-10-30.tar',Date.parse('2026-10-30T08:00:00Z'));mk('LOONGJUMP-2026-11-05.tar',Date.parse('2026-11-05T08:00:00Z'));mk('LOONGJUMP-2025-10-01.tar',Date.parse('2025-10-01T08:00:00Z'));mk('pre-abc123-1.tar',Date.parse('2026-01-01T08:00:00Z'));const removed=pruneBackups(root,{now,retentionDays:7,monthlyKeepMonths:12}).sort();assert.deepEqual(removed,['LOONGJUMP-2025-10-01.tar','LOONGJUMP-2026-10-30.tar']);assert.deepEqual(readdirSync(root).sort(),['LOONGJUMP-2026-10-01.tar','LOONGJUMP-2026-11-01.tar','LOONGJUMP-2026-11-05.tar','pre-abc123-1.tar']);}finally{rmSync(root,{recursive:true,force:true})}});
+
+test('恢复以归档精确替换迁移默认行，空时钟、新仓库底账与触发器完整保留',async()=>{
+ const {mutateWarehouseLedger,warehouseLedgerSources}=await import('../lib/warehouse-ledger.mjs');
+ const root=mkdtempSync(join(tmpdir(),'lj-seeded-restore-')),f=fixture();let restored;
+ try{
+  const at=new Date().toISOString(),call=(actor,p)=>mutateWarehouseLedger(f.db,actor,{operationId:crypto.randomUUID(),...p});
+  f.sqlite.prepare("INSERT INTO warehouses(id,code,site,channel,name,created_at,updated_at) VALUES('ID-TK','ID-TK','印尼','TikTok','测试实体仓',?,?)").run(at,at);
+  const owner=await call(f.users.finance,{action:'ownerCreate',code:'RESTORE-OWNER',name:'测试货权主体',kind:'company',evidence:'测试合同与盘点清单'}),source=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='local'&&s.site==='印尼'&&s.channel==='TikTok'&&s.sku==='BAG-A');
+  const mapped=await call(f.users.supply,{action:'mappingSubmit',sourceKey:source.key,fingerprint:source.fingerprint,evidence:'测试真实仓库批次清点',allocations:[{ownerId:owner.id,warehouseKey:'local:ID-TK',lotCode:'RESTORE-LOT',available:source.available,reserved:source.reserved,pending:source.pending,quarantine:source.quarantine,unclassified:source.unclassified}]});
+  // Empty source clocks are valid older-state archives. A newly seeded target
+  // row must not survive when the archived table has no rows.
+  f.sqlite.exec("DELETE FROM finance_clock; UPDATE closure_source_clock SET version=501 WHERE id='global'; UPDATE factory_stock_epoch SET version=41 WHERE id=1");
+  const owners=f.sqlite.prepare('SELECT * FROM warehouse_owners ORDER BY id').all(),mappings=f.sqlite.prepare('SELECT * FROM warehouse_ledger_mappings ORDER BY id').all(),operations=f.sqlite.prepare('SELECT * FROM warehouse_ledger_operations ORDER BY id').all();
+  const path=join(root,'backup.tar'),target=join(root,'restored');await createBackup({DB:f.db,WHOLESALE_FILES:fileBucket(join(root,'files'))},path);await restoreBackup(path,target);restored=openDatabase(join(target,'business.sqlite'));
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM finance_clock').all(),[]);
+  assert.equal(restored.sqlite.prepare("SELECT version FROM closure_source_clock WHERE id='global'").get().version,501);
+  assert.equal(restored.sqlite.prepare('SELECT version FROM factory_stock_epoch WHERE id=1').get().version,41);
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM warehouse_owners ORDER BY id').all(),owners);
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM warehouse_ledger_mappings ORDER BY id').all(),mappings);
+  assert.deepEqual(restored.sqlite.prepare('SELECT * FROM warehouse_ledger_operations ORDER BY id').all(),operations);
+  assert.equal(restored.sqlite.prepare('SELECT status FROM warehouse_ledger_mappings WHERE id=?').get(mapped.id).status,'pending');
+  assert.throws(()=>restored.sqlite.prepare("UPDATE warehouse_owners SET name='wrong' WHERE id=?").run(owner.id),/immutable/);
+  restored.sqlite.prepare("INSERT INTO warehouse_owners VALUES('AFTER-RESTORE','AFTER-RESTORE','测试新主体','company','测试合同','admin-1',?)").run(at);
+  assert.equal(restored.sqlite.prepare("SELECT version FROM finance_clock WHERE id='global'").get().version,1,'restored upsert trigger fires exactly once');
+  assert.equal(restored.sqlite.prepare("SELECT version FROM closure_source_clock WHERE id='global'").get().version,502);
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+ }finally{restored?.sqlite.close();f.sqlite.close();rmSync(root,{recursive:true,force:true});}
+});

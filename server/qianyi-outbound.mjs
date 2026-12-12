@@ -1,0 +1,73 @@
+import {createHash} from 'node:crypto';
+import {qianyiSkuMatcher} from '../lib/qianyi-matching.mjs';
+import {qianyiDate} from '../lib/qianyi-model.mjs';
+import {qianyiError} from './qianyi-client.mjs';
+const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const countries={ID:'印尼',MY:'马来西亚',TH:'泰国',VN:'越南',PH:'菲律宾'};
+const sum=rows=>{const m=new Map();for(const r of rows)m.set(r.sku,(m.get(r.sku)||0)+r.qty);return [...m].sort((a,b)=>a[0].localeCompare(b[0]));};
+// Only stable business identifiers and inventory facts are retained; no buyer,
+// operator, price or arbitrary remarks are imported for inventory matching.
+export function persistInventoryLogs(db,raw,warehouse,runId,at,range){
+ const seen=new Map(),match=qianyiSkuMatcher(db.prepare('SELECT sku FROM sku_settings').all());
+ for(const r of raw){
+  if(r.warehouseName!==warehouse.name||r.warehouseId!=null&&String(r.warehouseId)!==String(warehouse.id))throw qianyiError(409,'出入库日志仓库不一致');
+  if(r.uniqueId==null||!String(r.uniqueId)||!Number.isSafeInteger(r.inventoryDiff)||!Number.isSafeInteger(r.inventoryBefore)||!Number.isSafeInteger(r.inventoryAfter)||r.inventoryAfter-r.inventoryBefore!==r.inventoryDiff)throw qianyiError(409,'出入库日志数量或唯一编号无效');
+  const sourceKey=JSON.stringify([String(warehouse.id),String(r.uniqueId)]);
+  // Keep unmatched items in the document manifest. Dropping them would let a
+  // partially matched multi-SKU outbound incorrectly release its local quota.
+  const rawSku=String(r.sku||'').trim();if(!rawSku)throw qianyiError(409,'出入库日志 SKU 缺失');
+  const sku=match(rawSku).sku||'UNMATCHED:'+rawSku;
+  const payload={id:String(r.uniqueId),warehouseId:String(warehouse.id),warehouse:warehouse.name,site:countries[warehouse.country],sku,bill:String(r.billNumber||'').trim(),delta:r.inventoryDiff,before:r.inventoryBefore,after:r.inventoryAfter,at:String(r.operateTime||''),deleted:!!r.isDeleted,bizType:String(r.bizType||'')};
+  if(!payload.site||!payload.at)throw qianyiError(409,'出入库日志国家或时间缺失');
+  const hash=digest(payload);if(seen.has(sourceKey)&&seen.get(sourceKey)!==hash)throw qianyiError(409,'出入库日志唯一编号重复冲突');seen.set(sourceKey,hash);
+  db.prepare('INSERT INTO qianyi_inventory_logs VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(source_key) DO UPDATE SET sku=excluded.sku,bill_number=excluded.bill_number,qty_delta=excluded.qty_delta,operated_at=excluded.operated_at,source_hash=excluded.source_hash,payload_json=excluded.payload_json,run_id=excluded.run_id,fetched_at=CASE WHEN qianyi_inventory_logs.source_hash<>excluded.source_hash THEN excluded.fetched_at ELSE qianyi_inventory_logs.fetched_at END').run(sourceKey,String(warehouse.id),warehouse.name,payload.site,sku,payload.bill,payload.deleted?0:r.inventoryDiff,payload.at,hash,JSON.stringify(payload),runId,at);
+ }
+ // A fully-read window also invalidates vanished/deleted log rows; an API error
+ // must never call this function with a partial result.
+ if(range)for(const old of db.prepare('SELECT * FROM qianyi_inventory_logs WHERE warehouse_id=? AND substr(operated_at,1,10)>=? AND substr(operated_at,1,10)<?').all(String(warehouse.id),range.from,range.to)){
+  if(seen.has(old.source_key)||old.qty_delta===0)continue;
+  const payload={...JSON.parse(old.payload_json),deleted:true};
+  db.prepare('UPDATE qianyi_inventory_logs SET qty_delta=0,source_hash=?,payload_json=?,run_id=?,fetched_at=? WHERE source_key=?').run(digest(payload),JSON.stringify(payload),runId,at,old.source_key);
+ }
+ return seen.size;
+}
+const bucket=(rows,key)=>{const m=new Map();for(const row of rows){const k=key(row);if(!m.has(k))m.set(k,[]);m.get(k).push(row);}return m;};
+const documentKey=s=>JSON.stringify([s.site,s.warehouse,s.bill]);
+export function localOutbound(db){
+ const moves=db.prepare("SELECT rowid cursor,* FROM inventory_movements WHERE qty_delta<0 AND reference_type IN ('营销寄样','线下批发') ORDER BY rowid").all();
+ const byMoves=bucket(moves,m=>m.reference_type+':'+m.reference_id),byItems=bucket(db.prepare('SELECT si.shipment_id,i.sku,si.qty FROM wholesale_shipment_items si JOIN wholesale_order_items i ON i.id=si.order_item_id').all(),r=>r.shipment_id);
+ const samples=db.prepare('SELECT * FROM marketing_sample_shipments').all().map(s=>({...s,kind:'sample',warehouse:s.erp_warehouse||s.warehouse_name,items:JSON.parse(s.items_json)}));
+ const wholesale=db.prepare('SELECT * FROM wholesale_shipments').all().map(s=>({...s,kind:'wholesale',warehouse:s.erp_warehouse||s.warehouse,items:byItems.get(s.id)||[]}));
+ return [...samples,...wholesale].map(s=>{
+  const movements=byMoves.get((s.kind==='sample'?'营销寄样':'线下批发')+':'+s.id)||[],items=sum(s.items),bill=s.erp_bill_number||s.shipment_no;
+  return {key:s.kind+':'+s.id,kind:s.kind,id:s.id,shipmentNo:s.shipment_no,site:'印尼',warehouse:s.warehouse,bill,date:s.business_date,items,movements,
+   hash:digest([s.id,bill,s.warehouse,s.business_date,items,movements.map(m=>[m.id,m.site,m.channel,m.sku,m.qty_delta])])};
+ });
+}
+export function outboundMatches(db,{runId,readCursor,startedAt,at,persist=false}){
+ const shipments=localOutbound(db),logs=db.prepare('SELECT * FROM qianyi_inventory_logs').all(),matchedIds=new Set(),changedIds=new Set(),results=[];
+ const byDocuments=bucket(shipments,documentKey),byLogs=bucket(logs,l=>documentKey({site:l.site,warehouse:l.warehouse_name,bill:l.bill_number})),claims=new Map(db.prepare('SELECT * FROM qianyi_outbound_claims').all().map(c=>[c.source_key,c.shipment_key]));
+ const reviews=new Map(db.prepare('SELECT * FROM qianyi_outbound_reviews').all().map(r=>[JSON.stringify([r.shipment_key,r.site,r.sku]),r]));
+ const existing=new Map(db.prepare('SELECT * FROM qianyi_outbound_matches').all().map(m=>[m.shipment_key,m]));
+ for(const s of shipments){
+  const candidates=byLogs.get(documentKey(s))||[];
+  const keys=candidates.map(l=>l.source_key).sort(),fingerprint=digest(candidates.map(l=>[l.source_key,l.source_hash]).sort((a,b)=>a[0].localeCompare(b[0])));
+  const prior=existing.get(s.key),ambiguous=(byDocuments.get(documentKey(s))||[]).length>1;
+  const moved=sum(s.movements.map(m=>({sku:m.sku,qty:-m.qty_delta})));
+  const quantities=sum(candidates.map(l=>({sku:l.sku,qty:-l.qty_delta})));
+  const eligible=candidates.length>0&&!ambiguous&&s.movements.length>0&&s.movements.every(m=>m.cursor<=readCursor)&&JSON.stringify(moved)===JSON.stringify(s.items)&&JSON.stringify(quantities)===JSON.stringify(s.items)
+   &&(prior||candidates.every(l=>l.run_id===runId))&&candidates.every(l=>l.qty_delta<0&&l.fetched_at<=startedAt&&String(l.operated_at).slice(0,10)>=s.date&&String(l.operated_at).slice(0,10)<=qianyiDate(new Date(at),s.site)
+    &&(!claims.has(l.source_key)||claims.get(l.source_key)===s.key));
+  // An existing link is never silently re-approved against a changed source.
+  const changed=prior&&(prior.local_hash!==s.hash||prior.source_hash!==fingerprint||prior.state==='changed');
+  const acknowledged=m=>{const review=reviews.get(JSON.stringify([s.key,m.site,m.sku]));return review?.local_hash===s.hash&&review?.source_hash===fingerprint;};
+  if(changed){if(persist)db.prepare("UPDATE qianyi_outbound_matches SET state='changed' WHERE shipment_key=?").run(s.key);for(const m of s.movements)if(!acknowledged(m))changedIds.add(m.id);}
+  else if(eligible){
+   if(persist)db.prepare("INSERT INTO qianyi_outbound_matches VALUES(?,?,?,?,?, 'matched',?,?) ON CONFLICT(shipment_key) DO NOTHING").run(s.key,s.hash,fingerprint,JSON.stringify(keys),JSON.stringify(s.movements.map(m=>m.id)),at,runId);
+   if(persist)for(const l of candidates)db.prepare('INSERT OR IGNORE INTO qianyi_outbound_claims VALUES(?,?)').run(l.source_key,s.key);
+   for(const m of s.movements)matchedIds.add(m.id);
+  }
+  results.push({shipmentKey:s.key,localHash:s.hash,sourceHash:fingerprint,shipmentNo:s.shipmentNo,bill:s.bill,warehouse:s.warehouse,status:changed?(s.movements.every(acknowledged)?'confirmed':'changed'):eligible?'matched':ambiguous?'ambiguous':'unmatched',movementIds:s.movements.map(m=>m.id)});
+ }
+ return {matchedIds,changedIds,rows:results};
+}
