@@ -30,11 +30,11 @@ export default function Overview({data,go,allowed,reminder}:Props){
     {reminder}
     <section className="overview-kpis" aria-label="经营关键数据">
       {[
-        {label:'当前可售库存',value:m.inventoryQty,icon:'inventory',note:`待上架 ${number(m.pendingShelfQty)} · 隔离 ${number(m.quarantineQty)}`,tone:'stock'},
+        {label:m.inventorySource==='qianyi'?'可安排渠道份额':'当前可售库存',value:m.inventoryQty,icon:'inventory',note:m.inventorySource==='qianyi'?`千易实物另列 · ${number(m.inventoryUnknown)} 项当前份额待同步`:`待上架 ${number(m.pendingShelfQty)} · 隔离 ${number(m.quarantineQty)}`,tone:'stock'},
         {label:'近7个完整日销量',value:m.sales7Qty,icon:'sales',note:new Set((m.salesWindows||[]).map((w:Row)=>w.end)).size>1?'各站截至当地昨日':`${m.salesWindowFrom||'—'} — ${m.salesWindowTo||'—'}`,extra:'今日另计；仅汇总已导入销量，缺报不作零',tone:'sales'},
         {label:'海运在途',value:m.seaTransitQty,icon:'batches',note:'只统计已进入海运的数量',tone:'transit'},
         {label:'建议启动生产',value:m.suggestedProductionQty,icon:'fulfillment',note:m.forecastPendingCount?`已核实部分；${m.forecastPendingCount}项待补数据`:'已扣库存、海运在途和生产中',tone:'production'},
-      ].map(k=><article className={`overview-kpi ${k.tone}`} key={k.label}><div className="kpi-caption"><span>{k.label}</span><Icon name={k.icon}/></div><div className="kpi-number">{number(k.value)}<small>件</small></div><p>{k.note}{k.extra&&<small>{k.extra}</small>}</p></article>)}
+      ].map(k=><article className={`overview-kpi ${k.tone}`} key={k.label}><div className="kpi-caption"><span>{k.label}</span><Icon name={k.icon}/></div><div className="kpi-number">{k.tone==='stock'&&m.inventorySource==='qianyi'&&!m.inventoryKnown?'待同步':number(k.value)}<small>件</small></div><p>{k.note}{k.extra&&<small>{k.extra}</small>}</p></article>)}
     </section>
     <section className="overview-card"><header><div><h2>生产建议变化</h2><p>{m.forecastChange?.delta==null?'昨日尚无可比快照，开始留存后可查看变化依据。':`与昨日可比范围相比${m.forecastChange.delta>=0?'增加':'减少'} ${number(Math.abs(m.forecastChange.delta))} 件，涉及 ${number(m.forecastChange.comparable)} 项。`}</p></div>{actionLink('suggestions','查看逐日依据')}</header><ContextHelp title="变化依据">建议随销量、库存、活动和交期更新；已批准订单保持原样。{number(m.forecastChange?.pending)} 项因缺快照、资料不足或规则变化不能直接比较，不表示需求归零。</ContextHelp></section>
     {allowed.includes('business-actions')&&<EvidenceSummary go={go}/>}

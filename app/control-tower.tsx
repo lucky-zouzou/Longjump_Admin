@@ -1,4 +1,5 @@
 "use client";
+import QianyiStockView from './qianyi-stock-view';
 import {OperatorWorkspaceProvider,OperatorWorkspaceSelect} from "./operator-workspaces";
 import {lazyWorkspace,WorkspaceBoundary,WorkspacePending} from "./workspace-boundary";
 const TransportImport=lazyWorkspace(()=>import("./transport-import"));
@@ -29,6 +30,8 @@ const InboundReceipts=lazyWorkspace(()=>import("./inbound-receipts"));
 const BusinessReviews=lazyWorkspace(()=>import("./business-reviews"));
 const SalesAdSpend=lazyWorkspace(()=>import("./sales-ad-spend"));
 const AssignedReconciliation=lazyWorkspace(()=>import("./reconciliation-work"));
+const ClosureCenter=lazyWorkspace(()=>import("./closure-center"));
+const WarehouseLedger=lazyWorkspace(()=>import("./warehouse-ledger"));
 const OperatingFinance=lazyWorkspace(()=>import("./operating-finance"));
 const FinanceSalesDashboard=lazyWorkspace(()=>import("./finance-sales-dashboard"));
 const SalesDashboard=lazyWorkspace(()=>import("./sales-dashboard"));
@@ -84,7 +87,7 @@ const Promotions=lazyWorkspace(()=>import("./promotions"));
 const AfterSales=lazyWorkspace(()=>import("./after-sales"));
 // Start only the selected workspace's code alongside its authorized data request.
 function preloadWorkspace(page:string,view=''){
- const main:Record<string,{preload:()=>void}>={overview:Overview,connections:Connections,'agent-pilot':AgentPilot,'domestic-distribution':DomesticDistribution,'marketing-samples':MarketingSamples,distribution:Distribution,wholesale:Wholesale,reviews:BusinessReviews,attendance:PeopleWorkplace,'finance-workbench':PeopleWorkplace,'operating-finance':OperatingFinance,'finance-sales':FinanceSalesDashboard,'content-center':ContentCenter,creators:CreatorWorkspace,'cost-profit':CostProfit,'sales-targets':SalesTargets,'business-actions':BusinessActions,clearance:Clearance,promotions:Promotions,'after-sales':AfterSales,'quality-incidents':AfterSales,'factory-stock':FactoryStock,'execution-finance':ExecutionFinance,'production-tracking':ProductionTracking,fulfillment:ProductionOrders,batches:TransportLegCard,users:UserManagement,audit:HistoryBrowser};
+ const main:Record<string,{preload:()=>void}>={'closure-center':ClosureCenter,'warehouse-ledger':WarehouseLedger,overview:Overview,connections:Connections,'agent-pilot':AgentPilot,'domestic-distribution':DomesticDistribution,'marketing-samples':MarketingSamples,distribution:Distribution,wholesale:Wholesale,reviews:BusinessReviews,attendance:PeopleWorkplace,'finance-workbench':PeopleWorkplace,'operating-finance':OperatingFinance,'finance-sales':FinanceSalesDashboard,'content-center':ContentCenter,creators:CreatorWorkspace,'cost-profit':CostProfit,'sales-targets':SalesTargets,'business-actions':BusinessActions,clearance:Clearance,promotions:Promotions,'after-sales':AfterSales,'quality-incidents':AfterSales,'factory-stock':FactoryStock,'execution-finance':ExecutionFinance,'production-tracking':ProductionTracking,fulfillment:ProductionOrders,batches:TransportLegCard,users:UserManagement,audit:HistoryBrowser};
  if(page==='inventory'){ChannelStockTransfers.preload();InventoryCountReview.preload();}
  else if(page==='receipt')InboundReceipts.preload();
  else if(page==='monthly')MonthlyDemandEditor.preload();
@@ -129,7 +132,7 @@ type Act = (action:string,payload:Row,success:string,onError?:(message:string)=>
 const navItems = [
   ["connections","连接与授权","⇄"],
   ["agent-pilot","单店 Agent 试运行","◎"],
-  ["operating-finance","店铺经营核算","◈"], ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
+  ["closure-center","闭环工作台","✓"], ["warehouse-ledger","仓库与退货","▦"], ["operating-finance","店铺经营核算","◈"], ["finance-sales","公司销售看板","↗"], ["attendance","出勤管理","◷"], ["finance-workbench","财务工作台","▤"], ["overview","总览","◫"], ["cost-profit","成本利润透明","◈"], ["sales-targets","月度任务与贡献","◎"], ["business-actions","每日经营行动单","✓"], ["reviews","周报与月度复盘","▤"], ["clearance","月度清仓", "↓"],["promotions","零销量与优惠","↓"], ["after-sales","售后反馈","↩"], ["quality-incidents","品质与交付异常","⚑"], ["users","用户管理","♙"], ["wholesale","印尼线下销售","▣"], ["domestic-distribution","国内线下分销","▣"], ["marketing-samples","印尼 BD 寄样","◇"], ["distribution","分销管理","▣"], ["suggestions","补货驾驶舱","◎"], ["new-products","新品孵化","◇"], ["sales","销售数据","↗"], ["creators","达人与直播 BD","◉"], ["content-center","TikTok 内容中心","▷"], ["inventory","库存流水","▦"],
   ["receipt","历史到仓","↓"], ["monthly","月度计划","▤"], ["approval","审批中心","✓"], ["execution-finance","资金与采购执行","▦"], ["factory-stock","工厂成品仓","▦"], ["fulfillment","系列采购生产","▥"], ["production-tracking","备货全链路","◉"], ["batches","海运批次","⇢"],
   ["master","主数据","⌘"], ["audit","审计日志","◷"], ["permissions","权限测试","⊙"],
 ];
@@ -405,6 +408,8 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="receipt" && <Receipt data={data} act={act} busy={busy}/>}
         {tab==="monthly" && <Monthly data={data} act={act} busy={busy} route={route} onRefresh={()=>refresh(true)}/>}
         {tab==="approval" && <Approvals data={data} act={act} busy={busy} goInventory={scope=>{setInventoryScope(scope);setTab("inventory");}} goWholesale={()=>setTab("wholesale")}/>}
+        {tab==="closure-center" && <ClosureCenter/>}
+        {tab==="warehouse-ledger" && <WarehouseLedger/>}
         {tab==="factory-stock" && <FactoryStock/>}
         {tab==="execution-finance" && <ExecutionFinance/>}
         {tab==="production-tracking" && <ProductionTracking/>}
@@ -542,7 +547,7 @@ function Suggestions({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
       <div><span>需求速度</span><strong>滚动7／21／56天加权，结合需求修正</strong></div><b>×</b><div><span>覆盖周期</span><strong>生产＋海运＋复盘周期</strong></div><b>＋</b><div><span>安全库存</span><strong>销量波动 × 服务水平</strong></div><b>－</b><div><span>供应链库存位</span><strong>库存＋海运＋生产中</strong></div>
     </div>
     <div className="metrics">
-      <div className="metric"><div className="label">当前库存</div><div className="value">{fmt(m.inventoryQty)}</div><div className="foot">实际可售库存</div></div>
+      <div className="metric"><div className="label">{m.inventorySource==="qianyi"?"可安排渠道份额":"当前库存"}</div><div className="value">{m.inventorySource==="qianyi"&&!m.inventoryKnown?"待同步":fmt(m.inventoryQty)}</div><div className="foot">{m.inventorySource==="qianyi"?`已返回部分 · ${m.inventoryUnknown} 项待同步`:"实际可售库存"}</div></div>
       <div className="metric"><div className="label">海运在途</div><div className="value">{fmt(m.seaTransitQty)}</div><div className="foot">须维护预计到仓日期</div></div>
       <div className="metric"><div className="label">生产中</div><div className="value">{fmt(m.productionInProgressQty)}</div><div className="foot">尚未进入海运的批次</div></div>
       <div className="metric"><div className="label">建议启动生产</div><div className="value" style={{color:m.suggestedProductionQty?"var(--amber)":undefined}}>{fmt(m.suggestedProductionQty)}</div><div className="foot">已核实缺口合计；{m.forecastPendingCount||0} 项待补数据</div></div>
@@ -840,9 +845,11 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
   const select=(r:Row)=>setAdjust({site:r.site,channel:r.channel,sku:r.sku,countedQty:String(Math.max(0,Number(r.qty))),reason:""});
   const submitCount=()=>act(actor.role==="管理员"?"inventoryAdjust":"submitInventoryCount",{...adjust,countedQty:Number(adjust.countedQty)},actor.role==="管理员"?"管理员库存修正已写入审计流水":"盘点差异已提交供应链复核");
   const resolve=async(row:Row,resolution:string)=>{const qty=window.prompt(`本次处理数量（最多${row.quarantine_qty}）`,String(row.quarantine_qty));const reason=window.prompt(resolution==="release"?"请输入质检放行依据":"请输入报损原因");if(qty&&reason)await act("resolveInventoryHold",{site:row.site,channel:row.channel,sku:row.sku,qty:Number(qty),resolution,reason},resolution==="release"?"质检放行已记录：退货恢复可售，运输隔离品进入待上架":"隔离库存已报损");};
-  const canSubmit=hasPermission(actor.role,"inventory.count.submit")||hasPermission(actor.role,"inventory.adjust");
+  const external=data.inventory.some(r=>r.stockSource==="qianyi");
+  const canSubmit=!external&&(hasPermission(actor.role,"inventory.count.submit")||hasPermission(actor.role,"inventory.adjust"));
   return <>
-    <PageHead title="库存余额与流水" desc="预留是可售账面中的锁定部分；可用等于账面可售减预留；运营盘点差异须经供应链复核"/>
+    <PageHead title={external?"实物库存与渠道份额":"库存余额与流水"} desc={external?"实物数量来自千易；渠道预留和待关联发货单独展示":"预留是可售账面中的锁定部分；可用等于账面可售减预留；运营盘点差异须经供应链复核"}/>
+    {external&&<QianyiStockView rows={visibleInventory}/>}
     <WorkspaceBoundary compact><ChannelStockTransfers initialSite={actor.site||scope?.site||""} onChanged={onChanged}/></WorkspaceBoundary>
     {scope&&<div className="notice info">当前定位：{scope.site} · {scope.channel} · <SkuLabel sku={scope.sku}/> <button className="btn" onClick={clearScope}>显示全部库存</button></div>}
     {canSubmit&&<Panel context collapsible title={actor.role==="管理员"?"批量导入期初库存 / 盘点修正":"批量导入盘点实数"} desc={actor.role==="管理员"?"按站点、渠道、SKU设置实盘数，直接修正可售库存；同一文件仅可成功导入一次":"只提交当前账号站点渠道的盘点差异，供应链复核后生效"}>
@@ -852,8 +859,8 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
         return Boolean(result);
       }}/>
     </Panel>}
-    <Panel title="库存余额" desc="运输到仓先进入待上架或隔离；退货经质检放行后恢复原渠道可售库存">
-      <SkuTablePage key={scope?supplyKey(scope):"all"} rows={visibleInventory}>{visible=><div className="table-wrap"><table><thead><tr><th>站点</th><th>渠道</th><th>SKU</th><th>商品</th><th className="num">账面可售 / 可用</th><th className="num">待上架</th><th className="num">已预留</th><th className="num">隔离</th><th>更新时间</th><th></th></tr></thead><tbody>{visibleInventory.length===0?<tr><td colSpan={10}><Empty>暂无库存，请通过到仓单或管理员建立期初库存</Empty></td></tr>:visible.map(r=><tr key={`${r.site}-${r.channel}-${r.sku}`}><td>{r.site}</td><td>{r.channel}</td><td><strong><SkuLabel sku={r.sku}/></strong></td><td>{r.name||"—"}</td><td className="num"><strong>{fmt(r.qty)} / {fmt(Number(r.qty)-Number(r.reserved_qty||0))}</strong></td><td className="num">{fmt(r.pending_shelf_qty)}</td><td className="num">{fmt(r.reserved_qty)}</td><td className="num" style={{color:r.quarantine_qty>0?"var(--amber)":undefined}}>{fmt(r.quarantine_qty)}</td><td>{readableDate(r.updated_at)}</td><td><div style={{display:"flex",gap:5,flexWrap:"wrap"}}>{canSubmit&&<button className="btn" onClick={()=>select(r)}>盘点</button>}{r.quarantine_qty>0&&hasPermission(actor.role,"inventory.hold.resolve")&&<><button className="btn" onClick={()=>resolve(r,"release")}>质检放行</button><button className="btn danger" onClick={()=>resolve(r,"writeoff")}>报损</button></>}</div></td></tr>)}</tbody></table></div>}</SkuTablePage>
+    <Panel title={external?"渠道分配与订单占用":"库存余额"} desc={external?"待关联发货暂占用渠道份额；关联千易出库后自动释放，不再扣减实物":"运输到仓先进入待上架或隔离；退货经质检放行后恢复原渠道可售库存"}>
+      <SkuTablePage key={scope?supplyKey(scope):"all"} rows={visibleInventory}>{visible=><div className="table-wrap"><table><thead><tr><th>站点</th><th>渠道</th><th>SKU</th><th>商品</th><th className="num">{external?"分配份额 / 可安排":"账面可售 / 可用"}</th><th className="num">待上架</th><th className="num">已预留</th><th className="num">隔离</th><th>更新时间</th><th></th></tr></thead><tbody>{visibleInventory.length===0?<tr><td colSpan={10}><Empty>暂无库存，请通过到仓单或管理员建立期初库存</Empty></td></tr>:visible.map(r=><tr key={`${r.site}-${r.channel}-${r.sku}`}><td>{r.site}</td><td>{r.channel}</td><td><strong><SkuLabel sku={r.sku}/></strong></td><td>{r.name||"—"}</td><td className="num"><strong>{r.quotaKnown===false?"本次无当前份额":`${fmt(external?r.quotaQty:r.qty)} / ${fmt(Math.max(0,Number(r.qty)-Number(r.reserved_qty||0)))}`}</strong>{external&&(r.quotaKnown===false?<div className="muted" style={{whiteSpace:"nowrap"}}>历史份额 {fmt(r.historicalQuota)}</div>:<><div className="muted" style={{whiteSpace:"nowrap"}}>待关联发货 {fmt(r.pendingOutboundQty)}</div>{Number(r.quotaShortfall)>0&&<div style={{color:"var(--red)",fontWeight:700,whiteSpace:"nowrap"}}>份额不足 {fmt(r.quotaShortfall)}</div>}</>)}</td><td className="num">{fmt(r.pending_shelf_qty)}</td><td className="num">{fmt(r.reserved_qty)}</td><td className="num" style={{color:r.quarantine_qty>0?"var(--amber)":undefined}}>{fmt(r.quarantine_qty)}</td><td>{readableDate(external?r.sourceSeenAt:r.updated_at)}</td><td><div style={{display:"flex",gap:5,flexWrap:"wrap"}}>{canSubmit&&<button className="btn" onClick={()=>select(r)}>盘点</button>}{r.quarantine_qty>0&&hasPermission(actor.role,"inventory.hold.resolve")&&<><button className="btn" onClick={()=>resolve(r,"release")}>质检放行</button><button className="btn danger" onClick={()=>resolve(r,"writeoff")}>报损</button></>}</div></td></tr>)}</tbody></table></div>}</SkuTablePage>
     </Panel>
     {canSubmit&&<Panel context title={actor.role==="管理员"?"管理员库存修正":"提交盘点差异"} desc={actor.role==="管理员"?"用于期初库存或经过核实的例外修正；全程记录审计":"运营只提交实盘数，供应链复核通过后才改变可售库存"}>
       <div className="form-grid">
@@ -865,7 +872,7 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
       </div>
       <div className="form-actions"><button className="btn primary" disabled={busy||!adjust.sku||adjust.reason.length<4} onClick={submitCount}>{actor.role==="管理员"?"确认修正":"提交复核"}</button></div>
     </Panel>}
-    {hasPermission(actor.role,"inventory.count.approve")&&<WorkspaceBoundary compact><InventoryCountReview rows={data.countRequests} busy={busy} act={act}/></WorkspaceBoundary>}
+    {!external&&hasPermission(actor.role,"inventory.count.approve")&&<WorkspaceBoundary compact><InventoryCountReview rows={data.countRequests} busy={busy} act={act}/></WorkspaceBoundary>}
     <WorkspaceBoundary compact><HistoryBrowser kind="movements" actor={actor} refreshToken={data.generatedAt}/></WorkspaceBoundary>
   </>;
 }

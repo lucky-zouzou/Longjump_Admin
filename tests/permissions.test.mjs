@@ -55,9 +55,10 @@ test("只有管理员能查看全量审计和管理账号", () => {
   }
 });
 
-test("海运菜单包含共享生产动态，不出现收货与新品入口", () => {
-  assert.deepEqual(navigationForRole("海运"),["production-tracking","overview","batches","attendance","finance-workbench"]);
+test("海运菜单包含共享生产与仓库退货，不出现采购收货、新品和公司财务入口", () => {
+  assert.deepEqual(navigationForRole("海运"),["production-tracking","overview","batches","warehouse-ledger","attendance","finance-workbench"]);
   assert.equal(navigationForRole("供应链").includes("audit"),false);
+  for(const page of ["closure-center","inbound","development"])assert.equal(navigationForRole("海运").includes(page),false);
 });
 
 test('分销与寄样入口按实际岗位和运营站点开放，生产岗位不继承商业入口',()=>{

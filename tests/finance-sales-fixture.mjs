@@ -1,11 +1,12 @@
 import {fixture} from './fixtures.mjs';
 import {marketingSamplesFixture} from './marketing-samples-fixture.mjs';
-import {mutateDomesticDistribution as mutate,domesticToday} from '../lib/domestic-distribution.mjs';
+import {mutateDomesticDistribution as mutate} from '../lib/domestic-distribution.mjs';
+import {indonesiaDate} from '../lib/wholesale.mjs';
 import {uploadDomesticFile} from '../lib/domestic-distribution-files.mjs';
 import {mutateFinanceLedger} from '../lib/finance-ledger.mjs';
 
 export async function financeSalesFixture(){
- const base=fixture(),f=marketingSamplesFixture(base),today=domesticToday(),month=today.slice(0,7),u=f.users;
+ const base=fixture(),f=marketingSamplesFixture(base),today=indonesiaDate(),month=today.slice(0,7),u=f.users;
  f.users.factory={id:'finance-test-factory',role:'工厂',name:'TEST 工厂'};f.sqlite.prepare('INSERT INTO users(id,email,name,role,created_at,updated_at) VALUES(?,?,?,?,?,?)').run(f.users.factory.id,'factory@example.test','TEST 工厂','工厂',today,today);
  for(const [currency,rate] of [['IDR',.00045],['MYR',1.63],['THB',.205]])await mutateFinanceLedger(f.db,u.finance,{action:'rate',currency,rate,month,revision:0,evidence:'TEST ONLY 示例核定汇率'});
  for(const [n,site,channel,currency,amount,qty] of [[1,'印尼','TikTok','IDR',25000000,125],[2,'印尼','Shopee','IDR',18000000,90],[3,'马来西亚','TikTok','MYR',6800,45],[4,'泰国','Shopee','THB',168000,100],[5,'菲律宾','TikTok','PHP',500,3],[6,'越南','TikTok','VND',null,2]]){
@@ -24,5 +25,5 @@ export async function financeSalesFixture(){
  const receipt=await call(u.finance,'bankReceiptCreate',{customerId:customer.id,amount:'400',businessDate:today,bankReference:'TEST-BANK-400',bankAccount:'TEST ACCOUNT',proofId:(await proof(id,'finance',u.finance)).id,reason:'TEST银行到账',actualConfirmed:true});
  await call(u.finance,'bankAllocate',{receiptId:receipt.id,version:1,businessDate:today,reason:'TEST分配200',allocations:[{orderId:id,version:row(id).version,amount:'200'}]});
  const round=f.sqlite.prepare("SELECT version FROM creator_rounds WHERE id='sample-round'").get();f.sqlite.prepare("INSERT INTO creator_finance(id,round_id,revision,basis_version,business_date,source_ref,data_json,actor_id,created_at) VALUES('test-cf','sample-round',1,?,?,?, ?,?,?)").run(round.version,today,'TEST-BD-SETTLEMENT',JSON.stringify({currency:'IDR',netRevenueMinor:800000000,verifiedOrders:22,ordersFrom:month+'-01T00:00:00+07:00',ordersAsOf:today+'T00:00:00+07:00'}),u.finance.id,today);
- return {...f,domesticOrderId:id,sampleOrderId:wid};
+ return {...f,reportMonth:month,domesticOrderId:id,sampleOrderId:wid};
 }

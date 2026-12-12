@@ -1,3 +1,4 @@
+import {currentInventory} from "../../../lib/qianyi-inventory-view.mjs";
 import {businessScopes,businessDailyScopes} from "../../../lib/business-directory.mjs";
 import {previewTransportImport} from "../../../lib/transport-import.mjs";
 import {cancelTransportLeg} from "../../../lib/transport-cancel.mjs";
@@ -171,10 +172,10 @@ export async function GET(request:Request) {
     if(["attendance","finance-workbench","clearance","content-center","creators","cost-profit","sales-targets","wholesale","distribution","reviews","after-sales","quality-incidents","promotions","business-actions","audit","users","permissions","production-tracking"].includes(module)){
       const empty=Object.fromEntries([...new Set(Object.values(MODULE_FIELDS).flat())].filter(key=>!["currentMonth","metrics"].includes(key)).map(key=>[key,[]]));
       const users=["users","permissions"].includes(module)?await all("SELECT id,email,name,role,site,channel,responsibility_unit,active,created_at,updated_at FROM users ORDER BY created_at"):[];
-      const tracking=module==="production-tracking"?productionTracking(...await Promise.all([all("SELECT * FROM series_production_orders"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]):[];
+      const tracking=module==="production-tracking"?productionTracking(...await Promise.all([all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]):[];
       return Response.json(publicSystemSnapshot({...empty,module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},users,productionTracking:tracking,...await taskFields()},actor.role));
     }
-    if(actor.role==="销售") return Response.json({actor,currentMonth:monthKey(),generatedAt:nowIso(),productionTracking:productionTracking(...await Promise.all([all("SELECT * FROM series_production_orders"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]),metrics:{},...await taskFields(),...Object.fromEntries(["inventory", "movements", "sales", "imports", "receipts", "submissions", "approvals", "batches", "skuSettings", "audit", "users", "suggestions", "monthlyStatus", "issues", "newProductProjects", "salesScopeStatus", "salesTopSkus", "purchaseOrders", "productionOrders", "shipmentBatches", "shipmentReceipts", "transportBatches", "transportReceipts", "businessPartners", "warehouses", "countRequests"].map(key=>[key,[]]))});
+    if(actor.role==="销售") return Response.json({actor,currentMonth:monthKey(),generatedAt:nowIso(),productionTracking:productionTracking(...await Promise.all([all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]),metrics:{},...await taskFields(),...Object.fromEntries(["inventory", "movements", "sales", "imports", "receipts", "submissions", "approvals", "batches", "skuSettings", "audit", "users", "suggestions", "monthlyStatus", "issues", "newProductProjects", "salesScopeStatus", "salesTopSkus", "purchaseOrders", "productionOrders", "shipmentBatches", "shipmentReceipts", "transportBatches", "transportReceipts", "businessPartners", "warehouses", "countRequests"].map(key=>[key,[]]))});
     const requestedImport=requestUrl.searchParams.get("salesImportId");
     if(requestedImport){
       requireBusinessPermission(actor,"sales.correct");
@@ -212,9 +213,9 @@ export async function GET(request:Request) {
       !(summary||needs("newProductProjects")) ? [] : all("SELECT * FROM new_product_stage_records ORDER BY submitted_at DESC"),
       !needs("skuSettings") ? [] : all("SELECT * FROM sku_settings ORDER BY sku"),
       module?Promise.resolve([]):actor.role === "管理员" ? all("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 500") : all("SELECT * FROM audit_logs WHERE actor_id=? ORDER BY created_at DESC LIMIT 200", [actor.id]),
-      !(production||needs("purchaseOrders")) ? [] : all("SELECT * FROM series_purchase_orders ORDER BY updated_at DESC"),
+      !(production||needs("purchaseOrders")) ? [] : all("SELECT p.*,(SELECT c.closed_at FROM historical_execution_closures c WHERE c.purchase_id=p.id) historicalClosedAt FROM series_purchase_orders p ORDER BY p.updated_at DESC"),
       !(production||needs("purchaseOrders")) ? [] : all("SELECT * FROM series_purchase_order_items ORDER BY updated_at DESC"),
-      !production ? [] : all("SELECT * FROM series_production_orders ORDER BY updated_at DESC"),
+      !production ? [] : all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id ORDER BY o.updated_at DESC"),
       !production ? [] : all("SELECT * FROM series_production_order_items ORDER BY updated_at DESC"),
       !shipping ? [] : all("SELECT * FROM shipment_batches WHERE stage NOT IN ('on_shelf') OR id IN (SELECT id FROM shipment_batches ORDER BY updated_at DESC LIMIT 500) ORDER BY updated_at DESC"),
       !(production||shipping) ? [] : all("SELECT * FROM shipment_batch_items ORDER BY updated_at DESC"),
@@ -238,7 +239,8 @@ export async function GET(request:Request) {
       !needs("transportReceipts") ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_receipt_items ORDER BY created_at DESC LIMIT 3000") : all("SELECT * FROM transport_receipt_items WHERE 1=0"),
       !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_shelf_confirmations ORDER BY confirmed_at DESC") : all("SELECT * FROM transport_shelf_confirmations WHERE 1=0"),
     ]);
-    const [inventory, movements, sales, imports, salesScopeRows, salesSkuRows, receipts, submissions, submissionScopeRows, approvals, batches, newProductRows, newProductStageRows, skuSettings, auditRows, purchaseOrderRows, purchaseItemRows, productionOrderRows, productionItemRows, shipmentRows, shipmentItemRows, shipmentReceiptRows, shipmentReceiptItemRows, shelfConfirmationRows, users,businessPartners,warehouses,countRequests,transportRows,transportItemRows,transportLegRows,transportLegItemRows,transportReceiptRows,transportReceiptItemRows,transportShelfRows] = results;
+    const [inventoryRaw, movements, sales, imports, salesScopeRows, salesSkuRows, receipts, submissions, submissionScopeRows, approvals, batches, newProductRows, newProductStageRows, skuSettings, auditRows, purchaseOrderRows, purchaseItemRows, productionOrderRows, productionItemRows, shipmentRows, shipmentItemRows, shipmentReceiptRows, shipmentReceiptItemRows, shelfConfirmationRows, users,businessPartners,warehouses,countRequests,transportRows,transportItemRows,transportLegRows,transportLegItemRows,transportReceiptRows,transportReceiptItemRows,transportShelfRows] = results;
+    const inventory=await currentInventory(database(),inventoryRaw);
 
     const salesTopSkus=salesSkuRows.filter(r=>r.qty>0).map(({sku,site,channel,qty})=>({sku,site,channel,qty}));
     const salesCounts=new Map<string,{today:number;week:number;yesterday:number}>();
@@ -440,7 +442,7 @@ export async function GET(request:Request) {
     const monthlyRequired=(summary||needs("monthlyStatus"))?await businessScopes(database(),currentMonth+'-01',currentMonth+'-'+new Date(Number(currentMonth.slice(0,4)),Number(currentMonth.slice(5)),0).getDate()):[];
     const monthlyStatus = monthlyRequired.map((r) => ({ ...r, submitted:submittedSet.has(`${r.site}|${r.channel}`) }));
     const negativeInventory = inventory.filter((r) => Number(r.qty) < 0);
-    const reservationIssues=inventory.filter(r=>Number(r.qty)<Number(r.reserved_qty||0)).map(r=>({level:"critical",type:"预留库存不足",detail:`${r.site} · ${r.channel} · ${r.sku}：账面${r.qty}件，已预留${r.reserved_qty}件，线下发货将被阻止`}));
+    const reservationIssues=inventory.filter(r=>Number(r.qty)<Number(r.reserved_qty||0)).map(r=>({level:"critical",type:Number(r.qty)<0?"账面负库存":"预留库存不足",detail:`${r.site} · ${r.channel} · ${r.sku}：账面${r.qty}件，已预留${r.reserved_qty||0}件。${Number(r.qty)<0?"请核对千易同步与出入库记录":"请核对库存与订单锁定数量"}，核对前无法继续出库`}));
     const supplyIssues:AnyRow[]=suggestions.filter((row)=>["critical","data","eta"].includes(String(row.alertLevel))).map((row)=>({
       level:row.alertLevel,type:row.alertLabel,
       detail:`${row.site} · ${row.channel} · ${row.sku}：${row.alertReason}`,
@@ -452,20 +454,23 @@ export async function GET(request:Request) {
     for(const project of newProductProjects.filter((row)=>row.overdue)) supplyIssues.unshift({level:"eta",type:"新品阶段逾期",detail:`${project.sku} · ${NEW_PRODUCT_STAGE_LABEL[project.stage]||project.stage} 已超过截止时间`});
     for(const batch of shipmentBatches.filter((row)=>row.exceptions.length)) for(const issue of batch.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${batch.batch_no} · ${issue.type}`,detail:`${batch.series_name}：${issue.detail}`});
     for(const batch of transportBatches) for(const leg of batch.legs) for(const issue of leg.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${leg.leg_no} · ${issue.type}`,detail:`${leg.site} · ${leg.channel}：${issue.detail}`});
-    for(const order of productionOrders.filter((row)=>row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：新增排产${order.visibleNewProductionQty}件，实际完工${order.visibleProducedQty}件`});
+    for(const order of productionOrders.filter((row)=>!row.historicalClosedAt&&row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：新增排产${order.visibleNewProductionQty}件，实际完工${order.visibleProducedQty}件`});
     for(const batch of visibleBatches.filter((row)=>row.stalled)) supplyIssues.unshift({level:"eta",type:"全链路节点停滞",detail:`${batch.sku} · ${BATCH_STAGE_LABEL[batch.stage]||batch.stage} 已${batch.stageAgeDays}天未更新，请${batch.stage_owner}跟进`});
     const batchStageCounts=visibleBatches.reduce((counts:Record<string,number>,batch)=>{counts[batch.stage]=(counts[batch.stage]??0)+1;return counts;},{});
     for(const batch of shipmentBatches) batchStageCounts[batch.stage]=(batchStageCounts[batch.stage]??0)+1;
     for(const leg of transportLegViews) batchStageCounts[leg.stage]=(batchStageCounts[leg.stage]??0)+1;
-    batchStageCounts.supply_confirm=(batchStageCounts.supply_confirm??0)+purchaseOrders.filter((row)=>["draft","supplier_confirmed"].includes(row.status)).length;
-    batchStageCounts.factory_production=(batchStageCounts.factory_production??0)+productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length;
+    batchStageCounts.supply_confirm=(batchStageCounts.supply_confirm??0)+purchaseOrders.filter((row)=>!row.historicalClosedAt&&["draft","supplier_confirmed"].includes(row.status)).length;
+    batchStageCounts.factory_production=(batchStageCounts.factory_production??0)+productionOrders.filter((row)=>!row.historicalClosedAt&&!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length;
     const activeShipments=shipmentBatches.filter((row)=>row.stage!=="on_shelf");
     const activeTransportBatches=transportBatches.filter((row)=>row.status!=="completed");
     const activeLegacyBatches=visibleBatches.filter((row)=>!["arrived","completed","on_shelf"].includes(row.stage));
     const iw=salesWindow("印尼",measuredAt),offlineSales=salesSummary?await wholesaleSalesSummary(database(),actor,iw.start,iw.end,iw.today):{topSkus:[],todayQty:0,periodQty:0};
     salesTopSkus.push(...offlineSales.topSkus);salesTopSkus.sort((a,b)=>Number(b.qty)-Number(a.qty));
     const metrics = {
-      inventoryQty:inventory.reduce((sum,r) => sum + Number(r.qty)-Number(r.reserved_qty||0), 0),
+      inventoryQty:inventory.reduce((sum,r) => sum + Math.max(0,Number(r.qty)-Number(r.reserved_qty||0)), 0),
+      inventoryKnown:inventory.filter(r=>r.quotaKnown!==false).length,
+      inventoryUnknown:inventory.filter(r=>r.stockSource==="qianyi"&&!r.quotaKnown).length,
+      inventorySource:inventory.some(r=>r.stockSource==="qianyi")?"qianyi":"local",
       pendingShelfQty:inventory.reduce((sum,r)=>sum+Number(r.pending_shelf_qty||0),0),
       reservedQty:inventory.reduce((sum,r)=>sum+Number(r.reserved_qty||0),0),
       quarantineQty:inventory.reduce((sum,r)=>sum+Number(r.quarantine_qty||0),0),
@@ -494,8 +499,8 @@ export async function GET(request:Request) {
       shipmentBatchCount:shipmentBatches.length,
       exceptionBatchCount:shipmentBatches.filter((row)=>row.exceptions.length).length,
       seriesOrderCount:purchaseOrders.length,
-      activeProductionOrderCount:productionOrders.filter((row)=>!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length,
-      readyToShipProductionOrderCount:productionOrders.filter((row)=>row.items.some((i:AnyRow)=>stockReadyQty(i,row.qc_status)>i.shippedQty)).length,
+      activeProductionOrderCount:productionOrders.filter((row)=>!row.historicalClosedAt&&!["cancelled","completed","completed_with_variance","ready_from_stock"].includes(row.status)).length,
+      readyToShipProductionOrderCount:productionOrders.filter((row)=>!row.historicalClosedAt&&row.items.some((i:AnyRow)=>stockReadyQty(i,row.qc_status)>i.shippedQty)).length,
       ...transportSummary(visibleBatches,shipmentBatches,transportLegViews),
       salesScopesUpdatedToday:salesScopeStatus.filter((row)=>row.updatedToday).length,
       salesScopesRequired:salesScopeStatus.length,
@@ -703,6 +708,7 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
   if (importKey.length < 12) throw new HttpError(400, "缺少有效的导入唯一标识");
   const db = database();
   const exists = await db.prepare("SELECT id,reversed_at FROM sales_imports WHERE import_key=?").bind(importKey).first<AnyRow>();
+  const physicalSource=await db.prepare("SELECT stock_source FROM qianyi_settings WHERE id=1").first<AnyRow>(),externalStock=physicalSource?.stock_source==="qianyi";
   const qianyiTakeover = await db.prepare("SELECT start_date FROM qianyi_settings WHERE id=1 AND import_enabled=1").first<AnyRow>();
   if(!staged&&rows.some(r=>r.qty>0)&&qianyiTakeover?.start_date&&businessDate>=qianyiTakeover.start_date&&await db.prepare("SELECT 1 FROM qianyi_shops WHERE active=1 AND site=? AND channel=? LIMIT 1").bind(site,channel).first())throw new HttpError(409,"该日期已由千易自动接管，请在同步核对中处理差异，避免重复销售和扣库；广告费用仍可单独补录");
   if (exists && !exists.reversed_at) throw new HttpError(409, "该文件或记录已经导入，系统已阻止重复扣库存");
@@ -723,9 +729,10 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
     ...(exists ? [db.prepare("UPDATE sales_imports SET import_key=? WHERE id=? AND import_key=? AND reversed_at IS NOT NULL")
       .bind(`reversed|${exists.id}|${makeId("archive")}`,exists.id,importKey)] : []),
     ...(totalQty>0?[db.prepare("UPDATE sales_imports SET report_kind='partial' WHERE site=? AND channel=? AND business_date=? AND report_kind IN ('complete','zero') AND reversed_at IS NULL").bind(site,channel,businessDate)]:[]),
-    db.prepare("INSERT INTO sales_imports (id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
-      .bind(importId, importKey, businessDate, site, channel, cleanText(payload.fileName, 180),sourceBatchRef, new Set(rows.map(row=>row.sku)).size, totalQty, actor.id, timestamp,reportKind),
+    db.prepare("INSERT INTO sales_imports (id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind,inventory_effect) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .bind(importId, importKey, businessDate, site, channel, cleanText(payload.fileName, 180),sourceBatchRef, new Set(rows.map(row=>row.sku)).size, totalQty, actor.id, timestamp,reportKind,externalStock?"external":"deduct"),
   ];
+  if(totalQty>0)statements.unshift(guardStatement(db,actor,"库存来源校验",externalStock?"EXISTS(SELECT 1 FROM qianyi_settings WHERE id=1 AND stock_source='qianyi')":"NOT EXISTS(SELECT 1 FROM qianyi_settings WHERE id=1 AND stock_source='qianyi')",[]));
   if(reportKind==="complete")statements.unshift(guardStatement(db,actor,"完整销售日报校验","NOT EXISTS(SELECT 1 FROM sales_imports WHERE site=? AND channel=? AND business_date=? AND total_qty>0 AND reversed_at IS NULL)",[site,channel,businessDate]));
   if(!staged&&totalQty>0)statements.unshift(guardStatement(db,actor,"千易销售接管核对","NOT EXISTS(SELECT 1 FROM qianyi_settings q JOIN qianyi_shops s ON s.active=1 WHERE q.id=1 AND q.import_enabled=1 AND q.start_date<=? AND s.site=? AND s.channel=?)",[businessDate,site,channel]));
   rows.forEach((row) => {
@@ -738,7 +745,7 @@ async function salesImport(actor:Actor, payload:AnyRow, staged?:{statements:D1Pr
       db.prepare("INSERT INTO sales_records (id,import_id,business_date,site,channel,sku,qty,unit_price,amount,source_ref,actor_id,created_at,currency,reported_amount,ad_cost) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(saleId, importId, businessDate, site, channel, row.sku, row.qty, price, row.amount??0, sourceBatchRef, actor.id, timestamp,row.currency,row.amount,row.adCost),
     );
-    if(row.qty>0) statements.push(
+    if(row.qty>0&&!externalStock) statements.push(
       db.prepare("INSERT INTO inventory_balances (site,channel,sku,name,qty,updated_at) VALUES (?,?,?,?,-?,?) ON CONFLICT(site,channel,sku) DO UPDATE SET qty=inventory_balances.qty-?,name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE inventory_balances.name END,updated_at=excluded.updated_at")
         .bind(site, channel, row.sku, name, row.qty, timestamp, row.qty),
       db.prepare("INSERT INTO inventory_movements (id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'销售出库',-?,qty,'销售导入',?,'销售统一扣库',?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?")
@@ -1355,7 +1362,7 @@ async function confirmTransportShelf(actor:Actor,payload:AnyRow){
   await db.batch([
     db.prepare("INSERT INTO transport_shelf_confirmations (id,leg_item_id,shelved_qty,listing_ref,note,actor_id,confirmed_at) VALUES (?,?,?,?,?,?,?)").bind(confirmationId,legItemId,shelvedQty,listingRef,note,actor.id,timestamp),
     db.prepare("UPDATE transport_leg_items SET pending_shelf_qty=pending_shelf_qty-?,sellable_qty=sellable_qty+?,updated_at=? WHERE id=? AND pending_shelf_qty>=?").bind(shelvedQty,shelvedQty,timestamp,legItemId,shelvedQty),
-    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+?,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(shelvedQty,shelvedQty,timestamp,item.site,item.channel,item.sku,shelvedQty),
+    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+CASE WHEN (SELECT stock_source FROM qianyi_settings WHERE id=1)='qianyi' THEN 0 ELSE ? END,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(shelvedQty,shelvedQty,timestamp,item.site,item.channel,item.sku,shelvedQty),
     db.prepare("INSERT INTO inventory_movements (id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'确认上架',?,qty,'上架确认',?,?,?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").bind(makeId("move"),shelvedQty,listingRef,note,actor.id,timestamp,item.site,item.channel,item.sku),
     audit(actor,"确认目的地SKU上架","transport_leg_item",legItemId,{shelvedQty,listingRef,note}),
   ]);
@@ -1501,7 +1508,7 @@ async function confirmShipmentShelf(actor:Actor,payload:AnyRow){
   const statements=[
     db.prepare("INSERT INTO shipment_shelf_confirmations (id,batch_item_id,site,channel,planned_qty,shelved_qty,listing_ref,note,actor_id,confirmed_at) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(makeId("shipment_shelf"),batchItemId,site,channel,allocation.qty,allocation.qty,listingRef,note,actor.id,timestamp),
     db.prepare("UPDATE shipment_batch_items SET shelved_qty=shelved_qty+?,updated_at=? WHERE id=?").bind(allocation.qty,timestamp,batchItemId),
-    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+?,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(allocation.qty,allocation.qty,timestamp,site,channel,item.sku,allocation.qty),
+    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+CASE WHEN (SELECT stock_source FROM qianyi_settings WHERE id=1)='qianyi' THEN 0 ELSE ? END,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(allocation.qty,allocation.qty,timestamp,site,channel,item.sku,allocation.qty),
     db.prepare("INSERT INTO inventory_movements (id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'确认上架',?,qty,'上架确认',?,?,?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").bind(makeId("move"),allocation.qty,listingRef,note,actor.id,timestamp,site,channel,item.sku),
     db.prepare("UPDATE shipment_batches SET stage=?,stage_owner='运营',updated_at=? WHERE id=?").bind(completed?"on_shelf":"shelf_pending",timestamp,item.batch_id),
     audit(actor,"确认批次SKU上架","shipment_batch",item.batch_id,{sku:item.sku,site,channel,qty:allocation.qty,listingRef,completed}),
@@ -1568,7 +1575,7 @@ async function confirmBatchShelf(actor:Actor,payload:AnyRow) {
   const completed=shelfScopesComplete(allocations,evidence);
   const statements=[
     db.prepare("UPDATE production_batches SET stage=?,stage_owner='运营',evidence_json=?,updated_at=? WHERE id=?").bind(completed?"on_shelf":"shelf_pending",JSON.stringify(evidence),timestamp,batchId),
-    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+?,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(scopeAllocation.qty,scopeAllocation.qty,timestamp,site,channel,batch.sku,scopeAllocation.qty),
+    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+CASE WHEN (SELECT stock_source FROM qianyi_settings WHERE id=1)='qianyi' THEN 0 ELSE ? END,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(scopeAllocation.qty,scopeAllocation.qty,timestamp,site,channel,batch.sku,scopeAllocation.qty),
     db.prepare("INSERT INTO inventory_movements (id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'确认上架',?,qty,'上架确认',?,?,?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").bind(makeId("move"),scopeAllocation.qty,listingRef,note,actor.id,timestamp,site,channel,batch.sku),
     audit(actor,"确认站点渠道上架","production_batch",batchId,{site,channel,listingRef,note,completed}),
   ];
@@ -1836,6 +1843,8 @@ function errorResponse(error:unknown) {
   if(/sales_summary_overlap/.test(String(error)))return Response.json({error:overlapMessage},{status:409});
   if(error instanceof FactoryDocumentError||error instanceof SalesAdSpendError)return Response.json({error:error.message},{status:error.status});
   if(/inventory_baseline_date/.test(String(error))) return Response.json({error:"已启用2026-09-30期初库存，请选择2026-10-01或之后的销售／费用日期，历史销售不可再次扣库"},{status:409});
+  if(/guard_qianyi_no_local_count/.test(String(error))) return Response.json({error:"实物库存由千易同步，请在千易修正后同步；本系统仅调整渠道份额"},{status:409});
+  if(/guard_qianyi_source_missing/.test(String(error))) return Response.json({error:"千易本次未返回当前库存，请先同步；历史值不能用于发货或锁定份额"},{status:409});
   if(/inventory_movements.balance_after|guard_|CHECK constraint|maintenance|closed finance/.test(String(error))) return Response.json({error:"库存或凭证已被更新，本次未覆盖；请刷新后重新核对"},{status:409});
   if(error instanceof HistoryError||error instanceof SkuCatalogError)return Response.json({error:error.message},{status:error.status});
   if(error instanceof InboundError)return Response.json({error:error.message,errors:error.errors},{status:error.status});

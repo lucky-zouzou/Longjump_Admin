@@ -19,6 +19,7 @@ function setup(clock=now){
 }
 test('physical source conserves available quota, dedicated stock and manual transfers',()=>{
  const f=setup();try{
+  f.stock.apply(f.users.admin);
   f.sqlite.prepare("UPDATE inventory_balances SET reserved_qty=3 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").run();
   f.move('渠道库存调拨',-10);f.move('渠道库存调拨',10,'Shopee');f.snapshot();
   f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),41);assert.equal(f.qty('Shopee'),60);
@@ -34,11 +35,11 @@ test('missing, ambiguous, duplicate, negative and unbalanced sources are never z
  assert.throws(()=>aggregateQianyiStock([warehouse],[{...row(),available:-1}],rules,[{sku:'BAG-A'}]),/异常/);
  assert.throws(()=>aggregateQianyiStock([warehouse],[],[],[]),/全部仓库/);
  const a=aggregateQianyiStock([warehouse],[{...row(),sku:'OTHER'}],rules,[{sku:'BAG-A'}]);assert.equal(a.pools.length,0);assert.equal(a.unmatched[0].total,108);
- const f=setup();try{f.stock.apply(f.users.admin);f.snapshot([]);f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),51);assert.match(f.stock.status().plan.pools.find(p=>p.sku==='BAG-A').issue,/缺少/);}finally{f.sqlite.close();}
+ const f=setup();try{f.stock.apply(f.users.admin);f.snapshot([]);f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),51);assert.match(f.stock.status().plan.pools.find(p=>p.sku==='BAG-A').issue,/本次未返回/);}finally{f.sqlite.close();}
 });
-test('sample and offline movements block snapshot overwrite until evidence is confirmed',()=>{
+test('pending outbound holds quota without freezing physical mirror',()=>{
  const f=setup();try{f.stock.apply(f.users.admin);f.move('营销样品出库',-3);f.sqlite.exec("UPDATE inventory_balances SET qty=qty-3 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'");f.snapshot([row(98)]);
-  f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),48);const p=f.stock.preview();assert.match(p.pools.find(p=>p.sku==='BAG-A').issue,/出入库/);
+  f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),46);const p=f.stock.preview();assert.match(p.pools.find(p=>p.sku==='BAG-A').issue,/出入库/);
   assert.throws(()=>f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:''}),/单号/);
   f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:'TEST-QY-OUT-001 已核对样品出库'});assert.equal(f.qty('TikTok'),49);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_stock_confirmations').get().n,1);
   f.snapshot([row(96)]);f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),48);
@@ -53,13 +54,13 @@ test('an unresolved initial outbound is not forgotten when it ages out of seven 
   assert.equal(f.stock.preview().pools[0].status,'review');
   date=new Date('2026-12-14T06:00:00Z');
   f.snapshot();f.stock.apply(f.users.admin);
-  assert.equal(f.stock.preview().pools[0].status,'review');assert.equal(f.qty('TikTok'),10);
+  assert.equal(f.stock.preview().pools[0].status,'review');assert.equal(f.qty('TikTok'),49);
  }finally{f.sqlite.close();}
 });
-test('stale preview, pending shelving, and insufficient quota for holds cannot overwrite',()=>{
+test('stale preview is rejected; workflow holds cannot freeze physical mirror',()=>{
  const f=setup();try{
   let p=f.stock.preview();f.move('渠道库存调拨',1);f.move('渠道库存调拨',-1,'Shopee');assert.throws(()=>f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:'TEST 已核对'}),/变化/);
-  f.sqlite.exec("UPDATE inventory_balances SET pending_shelf_qty=1 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'");f.snapshot();f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),10);assert.match(f.stock.preview().pools[0].issue,/待上架/);
+  f.sqlite.exec("UPDATE inventory_balances SET pending_shelf_qty=1 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'");f.snapshot();f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok'),52);assert.match(f.stock.preview().pools[0].issue,/待上架/);
   f.sqlite.exec("UPDATE inventory_balances SET pending_shelf_qty=0,reserved_qty=90 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'");assert.match(f.stock.preview().pools[0].issue,/已锁/);
  }finally{f.sqlite.close();}
 });
@@ -73,7 +74,7 @@ test('financial reversal does not restock an external report or a sale absorbed 
 });
 test('external sales import succeeds despite negative legacy balance and never deducts it twice',async()=>{
  const f=setup();try{
-  f.sqlite.exec("UPDATE inventory_balances SET qty=-100 WHERE site='印尼' AND sku='BAG-A';UPDATE qianyi_settings SET import_enabled=1,start_date='2026-12-01'");
+  f.sqlite.exec("UPDATE qianyi_settings SET stock_source='local'; UPDATE inventory_balances SET qty=-100 WHERE site='印尼' AND sku='BAG-A';UPDATE qianyi_settings SET stock_source='qianyi',import_enabled=1,start_date='2026-12-01'");
   const remote={orders:async()=>[{orderNumber:'QY-1',shopId:1,currency:'IDR',shippingTime:Date.parse('2026-12-03T06:00:00Z'),status:'SHIPPED',skuList:[{orderSkuId:1,sku:'bag-a',quantity:2,payAmount:200}]}],list:async type=>type==='QUERY_SHOP_LIST'?[{shopId:1,name:'TEST',siteCode:'ID',platform:'TIKTOK',currency:'IDR',status:'UNLOCK',authExpiredStatus:'NORMAL'}]:[]};
   const svc=createQianyiSync({db:f.sqlite,client:remote,credentials:()=>null,now});await svc.sync(f.users.admin,{date:'2026-12-03'});await svc.sync(f.users.admin,{date:'2026-12-03'});
   assert.equal(f.sqlite.prepare('SELECT count(*) n FROM sales_records').get().n,1);assert.equal(f.sqlite.prepare('SELECT inventory_effect FROM sales_imports').get().inventory_effect,'external');assert.equal(f.qty('TikTok'),-100);assert.equal(f.sqlite.prepare("SELECT count(*) n FROM inventory_movements WHERE reference_type='千易销售同步'").get().n,0);
@@ -85,8 +86,8 @@ test('maintenance blocks physical writes atomically',()=>{
 test('finance keeps ERP non-sellable assets separate; stale views remain visible but cannot apply',async()=>{
  const f=setup();try{
   f.stock.apply(f.users.admin);
-  const v=(await inventoryValuation(f.db)).rows.find(r=>r.site==='印尼'&&r.sku==='BAG-A'&&r.channel==='千易仓库占用');
-  assert.equal(v.totalQty,7);assert.equal(v.reserved,5);assert.equal(v.quarantine,2);assert.equal(v.actualValueCny,null);
+  const v=(await inventoryValuation(f.db)).rows.find(r=>r.site==='印尼'&&r.sku==='BAG-A'&&r.channel==='千易实物');
+  assert.equal(v.totalQty,108);assert.equal(v.reserved,5);assert.equal(v.quarantine,2);assert.equal(v.actualValueCny,null);
   f.sqlite.exec("UPDATE qianyi_snapshots SET fetched_at='2026-12-03T00:00:00Z'");
   assert.equal(f.stock.status().plan.stale,true);assert.equal(f.stock.status().plan.pools[0].available,101);
   assert.throws(()=>f.stock.apply(f.users.admin),/超过1小时/);
@@ -104,4 +105,126 @@ test('explicit exclusions stay out of stock and daily sales even if the code lat
   let g=qianyiDayGroups([order],[shop],'2026-12-03',['BAG-A'])[0];assert.equal(g.orderCount,0);assert.deepEqual(g.rows,[]);assert.deepEqual(g.issues,[]);
   g=qianyiDayGroups([{...order,skuList:[...order.skuList,{orderSkuId:2,sku:'KEEP',quantity:3,payAmount:300}]}],[shop],'2026-12-03',['BAG-A'])[0];assert.equal(g.orderCount,1);assert.equal(g.rows[0].sku,'KEEP');assert.equal(g.rows[0].qty,3);assert.equal(g.rows[0].amount,300);
  }finally{f.sqlite.close();}
+});
+
+test('missing values never count as zero/current stock and cannot authorize new holds; explicit zero is current',async()=>{
+ const {currentInventory}=await import('../lib/qianyi-inventory-view.mjs');
+ const {stockForSku}=await import('../lib/wholesale-catalog.mjs');
+ const f=setup();try{
+  f.stock.apply(f.users.admin);f.snapshot([]);f.stock.apply(f.users.admin);
+  const rows=await currentInventory(f.db,f.sqlite.prepare("SELECT * FROM inventory_balances WHERE site='印尼'").all());
+  const a=rows.find(r=>r.sku==='BAG-A');assert.equal(a.physicalTotal,null);assert.equal(a.historicalPhysicalTotal,108);assert.equal(a.sourceState,'missing');assert.equal(a.quotaKnown,false);assert.equal(stockForSku(rows,'BAG-A').available,null);
+  assert.throws(()=>f.sqlite.exec("UPDATE inventory_balances SET reserved_qty=1 WHERE site='印尼' AND sku='BAG-A'"),/guard_qianyi_source_missing/);
+  assert.throws(()=>f.sqlite.exec("UPDATE inventory_balances SET qty=qty-1 WHERE site='印尼' AND sku='BAG-A'"),/guard_qianyi_source_missing/);
+  assert.equal((await inventoryValuation(f.db)).rows.find(r=>r.sku==='BAG-A'&&r.channel==='千易实物').totalQty,null);
+  f.snapshot([{...row(0),total:0,allocated:0,unavailable:0}]);f.stock.apply(f.users.admin);
+  const zero=(await currentInventory(f.db,f.sqlite.prepare("SELECT * FROM inventory_balances WHERE site='印尼'").all())).find(r=>r.sku==='BAG-A');assert.equal(zero.physicalTotal,0);assert.equal(zero.quotaKnown,true);
+ }finally{f.sqlite.close();}
+});
+test('one missing warehouse row cannot turn a partial country subtotal into current stock',()=>{
+ const f=setup(),w2={...warehouse,id:2,name:'SECOND'};try{
+  f.sqlite.prepare('UPDATE qianyi_settings SET warehouse_rules_json=?').run(JSON.stringify([...rules,{...rules[0],id:'2',name:w2.name}]));
+  const read=xs=>{f.snapshot(xs);f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json=? WHERE kind='warehouses'").run(JSON.stringify([warehouse,w2]));};
+  read([row(100),{...row(20),warehouseId:2,warehouse:w2.name}]);f.stock.apply(f.users.admin);
+  read([row(90)]);f.stock.apply(f.users.admin);
+  const p=f.sqlite.prepare("SELECT * FROM qianyi_physical_stock WHERE sku='BAG-A' AND site='印尼'").get();assert.equal(p.state,'missing');assert.equal(p.total,134);assert.match(f.stock.preview().pools.find(p=>p.sku==='BAG-A').issue,/本次未返回/);
+  read([row(90),{...row(0),warehouseId:2,warehouse:w2.name}]);f.stock.apply(f.users.admin);assert.equal(f.sqlite.prepare("SELECT state FROM qianyi_physical_stock WHERE sku='BAG-A' AND site='印尼'").get().state,'current');
+ }finally{f.sqlite.close();}
+});
+test('physical count updates despite quota deficit or closed month; finance counts physical stock once',async()=>{
+ const f=setup();try{
+  f.stock.apply(f.users.admin);f.sqlite.exec("UPDATE inventory_balances SET reserved_qty=50,pending_shelf_qty=9,quarantine_qty=2 WHERE site='印尼' AND sku='BAG-A' AND channel='TikTok'");
+  f.snapshot([row(20)]);f.stock.apply(f.users.admin);const p=f.stock.preview().pools.find(p=>p.sku==='BAG-A');assert.equal(p.total,27);assert.match(p.issue,/渠道份额不足/);assert.equal(f.qty('TikTok'),10);
+  const v=(await inventoryValuation(f.db)).rows.find(r=>r.sku==='BAG-A'&&r.site==='印尼'&&r.channel==='千易实物');assert.equal(v.totalQty,27);
+  f.sqlite.prepare("INSERT INTO finance_period_events(id,month,revision,status,snapshot_json,evidence,actor_id,created_at) VALUES('close-test','2026-12',1,'closed','{}','TEST',?,?)").run(f.users.admin.id,now().toISOString());
+  f.snapshot([row(80)]);f.stock.apply(f.users.admin);assert.equal(f.sqlite.prepare("SELECT total FROM qianyi_physical_stock WHERE sku='BAG-A' AND site='印尼'").get().total,87);assert.equal(f.qty('TikTok'),10,'closed quota ledger is not rewritten');
+ }finally{f.sqlite.close();}
+});
+const remoteLog=(bill,qty=4,extra={})=>({warehouseName:warehouse.name,warehouseId:1,sku:'BAG-A',billNumber:bill,uniqueId:'LOG-1',inventoryBefore:100,inventoryAfter:100-qty,inventoryDiff:-qty,operateTime:'2026-12-04 12:00:00',...extra});
+async function outgoing(f,qty=4){const id=await f.create({qty,businessDate:'2026-12-01'});await f.approve(id);await f.ship(id,qty,'2026-12-04',{warehouse:warehouse.name,erpBillNumber:'QY-OUT-1',erpWarehouse:warehouse.name});return f.sqlite.prepare('SELECT * FROM wholesale_shipments WHERE order_id=?').get(id);}
+async function saveLogs(f,raw,options={}){const {persistInventoryLogs}=await import('../server/qianyi-outbound.mjs');const run=f.stock.source().snapshot.run_id;return persistInventoryLogs(f.sqlite,raw,warehouse,run,now().toISOString(),options.range);}
+test('offline shipment auto-match covers both channel allocations, is idempotent and does not deduct physical twice',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();try{
+  f.stock.apply(f.users.admin);const s=await outgoing(f);assert.equal(s.erp_bill_number,'QY-OUT-1');
+  assert.equal(f.sqlite.prepare("SELECT SUM(pending_outbound_qty) n FROM qianyi_quota_state WHERE site='印尼' AND sku='BAG-A'").get().n,4);
+  f.snapshot([row(97)]);await saveLogs(f,[remoteLog('QY-OUT-1')]);f.stock.apply(f.users.admin);
+  assert.equal(f.stock.preview().outbound.find(x=>x.id===s.id||x.shipmentNo===s.shipment_no).status,'matched');
+  assert.equal(f.qty('TikTok')+f.qty('Shopee'),97);
+  assert.equal(f.sqlite.prepare("SELECT total FROM qianyi_physical_stock WHERE sku='BAG-A' AND site='印尼'").get().total,104);
+  f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok')+f.qty('Shopee'),97);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_outbound_claims').get().n,1);
+  // Later correction invalidates the link, even after its movement watermark advanced.
+  t.mock.timers.tick(1000);f.snapshot([row(98)]);await saveLogs(f,[remoteLog('QY-OUT-1',3)]);f.stock.apply(f.users.admin);
+  assert.equal(f.stock.preview().outbound[0].status,'changed');assert.equal(f.qty('TikTok')+f.qty('Shopee'),94);
+  const p=f.stock.preview();f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:'QY-OUT-1 修订后重新核对出库'});assert.equal(f.qty('TikTok')+f.qty('Shopee'),98);
+  f.snapshot([row(98)]);f.stock.apply(f.users.admin);assert.equal(f.qty('TikTok')+f.qty('Shopee'),98,'confirmed changed version does not hold quota again');
+ }finally{f.sqlite.close();}
+});
+test('matching rejects wrong quantity, stale logs, ambiguous local bills and post-snapshot shipments',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();try{
+  f.stock.apply(f.users.admin);await outgoing(f);f.snapshot([row(97)]);await saveLogs(f,[remoteLog('QY-OUT-1',3)]);assert.equal(f.stock.preview().outbound[0].status,'unmatched');
+  await saveLogs(f,[remoteLog('QY-OUT-1')]);f.snapshot([row(97)]);assert.equal(f.stock.preview().outbound[0].status,'unmatched','previous-run unconfirmed log is insufficient');
+  await saveLogs(f,[remoteLog('QY-OUT-1')]);assert.equal(f.stock.preview().outbound[0].status,'matched');
+  await saveLogs(f,[remoteLog('QY-OUT-1'),remoteLog('QY-OUT-1',1,{uniqueId:'UNKNOWN-LINE',sku:'NOT-IN-CATALOG'})]);
+  assert.equal(f.stock.preview().outbound[0].status,'unmatched','unmapped remote SKU must prevent partial document matching');
+  const cursor=f.stock.source().readCursor;await outgoing(f);f.snapshot([row(93)],cursor);await saveLogs(f,[remoteLog('QY-OUT-1',8)]);assert.ok(f.stock.preview().outbound.every(r=>r.status==='ambiguous'));
+ }finally{f.sqlite.close();}
+});
+test('sample dispatch matches exact full manifest, warehouse and source number',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const base=setup();try{
+  base.stock.apply(base.users.admin);const {marketingSamplesFixture}=await import('./marketing-samples-fixture.mjs');const f=marketingSamplesFixture(base),{id}=await f.create();await f.approve(id);await f.assign(id);await f.ship(id,4,{erpBillNumber:'SAMPLE-QY-1',erpWarehouse:warehouse.name});
+  base.snapshot([row(97)]);await saveLogs(base,[remoteLog('SAMPLE-QY-1')]);base.stock.apply(base.users.admin);assert.equal(base.stock.preview().outbound[0].status,'matched');assert.equal(base.qty('TikTok')+base.qty('Shopee'),97);
+  const {persistInventoryLogs}=await import('../server/qianyi-outbound.mjs');assert.throws(()=>persistInventoryLogs(base.sqlite,[remoteLog('SAMPLE-QY-1',4,{warehouseName:'WRONG'})],warehouse,'x',now().toISOString()),/仓库不一致/);
+  t.mock.timers.tick(1000);base.snapshot([row(101)]);await saveLogs(base,[],{range:{from:'2026-12-01',to:'2026-12-05'}});base.stock.apply(base.users.admin);assert.equal(base.stock.preview().outbound[0].status,'changed','deleted remote evidence reopens reconciliation');
+ }finally{base.sqlite.close();}
+});
+test('denied log API leaves automatic association pending but never blocks physical refresh',async()=>{
+ const f=setup();try{
+  const remote={orders:async()=>[],list:async type=>{
+   if(type==='QUERY_INVENTORY_LOG_LIST')throw Object.assign(Error('no permission'),{code:'NO_PERMISSION'});
+   if(type==='QUERY_SHOP_LIST')return[{shopId:1,name:'TEST',siteCode:'ID',platform:'TIKTOK',currency:'IDR',status:'UNLOCK',authExpiredStatus:'NORMAL'}];
+   if(type==='QUERY_WAREHOUSE_LIST')return[warehouse];if(type==='QUERY_SIMPLE_LIST_INVENTORY_V2')return[row(80)];return[];
+  }};
+  await createQianyiSync({db:f.sqlite,client:remote,credentials:()=>null,now}).sync(f.users.admin,{date:'2026-12-03'});
+  assert.equal(f.sqlite.prepare("SELECT total FROM qianyi_physical_stock WHERE sku='BAG-A' AND site='印尼'").get().total,87);
+  assert.equal(f.qty('TikTok'),40);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_outbound_matches').get().n,0);
+  const run=f.sqlite.prepare('SELECT summary_json FROM qianyi_runs ORDER BY rowid DESC LIMIT 1').get();assert.match(run.summary_json,/inventoryLogs/);
+ }finally{f.sqlite.close();}
+});
+test('local inbound, historical wholesale returns and manual reports never add or subtract ERP physical stock',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();try{
+  f.stock.apply(f.users.admin);
+  const {previewInbound,submitInbound}=await import('../lib/inbound.mjs');
+  f.sqlite.prepare("INSERT INTO warehouses(id,code,site,channel,name,active,created_at,updated_at) VALUES('TEST-IN','TEST-IN','印尼','TikTok','TEST-IN',1,'2026-01-01','2026-01-01')").run();
+  const p=await previewInbound(f.db,f.users.admin,{rows:[{receiptNo:'TEST-RECEIVE',businessDate:'2026-12-04',site:'印尼',channel:'TikTok',sku:'BAG-A',qty:3,proofRef:'TEST-RECEIVE-PROOF',warehouseCode:'TEST-IN',note:'TEST physical receipt evidence'}]});
+  assert.equal(p.lines[0].after.available,p.lines[0].before.available);
+  await submitInbound(f.db,f.users.admin,{rows:p.rows,previewToken:p.token,confirmed:true});assert.equal(f.qty('TikTok'),51);
+  const s=await outgoing(f);const before=f.qty('TikTok')+f.qty('Shopee');
+  const item=f.sqlite.prepare('SELECT id FROM wholesale_order_items WHERE order_id=?').get(s.order_id);
+  await f.change(f.users.admin,s.order_id,'orderReturn',{itemId:item.id,qty:1,resellable:true,businessDate:'2026-12-04',proofRef:'TEST RETURN RECEIPT',reason:'TEST actual returned parcel',receivedConfirmed:true});
+  assert.equal(f.qty('TikTok')+f.qty('Shopee'),before,'physical return waits for ERP mirror');
+  const {svc}=await import('./system-fixture.mjs');svc.setDb(f.db);
+  await svc.salesImport(f.users.indonesia,{site:'印尼',channel:'TikTok',businessDate:'2026-12-03',sourceBatchRef:'TEST-MANUAL',importKey:'TEST-MANUAL-UNIQUE-001',rows:[{sku:'BAG-A',qty:1,amount:200}]});
+  assert.equal(f.qty('TikTok')+f.qty('Shopee'),before);assert.equal(f.sqlite.prepare("SELECT inventory_effect FROM sales_imports WHERE source_batch_ref='TEST-MANUAL'").get().inventory_effect,'external');
+  assert.equal(f.sqlite.prepare("SELECT total FROM qianyi_physical_stock WHERE site='印尼' AND sku='BAG-A'").get().total,108);
+  await assert.rejects(()=>svc.inventoryAdjust(f.users.admin,{site:'印尼',channel:'TikTok',sku:'BAG-A',countedQty:999,reason:'TEST MUST NOT OVERRIDE'}),/guard_qianyi_no_local_count/);
+ }finally{f.sqlite.close();}
+});
+
+test('physical history, quota, exact outbound links and review versions survive backup restore',async()=>{
+ const {mkdtempSync,rmSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
+ const {createBackup,restoreBackup}=await import('../server/backup.mjs'),{fileBucket,openDatabase}=await import('../server/storage.mjs');
+ const dir=mkdtempSync(join(tmpdir(),'lj-qianyi-mirror-backup-')),f=setup();let restored;
+ try{
+  f.stock.apply(f.users.admin);await outgoing(f);f.snapshot([row(97)]);await saveLogs(f,[remoteLog('QY-OUT-1')]);f.stock.apply(f.users.admin);
+  f.snapshot([row(98)]);await saveLogs(f,[remoteLog('QY-OUT-1',3)]);f.stock.apply(f.users.admin);
+  const p=f.stock.preview();f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A'},token:p.token,evidence:'QY-OUT-1 真实修订出库已核对'});
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM qianyi_outbound_reviews').get().n,1);
+  f.snapshot([]);f.stock.apply(f.users.admin);
+  const tables=['qianyi_physical_stock','qianyi_quota_state','qianyi_inventory_logs','qianyi_outbound_matches','qianyi_outbound_claims','qianyi_warehouse_stock_seen','qianyi_outbound_reviews','qianyi_stock_confirmations'];
+  const expected=tables.map(t=>f.sqlite.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all());
+  const file=join(dir,'backup.tar');await createBackup({DB:f.db,WHOLESALE_FILES:fileBucket(join(dir,'files'))},file);
+  await restoreBackup(file,join(dir,'restored'));restored=openDatabase(join(dir,'restored','business.sqlite'));
+  tables.forEach((t,i)=>assert.deepEqual(restored.sqlite.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all(),expected[i],t));
+  assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
+ }finally{restored?.sqlite.close();f.sqlite.close();rmSync(dir,{recursive:true,force:true});}
 });
