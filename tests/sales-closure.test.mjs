@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {svc as api} from './system-fixture.mjs';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import ts from 'typescript';
+import {svc as api,race} from './system-fixture.mjs';
 import {readHistory} from '../lib/history-query.mjs';
 import {createQianyiStock} from '../server/qianyi-stock.mjs';
 import {readField} from '../lib/field-sales.mjs';
@@ -8,6 +13,8 @@ import {fixture} from '../tests/fixtures.mjs';
 import {createQianyiSync} from '../server/qianyi-sync.mjs';
 import {operatorWorkspaceActor} from '../lib/operator-workspace.mjs';
 import {readSalesTargets,saveSalesTarget,salesTargetHistory} from '../lib/sales-targets.mjs';
+import {shopAttribution} from '../lib/shop-target-attribution.mjs';
+import {buildTargetReport} from '../lib/sales-target-model.mjs';
 import {readSalesDashboard} from '../lib/sales-dashboard.mjs';
 async function prepare(){
 const f=fixture(),now=new Date('2026-12-02T08:00:00Z'),day='2026-12-01';
@@ -100,4 +107,177 @@ test('可用 101→缺行→明确零，个人业绩与外勤不再引用历史 
   assert.equal(r.available,expected);assert.equal(field.indonesia,expected===51?101:expected);
   if(expected==null){assert.equal(r.inventoryHistory[0].qty,51);assert.equal(field.history[0].reason,'本次未返回');}
  }
+});
+
+function reviewHtml(data,params={}){
+ const url=new URL('../app/qianyi-daily-review.tsx',import.meta.url),m={exports:{}};
+ const js=ts.transpileModule(readFileSync(url,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
+ new Function('require','exports',js)(createRequire(url),m.exports);
+ return renderToStaticMarkup(React.createElement(m.exports.default,{data,busy:false,manage:!!data.admin,...params}));
+}
+test('待核日报按来源分流，原单定位跨过首屏，待财务复核时不重复申请，核准后移出待办',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());const {admin,finance,malaysia}=f.users;
+ const state=await f.revise(9),key='QIANYI:'+f.day+':马来西亚:TikTok';
+ const batch=state.batches[0],c=state.reviewCandidates[0];
+ assert.equal(c.next,'compare');
+ const html=reviewHtml({...state,batches:[...Array.from({length:23},(_,i)=>({...batch,site:'other'+i})),batch]},{initialBatchId:key});
+ assert.match(html,/比对分店差异/);assert.doesNotMatch(html,/核对已有日报|other0/);
+ assert.match(reviewHtml(state,{initialBatchId:key+'-unknown'}),/未返回这组日报/);
+ const p=f.request(state),waiting=f.svc.status(admin);
+ assert.equal(waiting.reviewCandidates[0].requestId,p.id);
+ assert.doesNotMatch(reviewHtml(waiting),/比对分店差异|核对已有日报/);
+ assert.equal(f.svc.status(malaysia).dailyReplacements.length,0);
+ assert.equal(f.svc.status(malaysia).reviewCandidates.length,0);
+ const financeState=f.svc.status(finance);
+ assert.ok(reviewHtml(financeState,{initialReviewId:p.id}).includes('<details open=""><summary data-entity-id="'+p.id+'">'));
+ assert.match(reviewHtml(financeState,{initialReviewId:'old-id'}),/未返回这笔申请/);
+ f.svc.dailyReview(finance,p);
+ const done=f.svc.status(admin);
+ assert.equal(done.reviewCandidates.length,0);assert.equal(done.pendingReplacements,0);
+ assert.equal(done.batches[0].status,'imported');
+ assert.doesNotMatch(reviewHtml(done),/查看待复核申请|确认替代 ·/);
+});
+test('超过 24 小时提示原日期重读，重读后按版本恢复或退回，保留原日报',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());const {admin,finance}=f.users;
+ const p=f.request(await f.revise(9));
+ f.sqlite.exec("UPDATE qianyi_snapshots SET fetched_at='2026-12-01T07:59:59Z' WHERE kind='daily'");
+ const stale=f.svc.status(admin),blocked=f.svc.status(finance);
+ assert.equal(stale.reviewCandidates[0].next,'refresh');
+ assert.match(reviewHtml(stale),/重读该发货日/);
+ assert.match(blocked.dailyReplacements[0].blocker,/24 小时/);
+ assert.match(reviewHtml(blocked,{initialReviewId:p.id}),/disabled="" value="approve"/);
+ assert.throws(()=>f.svc.dailyReview(finance,p),/重新读取/);
+ await f.sync();
+ assert.equal(f.svc.status(finance).dailyReplacements[0].blocker,undefined);
+ await f.revise(12);
+ assert.match(f.svc.status(finance).dailyReplacements[0].blocker,/源单已变化/);
+ f.svc.dailyReview(finance,{...p,action:'reject'});
+ assert.equal(f.svc.status(admin).reviewCandidates[0].next,'compare');
+ assert.equal(f.sqlite.prepare('SELECT total_qty FROM sales_imports WHERE reversed_at IS NULL').get().total_qty,9);
+});
+
+const period='2026-12',workspace={site:'马来西亚',channel:'TikTok'};
+function assignShop(f,id,owner,date=f.day){
+ f.sqlite.prepare("INSERT OR REPLACE INTO operator_shop_assignments VALUES(?,?,?,?,?)").run(id,owner.id,'TEST',f.users.admin.id,date);
+}
+function directory(f,rev,date,who){
+ const stores=['1','2'].map(id=>({...workspace,id,name:'MY'+id,ownerId:id==='1'?who.id:f.users.malaysia.id,operating:true}));
+ f.sqlite.prepare('INSERT INTO business_directory_versions VALUES(?,?,?,?,?,?,?)').run('v'+rev,rev,date,JSON.stringify(stores),'TEST',f.users.admin.id,date);
+}
+function shopGoal(shopId,owner,more={}){
+ return {shopId,ownerId:owner.id,month:period,...workspace,revenueCny:100,quantity:10,budgetCny:30,reason:'月度业务目标',version:0,...more};
+}
+const sources=(f,actor,key)=>readSalesTargets(f.db,actor,period,{now:new Date('2026-12-02T08:00:00Z'),fx:{rates:{MYR:.5}},source:key});
+test('已归属但未设目标也有个人业绩；真实店名、原单、双人隔离及复核状态',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());
+ const {admin,malaysia,indonesia}=f.users;
+ assignShop(f,'1',malaysia);assignShop(f,'2',indonesia);
+ const r=await f.targets(admin);
+ assert.equal(r.people.length,2);
+ assert.equal(r.shopSummary.qty,r.total.qty);
+ assert.deepEqual(r.reconciliation,{qtyDelta:0,revenueDelta:0});
+ assert.equal(r.shopSummary.revenueCny,180);
+ for(const [u,shopId,qty] of [[malaysia,'1',2],[indonesia,'2',7]]){
+  const p=r.people.find(x=>x.id===u.id);
+  assert.equal(p.name,u.name);assert.equal(p.revenueCny,qty*20);assert.equal(p.qty,qty);
+  assert.equal(p.assigned,0);assert.equal(p.achievement,null);assert.equal(p.revenueGap,null);
+  assert.deepEqual(p.scopeLabels,['马来西亚 · TikTok · MY'+shopId]);
+  assert.equal(p.inventoryShare,null);
+  const actor=await operatorWorkspaceActor(f.db,u,workspace);
+  const rows=(await f.targets(actor)).rows;
+  assert.equal(rows.length,1);assert.equal(rows[0].ownerName,p.name);
+  const detail=await sources(f,actor,rows[0].key);
+  assert.equal(detail.rows.length,1);assert.equal(detail.rows[0].orderId,'TEST-ORDER'+(Number(shopId)-1));
+  assert.equal(detail.rows[0].qty,qty);assert.equal(detail.rows[0].amount,qty*10);
+  await assert.rejects(sources(f,actor,r.shopRows.find(x=>x.shopId!==shopId).key),e=>e.status===404);
+ }
+ await saveSalesTarget(f.db,admin,shopGoal('1',malaysia));
+ await f.revise(9);
+ const held=await f.targets(malaysia);
+ assert.equal(held.total.qty,2);assert.equal(held.total.achievement,null);assert.equal(held.total.revenueGap,null);
+ assert.equal(held.rows[0].reviews[0].pendingQty,9);
+});
+test('一人两店按指标计算目标，批量保存整批成功或回滚，站点目标不与分店叠加',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());const {admin,malaysia}=f.users;
+ assignShop(f,'1',malaysia);assignShop(f,'2',malaysia);
+ const team=shopGoal(undefined,malaysia,{revenueCny:200});
+ await saveSalesTarget(f.db,admin,team);
+ const first=shopGoal('1',malaysia,{note:'保留原备注',quantity:0}),second=shopGoal('2',malaysia,{revenueCny:0});
+ await saveSalesTarget(f.db,admin,first);
+ const batch=allocations=>saveSalesTarget(f.db,admin,{month:period,reason:'两店月度计划',allocations});
+ const partial=(await f.targets(admin)).people[0];
+ assert.equal(partial.revenueCny,180);assert.equal(partial.targetActual,40);
+ assert.equal(partial.untargetedRevenue,140);assert.equal(partial.achievement,.4);
+ assert.equal(partial.revenueGap,60);assert.equal(partial.quantityAchievement,null);
+ await assert.rejects(batch([second,first]),e=>e.status===409);
+ await assert.rejects(batch([second,second]),/重复/);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM sales_shop_targets').get().n,1);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM sales_shop_target_events').get().n,1);
+ const saved=await batch([{...first,note:undefined,version:1},second]);assert.equal(saved.saved.length,2);
+ const report=await f.targets(admin),mine=await f.targets(malaysia);
+ assert.equal(report.total.targetRevenue,200);assert.equal(report.total.revenueCny,180);
+ assert.equal(report.shopSummary.targetRevenue,100);assert.equal(report.shopSummary.achievement,.4);
+ assert.equal(mine.total.qty,9);assert.equal(mine.total.quantityAchievement,.7);assert.equal(mine.total.quantityGap,3);
+ assert.equal(mine.rows[0].target.note,first.note);assert.equal(mine.people.length,1);
+ assert.deepEqual(report.rows.find(r=>r.target).shopAllocation,{revenue:100,quantity:10,budget:60});
+});
+test('按生效日交接，权限未同步不放行，目标显式转交且不带走前任销量或调整历史',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());const {admin,malaysia,indonesia}=f.users;
+ assignShop(f,'1',malaysia);assignShop(f,'2',malaysia);
+ directory(f,1,'2026-12-01',malaysia);
+ const goal=shopGoal('1',malaysia,{note:'仅原负责人可见'});
+ const {id}=await saveSalesTarget(f.db,admin,goal);
+ directory(f,2,'2026-12-02',indonesia);
+ assert.equal((await f.targets(malaysia)).rows.length,1);
+ await assert.rejects(saveSalesTarget(f.db,admin,{...goal,version:1}),e=>e.status===409);
+ assignShop(f,'1',indonesia,'2026-12-02');
+ const current=await operatorWorkspaceActor(f.db,indonesia,workspace);
+ const r=await f.targets(admin),before=await f.targets(current);
+ assert.equal(r.people.find(x=>x.id===malaysia.id).qty,9);
+ const newRow=r.shopRows.find(x=>x.ownerId===indonesia.id);
+ assert.ok(newRow.assignmentConflict);assert.equal(newRow.previousTarget.id,id);
+ assert.equal(before.rows[0].qty,null);assert.equal(before.rows[0].target,null);
+ assert.equal(before.rows[0].expectedDays,0);assert.ok(!JSON.stringify(before).includes(goal.note));
+ await assert.rejects(sources(f,current,r.shopRows.find(x=>x.target).key),e=>e.status===404);
+ const move=shopGoal('1',indonesia,{version:1});
+ await assert.rejects(saveSalesTarget(f.db,admin,move),/转交/);
+ await saveSalesTarget(f.db,admin,{...move,transferFrom:malaysia.id});
+ const after=await f.targets(admin),personal=await f.targets(current);
+ assert.equal(after.shopSummary.targetRevenue,100);assert.equal(after.shopSummary.qty,9);
+ assert.equal(after.people.find(x=>x.id===malaysia.id).qty,9);
+ assert.equal(personal.total.targetRevenue,100);assert.equal(personal.total.qty,null);
+ assert.equal(personal.rows[0].target.note,'');
+ const history=await salesTargetHistory(f.db,current,id);
+ assert.equal(history.length,1);assert.equal(history[0].before,null);
+ assert.equal((await salesTargetHistory(f.db,admin,id)).length,2);
+});
+test('批量下达提交前一店交接，整批任务、审计和变更记录一起回滚',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());
+ const {admin,malaysia,indonesia}=f.users;
+ for(const id of ['1','2'])assignShop(f,id,malaysia);
+ const batch={month:period,reason:'两个店铺目标',allocations:['1','2'].map(id=>shopGoal(id,malaysia))};
+ const [saved,changed]=await race(f,()=>saveSalesTarget(f.db,admin,batch),async()=>assignShop(f,'2',indonesia));
+ assert.ok(changed.ok);assert.equal(saved.error.status,409);
+ for(const table of ['sales_shop_targets','sales_shop_target_events'])assert.equal(f.sqlite.prepare('SELECT count(*) n FROM '+table).get().n,0);
+ assert.equal(f.sqlite.prepare("SELECT count(*) n FROM audit_logs WHERE entity_type='sales_monthly_target'").get().n,0);
+});
+
+test('原单归属优先于新目录，同日新旧负责人拆开、补齐无主行并保留真实零销量',()=>{
+ const now=new Date('2026-12-03T08:00:00Z'),shop={id:'shop',name:'旗舰店',...workspace,active:1,user_id:'b'};
+ const users=['a','b'].map(id=>({id,name:'同名运营',active:1,role:'运营',...workspace}));
+ const versions=[{effective_date:'2026-12-01',payload_json:JSON.stringify([{...shop,ownerId:'b',operating:true}])}];
+ const days=['2026-12-01','2026-12-02'].map(date=>({...workspace,date,shopId:shop.id}));
+ const sales=['a','b',null].map((originalOwner,i)=>({...days[0],originalOwner,qty:i+1,currency:'MYR',revenue:10*(i+1),costMissing:1,revenueMissing:0}));
+ const build=actor=>{
+  const {result,sources}=shopAttribution({actor,shops:[shop],now,month:period,users,versions,sales,days,targets:[],issues:[]});
+  return {report:buildTargetReport({...result,now,month:period,users,inventory:[],fx:{rates:{MYR:.5}}}),sources};
+ };
+ const admin=build({role:'管理员'}).report;
+ assert.equal(admin.people.length,2);assert.equal(admin.total.qty,6);assert.equal(admin.total.revenueCny,120);
+ assert.equal(admin.people.find(p=>p.id==='a').revenueCny,20);assert.equal(admin.total.scopeCount,1);
+ const {report,sources}=build(users[1]);
+ assert.equal(report.rows.length,1);assert.equal(report.rows[0].revenueCny,100);
+ assert.equal(report.total.qty,5);assert.equal(report.total.completeDays,2);
+ assert.deepEqual(sources.get(report.rows[0].key).lines.map(l=>l.owner),['b',null]);
+ assert.equal(build(users[0]).report.rows.length,0);
 });

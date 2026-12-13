@@ -15,7 +15,10 @@ function issue(f,key='STOCK',kind='stock',scope={site:'印尼',sku:'BAG-A'}){ref
 const assignment=(f,keys,owner=f.users.supply)=>({items:keys.map(key=>({key,version:1})),ownerId:owner.id,reviewDate:tomorrow(),evidence:'TEST cross-check original source'});
 test('batch assignment enters only owner tasks, independent owner followup cannot force-close and source recheck closes',async t=>{
  const f=setup(t);issue(f);issue(f,'STOCK2');const p=assignment(f,['STOCK','STOCK2']);await assignCases(f.db,f.users.finance,p);
- assert.equal((await reconciliationTasks(f.db,f.users.supply)).length,2);assert.equal((await reconciliationTasks(f.db,f.users.supply2)).length,0);
+ const assigned=await reconciliationTasks(f.db,f.users.supply);
+ assert.equal(assigned.length,1);assert.match(assigned[0].title,/2 条关联记录/);
+ assert.deepEqual((await readAssignedCase(f.db,f.users.supply,'STOCK')).related.map(r=>r.key),['STOCK2']);
+ assert.equal((await reconciliationTasks(f.db,f.users.supply2)).length,0);
  await assert.rejects(readAssignedCase(f.db,f.users.supply2,'STOCK'),e=>e.status===403);
  await updateAssignedCase(f.db,f.users.supply,{key:'STOCK',version:2,state:'recheck',reviewDate:tomorrow(),evidence:'TEST matched ERP outbound REF-1'});
  assert.equal((await readAssignedCase(f.db,f.users.supply,'STOCK')).state,'recheck');

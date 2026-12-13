@@ -30,6 +30,19 @@ test('目标差额保留未知、明确零、超额与结束月份，不把待�
  assert.equal(targetGap({...row,window:{monthDays:30,expectedDays:30}}).dailyNeeded,null);
 });
 
+test('多店铺差额只比较有目标的业绩，按当月日历剩余天数计算，复核期间暂停',()=>{
+ const row={revenueCny:1400,targetRevenue:1000,targetActual:400,achievement:0.4,
+  revenueComplete:true,expectedDays:20,window:{monthDays:30,to:'2026-11-10',expectedDays:4}};
+ const result=targetGap(row);
+ assert.equal(result.actual,400);
+ assert.equal(result.gap,600);
+ assert.equal(result.dailyNeeded,30);
+ assert.equal(targetGap({...row,achievement:null}).dailyNeeded,null);
+ assert.equal(targetGap({...row,targetActual:null}).gap,null);
+ assert.equal(targetGap({...row,targetRevenue:0}).hasTarget,false);
+ assert.equal(targetGap({target:{revenue_cny:1000},revenueCny:400,reviews:[{}]}).gap,null);
+});
+
 const order=(id,extra={})=>({id,order_no:id,business_date:'2026-01-01',sale_type:'cash',customer:{name:id},items:[],shipments:[],returns:[],entries:[],consignmentSales:[],...extra});
 const shipment=(date,amount)=>({business_date:date,items:[{qty:10,amount}]});
 test('线下寄卖发货不计收入，已售与退回分列；预收不抵消另一订单待收',()=>{

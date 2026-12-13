@@ -4,6 +4,7 @@ import {systemFixture,svc,race} from './system-fixture.mjs';
 import {parseImportGrid} from '../lib/tabular-import.mjs';
 import {normalizeSales,salesMoney} from '../lib/sales-data.mjs';
 import {readSalesDashboard,reportFilters,reportToday} from '../lib/sales-dashboard.mjs';
+import {last7Filters,salesPeriodLabel} from '../lib/sales-window.mjs';
 import {indonesiaDate} from '../lib/wholesale.mjs';
 const day=reportToday();
 const range={from:day,to:day};
@@ -99,4 +100,25 @@ test('线下销售只统计实际发货和退货事件，不重复计订单或�
   assert.equal((await readSalesDashboard(f.db,f.users.indonesia,range)).totalQty,0);
   assert.equal((await readSalesDashboard(f.db,{...f.users.supply,role:'工厂'},range)).totalQty,0);
  }finally{f.sqlite.close();}
+});
+
+test('总览销量入口按站点当地昨日截止，跨午夜不带入当天及其他运营的渠道',()=>{
+  const overlap=new Date('2026-12-13T16:30:00Z');
+  assert.deepEqual(last7Filters('印尼',overlap),{from:'2026-12-06',to:'2026-12-12',range:'last7'});
+  assert.deepEqual(last7Filters('马来西亚',overlap),{from:'2026-12-07',to:'2026-12-13',range:'last7'});
+  const op={role:'运营',site:'印尼',channel:'TikTok'};
+  const f=reportFilters(op,last7Filters(op.site));
+  assert.equal(f.windows.length,1);
+  assert.equal(f.windows[0].site,op.site);
+  assert.equal(f.channel,op.channel);
+  assert.equal(Date.parse(f.to)-Date.parse(f.from),6*86400000);
+  assert.throws(()=>reportFilters(op,{...last7Filters('马来西亚'),site:'马来西亚'}),/只能查看/);
+});
+
+test('站点跨时区时汇总不把七个完整日误标为连续八天',()=>{
+  const from='2026-12-06',to='2026-12-13';
+  const windows=[{start:from,end:'2026-12-12'},{start:'2026-12-07',end:to}];
+  assert.equal(salesPeriodLabel({from,to,windows}),'近 7 个完整日，按各站当地昨日截止');
+  assert.equal(salesPeriodLabel({from,to:windows[0].end,windows:[windows[0]]}),'2026-12-06 — 2026-12-12');
+  assert.equal(salesPeriodLabel({from,to}),'2026-12-06 — 2026-12-13');
 });

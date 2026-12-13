@@ -8,12 +8,12 @@ function Original({rows,field}:{rows:R[];field:string}){
  for(const row of rows){const old=sums.get(row.currency)||{amount:null,missing:false};if(row[field]!=null)old.amount=(old.amount??0)+row[field];old.missing ||= Boolean(row[field==='revenue'?'revenueMissing':'costMissing']);sums.set(row.currency,old);}
  return <>{[...sums].map(([currency,value])=><div key={currency}>{n(value.amount)} {currency==='UNKNOWN'?'币种未标':currency}{value.missing&&<small className="report-missing">部分未填报</small>}</div>)}{!rows.length&&'暂无数据'}</>;
 }
-export default function SalesCnySummary({report}:{report:R}){
+export default function SalesCnySummary({report,period}:{report:R;period:string}){
  const c=report.cny;if(!c)return null;const {fx,total,sites}=c;
  const amountLabel=(complete:boolean)=>complete?(c.mode==='financial'?'财务核定汇率 / 已关账快照':'参考汇率折算'):'仅已知部分 · 未齐全';
  const cards=[['人民币销售额合计',n(total.revenueCny)+' CNY',amountLabel(total.revenueComplete)],['销售总数量',n(c.mode==='financial'?total.qty:report.totalQty)+' 件','当前日期、站点和渠道 · 全币种'],c.mode==='financial'?['核定汇率版本',n(c.rateVersions.length),'按月份及币种追溯 · 封存后保持稳定']:['产生销量的 SKU',n(report.skuCount),'同一 SKU 跨站点合并去重'],['人民币广告费合计',n(total.adCostCny)+' CNY',amountLabel(total.costComplete)],['整体成交均价',total.averagePrice==null?'资料不完整':n(total.averagePrice)+' CNY','人民币销售额 ÷ 同范围销售件数']];
  return <section className="cny-summary" aria-label="人民币经营汇总">
-  <div className="panel-head"><div><h3>人民币经营汇总</h3><p>{report.filters.from} — {report.filters.to} · {report.filters.site||'全部可见站点'} · {report.filters.channel||'全部渠道'}</p></div></div>
+  <div className="panel-head"><div><h3>人民币经营汇总</h3><p>{period} · {report.filters.site||'全部可见站点'} · {report.filters.channel||'全部渠道'}</p></div></div>
   <div className="report-metrics cny-metrics">{cards.map(([label,value,note])=><div className="metric" key={label}><div className="label">{label}</div><div className="value">{value}</div><div className="foot">{note}</div></div>)}</div>
   {c.mode==='financial'?<ContextHelp title="财务折算口径"><p>{c.method}</p><p>封存月份：{c.closedMonths.join('、')||'尚无关账月份'}。参考汇率更新不改变本口径。</p></ContextHelp>:<ContextHelp title="参考汇率口径"><p>{c.method}</p><a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">参考汇率来源</a></ContextHelp>}
   {(!total.revenueComplete||!total.costComplete)&&<p className="notice warn">{total.revenueMissing>0?`${n(total.revenueMissing)} 条记录未填销售额；`:''}{total.costMissing>0?`${n(total.costMissing)} 条记录未填广告费；`:''}{total.unconverted>0?`${n(total.unconverted)} 个站点／渠道／币种组合缺少可用汇率；`:''}不完整金额只展示已知部分，未填费用不当作0。没有销售记录也不代表零销售。</p>}

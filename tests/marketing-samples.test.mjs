@@ -108,7 +108,11 @@ test('finance period close racing cost confirmation prevents partial source and 
 });
 
 test('next-action tasks follow only assigned actors and keep BD receipt separate from content and finance costs',async()=>{
- const f=setup(),{id}=await f.create();assert.equal((await marketingSampleTasks(f.db,f.users.supply)).filter(t=>t.kind==='review').length,1);assert.equal((await marketingSampleTasks(f.db,f.users.other)).length,0);await f.approve(id);assert.deepEqual((await marketingSampleTasks(f.db,f.users.supply)).map(t=>t.kind),['assign']);await f.assign(id);assert.deepEqual((await marketingSampleTasks(f.db,f.users.supply2)).map(t=>t.kind),['ship']);assert.equal((await marketingSampleTasks(f.db,f.users.supply)).length,0);await f.ship(id);assert.deepEqual((await marketingSampleTasks(f.db,f.users.bd)).map(t=>t.kind).sort(),['content','receipt']);assert.deepEqual((await marketingSampleTasks(f.db,f.users.finance)).map(t=>t.kind),['cost']);await f.change(f.users.bd,id,'receipt',{shipmentId:f.shipment(id).id,receivedAt:now(),receiver:'客户',proofRef:'签收'});assert.deepEqual((await marketingSampleTasks(f.db,f.users.bd)).map(t=>t.kind),['content']);await f.cost(id);await f.cost(id,'freight');assert.equal((await marketingSampleTasks(f.db,f.users.finance)).length,0);
+ const f=setup(),{id}=await f.create();assert.equal((await marketingSampleTasks(f.db,f.users.supply)).filter(t=>t.kind==='review').length,1);assert.equal((await marketingSampleTasks(f.db,f.users.other)).length,0);await f.approve(id);assert.deepEqual((await marketingSampleTasks(f.db,f.users.supply)).map(t=>t.kind),['assign']);await f.assign(id);assert.deepEqual((await marketingSampleTasks(f.db,f.users.supply2)).map(t=>t.kind),['ship']);assert.equal((await marketingSampleTasks(f.db,f.users.supply)).length,0);await f.ship(id);const jobs=await marketingSampleTasks(f.db,f.users.bd);
+ assert.deepEqual(jobs.map(t=>t.kind).sort(),['content','receipt']);
+ assert.equal(jobs.find(t=>t.kind==='content').entity,'round:sample-round');
+ assert.equal(jobs.find(t=>t.kind==='receipt').entity,id);
+ assert.deepEqual((await marketingSampleTasks(f.db,f.users.finance)).map(t=>t.kind),['cost']);await f.change(f.users.bd,id,'receipt',{shipmentId:f.shipment(id).id,receivedAt:now(),receiver:'客户',proofRef:'签收'});assert.deepEqual((await marketingSampleTasks(f.db,f.users.bd)).map(t=>t.kind),['content']);await f.cost(id);await f.cost(id,'freight');assert.equal((await marketingSampleTasks(f.db,f.users.finance)).length,0);
 });
 
 test('sample-only requires explicit Indonesia TikTok agreement, reviewed conditions and cannot erase confirmed content',async()=>{
@@ -126,7 +130,7 @@ test('sample-only requires explicit Indonesia TikTok agreement, reviewed conditi
  await f.approve(id);await f.assign(id);await f.ship(id);const complete=()=>mutateCreator(f.db,f.users.bd,{action:'complete',creatorId:'sample-creator',roundId:r.id,version:f.sqlite.prepare('SELECT version FROM creator_rounds WHERE id=?').get(r.id).version,evidence:'https://example.test/agreement-close',note:'按仅寄样协议结束合作'});await assert.rejects(complete,/实际签收/);
  await f.change(f.users.bd,id,'receipt',{shipmentId:f.shipment(id).id,receivedAt:now(),receiver:'客户',proofRef:'TEST 已签收'});assert.equal((await marketingSampleTasks(f.db,f.users.bd)).length,0);
  const closing=async()=>(await creatorWorkspaceTasks(f.db,f.users.bd)).filter(t=>t.taskKey==='sampleClosing:'+r.id);
- assert.equal((await closing()).length,1);await complete();assert.equal((await closing()).length,0);assert.equal(f.sqlite.prepare('SELECT status FROM creator_rounds WHERE id=?').get(r.id).status,'completed');assert.equal((await readMarketingSamples(f.db,f.users.bd)).orders.find(o=>o.id===id).contentStatus,'not_required');
+ assert.equal((await closing()).length,1);assert.equal((await closing())[0].entity,'round:'+r.id);await complete();assert.equal((await closing()).length,0);assert.equal(f.sqlite.prepare('SELECT status FROM creator_rounds WHERE id=?').get(r.id).status,'completed');assert.equal((await readMarketingSamples(f.db,f.users.bd)).orders.find(o=>o.id===id).contentStatus,'not_required');
 });
 
 test('historical sample costs included in net revenue cannot be silently counted again in the new ledger',async()=>{

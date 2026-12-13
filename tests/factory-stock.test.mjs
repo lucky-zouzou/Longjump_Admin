@@ -82,3 +82,20 @@ for(const makeup of [true,false])test('闭环10 已分配5、生产4，审批'+(
  assert.equal(available,makeup?10:9);assert.equal(f.lot().reserved_qty,5);
  assert.equal(f.item().produced_qty,makeup?5:4);
 });
+
+test('交期提醒保留在产跟进，可通知数量只计已分配现货与通过质检的生产量',async t=>{
+ const f=await setup(t);await f.load();await f.inspect();await f.allocate(5);
+ const {workspaceTasks}=await import('../lib/workspace-tasks.mjs');
+ const id=f.orders[0].id;
+ const due=async()=>(await workspaceTasks(f.db,f.users.supply)).filter(task=>task.entity===id);
+ const doc=await(await svc.exportProductionOrder(f.factory,{productionOrderId:id})).json();
+ await svc.acceptProductionOrder(f.factory,{productionOrderId:id,promisedCompletionDate:today(),evidenceRef:'TEST',note:'核对现货生产量',orderReviewed:true,exportReceiptId:doc.exportReceiptId});
+ const active=await due();
+ assert.ok(active.some(t=>t.title.includes('跟进工厂完工质检')));
+ assert.ok(active.some(t=>t.title.includes('剩余可通知 5 件')));
+ await finishOrder(f,{'BAG-A':5,'BAG-B':10});
+ const done=await due();
+ assert.ok(!done.some(t=>t.title.includes('跟进工厂完工质检')));
+ assert.equal((await dispatchAvailability(f.db,id)).reduce((n,i)=>n+i.available,0),20);
+ assert.ok(done.some(t=>t.title.includes('剩余可通知 20 件')));
+});

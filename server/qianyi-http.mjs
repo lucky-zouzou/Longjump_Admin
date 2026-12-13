@@ -15,11 +15,14 @@ export function createQianyiHandler(service,origin){return async(req,res,user)=>
   if(input.action==='reconcileDaily')return send(200,service.reconcileDaily(user,input));
   if(input.action==='confirmStock')return send(200,service.confirmStock(user,input));
   if(input.action==='configure')return send(200,service.configure(user,input));
-  if(input.action==='sync'){
-   if(!service.status(user).admin)throw qianyiError(403,'仅管理员可以发起同步');
+  if(input.action==='sync'||input.action==='syncStock'){
+   const before=service.status(user);
+   if(!before.admin)throw qianyiError(403,'仅管理员可以发起同步');
+   if(before.running)throw qianyiError(409,'已有千易同步正在运行');
+   if(input.action==='syncStock'&&before.settings.stock_source!=='qianyi')throw qianyiError(409,'请先配置千易库存接管');
    // sync validates and creates its persisted run before its first network await.
    if(input.days!==undefined&&input.days!==1&&input.days!==7)throw qianyiError(400,'同步范围请选择1天或7天');
-   const result=service.sync(user,{date:input.date,days:input.days||1});
+   const result=service.sync(user,input.action==='syncStock'?{stockOnly:true}:{date:input.date,days:input.days||1});
    const state=service.status(user);if(!state.running)return send(200,await result);
    void result.catch(()=>{});return send(202,state);
   }

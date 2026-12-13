@@ -199,6 +199,7 @@ test('task links select their real treasury stage without exposing finance-only 
  assert.equal(treasuryEntry(new URLSearchParams('entity=transfer-id'),data).tab,'transfer');
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=allocate&entity=transfer-id'),data).tab,'allocate');
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=accounts'),data).accountsOpen,true);
+ assert.deepEqual(treasuryEntry(new URLSearchParams('treasuryStage=accounts&entity=bank-account'),data),{tab:'transfer',accountsOpen:true});
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=unknown'),data).tab,'collection');
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=allocate'),{...data,actor:{role:'海运'}}).tab,'collection');
 });
@@ -247,4 +248,94 @@ test('19 跨日冲销不抹去原截止日的收款和资金余额',async t=>{
   const docs=latestDocuments((await ledgerDocuments(f.db)).filter(d=>d.business_date<=to)).filter(d=>d.status==='active');
   assert.equal(docs.reduce((s,d)=>s+d.amount_minor,0),n);
  }
+});
+
+test('开时预填模板按店铺保留可报原单，Excel 回读后仍需独立核实',async t=>{
+ const XLSX=await import('xlsx'),{treasuryStep}=await import('../lib/treasury-view.mjs'),{arrivalBook,readArrivalFile}=await import('../lib/treasury-import.mjs');
+ const f=await setup();t.after(()=>f.sqlite.close());
+ const selected=await f.request({reference:'000120012345678901234'});
+ await f.request({reference:'OUTSIDE',shopId:'shop-b'});
+ const cancelled=await f.request({reference:'CANCEL'});
+ await f.call(f.sea,{action:'requestCancel',id:cancelled.id,version:1,reason:'TEST取消'});
+ await f.collect({reference:'FULL'});
+ await f.call(f.sea,{action:'collection',withdrawalId:selected.id,destinationAccountId:f.acc,sourceAmount:'250',receivedAmount:'250',bankReference:'EARLY',evidence:'TEST先到一笔'});
+ const scope={shopFilter:'shop-a'},s=await readTreasury(f.db,f.sea),step=treasuryStep(s,'collection',scope);
+ assert.equal(step.blockedAccount,'');
+ assert.deepEqual(step.requests.map(r=>r.id),[selected.id]);
+ assert.equal(step.requests[0].unreportedMinor,75000);
+ const book=arrivalBook(XLSX,step.requests,s.accounts),sheet=book.Sheets[book.SheetNames[0]];
+ const read=()=>readArrivalFile(XLSX,XLSX.write(book,{type:'array',bookType:'xlsx'}));
+ assert.deepEqual(read(),[{withdrawalReference:'000120012345678901234',accountRef:'TEST-COLLECT',currency:'IDR',bankReference:'',businessDate:'',sourceAmount:'',receivedAmount:'',feeAmount:'',evidence:'',accountVarianceReason:''}]);
+ assert.equal(sheet.L2.v,'750.00');
+ XLSX.utils.sheet_add_aoa(sheet,[['0004567890123456789012345',(Date.parse(D)-Date.parse('1899-12-30'))/86400000,750,749,1,'TEST到账凭据']],{origin:'D2'});
+ sheet.E2.z='m/d/yy';sheet.F2.z='#,##0.00';sheet.G2.z='#,##0.00';
+ const rows=read();
+ assert.equal(rows[0].bankReference,'0004567890123456789012345');
+ assert.equal(rows[0].businessDate,D);
+ const filtered=(await f.call(f.sea,{action:'importPreview',rows})).rows;
+ assert.equal(filtered[0].withdrawalReference,'000120012345678901234');
+ assert.equal(filtered[0].amount,'749');
+ await f.call(f.sea,{action:'importCollections',rows});
+ const after=await readTreasury(f.db,f.sea);
+ assert.equal(treasuryStep(after,'collection',scope).requests.length,0);
+ assert.equal(after.lots.length,0);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM finance_documents').get().n,0);
+ await assert.rejects(f.call(f.sea,{action:'importCollections',rows}),/已全部报告/);
+});
+
+test('开时 CSV 保留前导零，重复列和已丢精度的 Excel 编号不能进入匹配',async()=>{
+ const XLSX=await import('xlsx'),{readArrivalFile}=await import('../lib/treasury-import.mjs');
+ const input=['归集申请编号','开时账户识别号','币种','开时入账流水号','到账日期','本次归集金额','开时实收金额','原币手续费','到账凭据'];
+ const row=['0001','001','IDR','00123456789123456789',D,'1250','1250','0','TEST到账'];
+ const csv=cols=>new TextEncoder().encode('\uFEFF'+cols.join(',')+'\r\n'+row.join(',')+'\r\n');
+ const [parsed]=readArrivalFile(XLSX,csv(input));
+ assert.deepEqual([parsed.withdrawalReference,parsed.accountRef,parsed.bankReference],['0001','001','00123456789123456789']);
+ assert.throws(()=>readArrivalFile(XLSX,csv([...input,'withdrawalReference'])),/重复/);
+ assert.throws(()=>readArrivalFile(XLSX,csv(input.slice(0,-1))),/缺少.*到账凭据/);
+ const book=XLSX.utils.book_new(),sheet=XLSX.utils.aoa_to_sheet([input,row]);
+ XLSX.utils.book_append_sheet(book,sheet,'TEST');
+ sheet.D2={t:'n',v:Number('123456789012345678')};
+ assert.throws(()=>readArrivalFile(XLSX,XLSX.write(book,{type:'array',bookType:'xlsx'})),/第2行.*流水号.*文本/);
+});
+
+test('预检一次显示多行原因，失败行不占原单额度或流水号，保存继续整批校验',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());
+ await f.request({reference:'OK'});
+ const row={withdrawalReference:'OK',accountRef:'TEST-COLLECT',currency:'IDR',bankReference:'IMPORT',businessDate:D,sourceAmount:'1000',receivedAmount:'1000',feeAmount:'0',evidence:'TEST原始凭据'};
+ const rows=[{...row,evidence:''},{...row,withdrawalReference:'001'},{...row,currency:'USD'},row];
+ await assert.rejects(f.call(f.sea,{action:'importPreview',rows}),e=>{
+  assert.match(e.message,/第2行.*到账凭据\n第3行.*未找到.*001.*\n第4行.*IDR.*USD/);
+  assert.doesNotMatch(e.message,/第5行/);
+  return true;
+ });
+ await assert.rejects(f.call(f.sea,{action:'importCollections',rows:[row,rows[1]]}),/第3行.*001/);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM treasury_transactions').get().n,0);
+});
+
+test('账户未启用时给出对应阶段阻点，换汇和转款待办直达正确账户、币种',async t=>{
+ const {treasuryStep}=await import('../lib/treasury-view.mjs');
+ const f=await setup();t.after(()=>f.sqlite.close());
+ const activate=(id,active)=>f.call(f.users.finance,{action:'accountStatus',id,active,reason:'TEST账户核定'});
+ await activate(f.acc,false);
+ let s=await readTreasury(f.db,f.sea);
+ assert.equal(treasuryStep(s,'collection').blockedAccount,'开时归集账户');
+ await activate(f.acc,true);await activate(f.bank,false);
+ await f.verify(await f.collect({reference:'TASK-FX'}));
+ s=await readTreasury(f.db,f.sea);
+ const fx=(await treasuryTasks(f.db,f.sea)).find(x=>x.title==='安排原币换汇');
+ assert.equal(treasuryEntry(new URLSearchParams({entity:fx.entity}),s).tab,'conversion');
+ assert.equal(treasuryStep(s,'conversion',{shopFilter:'shop-b'},fx.entity).funding,null);
+ assert.deepEqual(treasuryStep(s,'conversion',{},fx.entity).funding,{sourceAccountId:f.acc,currency:'IDR',destinationAccountId:f.acc});
+ assert.equal(treasuryStep(s,'transfer').blockedAccount,'人民币收款账户');
+ assert.equal(treasuryStep(s,'conversion').blockedAccount,'');
+ const conversion=await f.call(f.sea,{action:'conversion',sourceAccountId:f.acc,destinationAccountId:f.acc,currency:'IDR',sources:[{lotId:s.lots[0].id,amount:'1000'}],receivedAmount:'1',feeAmount:'0',reference:'TASK-CONVERT',evidence:'TEST换汇'});
+ await f.verify(conversion.id);await activate(f.bank,true);
+ s=await readTreasury(f.db,f.sea);
+ const transfer=(await treasuryTasks(f.db,f.sea)).find(x=>x.title==='安排人民币归集');
+ assert.equal(treasuryEntry(new URLSearchParams({entity:transfer.entity}),s).tab,'transfer');
+ const link=(await treasuryClosureChecks(f.db)).find(c=>c.key==='treasury:balance:'+transfer.entity).scope.sourceUrl;
+ assert.equal(new URL(link,'http://localhost').searchParams.get('entity'),transfer.entity);
+ assert.deepEqual(treasuryStep(s,'transfer',{},transfer.entity).funding,{sourceAccountId:f.acc,currency:'CNY',destinationAccountId:f.bank});
+ assert.equal(treasuryStep(s,'conversion').funding,null);
+ assert.equal(treasuryStep(s,'transfer',{},fx.entity).funding,null,'a stale balance task cannot silently target another lot');
 });

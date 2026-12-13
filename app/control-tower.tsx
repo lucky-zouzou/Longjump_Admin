@@ -23,7 +23,7 @@ import WorkspaceAreaTabs from "./workspace-area-tabs";
 import {workspaceNavigation,resolveWorkspace,searchWorkspaceEntries,mobileWorkspaces,workspaceTaskCounts} from "../lib/workspace-navigation.mjs";
 import {WorkspaceGuard,useWorkspaceRoute,useVisibleRefresh} from "./workspace-hooks";
 import {workplaceSection} from "../lib/role-workplace.mjs";
-import {hasIndependentLedger,workspaceUrl} from "../lib/workspace-model.mjs";
+import {focusWorkspaceEntity,hasIndependentLedger,workspaceUrl} from "../lib/workspace-model.mjs";
 import {createWorkspaceLoader} from "../lib/workspace-loader.mjs";
 import {parseWorkspaceResponse} from "../lib/workspace-response.mjs";
 const InboundReceipts=lazyWorkspace(()=>import("./inbound-receipts"));
@@ -162,13 +162,26 @@ async function readWorkspace(page:string,signal:AbortSignal,mode:"page"|"tasks"=
 export default function ControlTower({identity}:{identity:Identity}) {return <WorkspaceGuard><OperatorWorkspaceProvider userId={identity.userId}><ControlTowerWorkspace identity={identity}/></OperatorWorkspaceProvider></WorkspaceGuard>;}
 function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const wholesaleLocale=useWholesalePreference(identity.userId);
-  const [inventoryScope,setInventoryScope]=useState<Row|null>(null);
+
   const {route,navigate}=useWorkspaceRoute();
   const selectedTab=route.page;
   useEffect(()=>{preloadWorkspace(selectedTab,route.view);},[selectedTab,route.view]);
   const [more,setMore]=useState(false);
   const [assistant,setAssistant]=useState<{question:string;scope:string}|null>(null);
   const [navQuery,setNavQuery]=useState("");
+  const [focused,setFocused]=useState(false);
+  const densityKey='lj:table-density:'+identity.userId;
+  const [compact,setCompact]=useState(false);
+  useEffect(()=>{
+    let value=false;
+    try{value=window.localStorage.getItem(densityKey)==='compact';}catch{ /* optional preference */ }
+    const frame=requestAnimationFrame(()=>setCompact(value));
+    return()=>cancelAnimationFrame(frame);
+  },[densityKey]);
+  const toggleDensity=()=>{
+    setCompact(!compact);
+    try{window.localStorage.setItem(densityKey,compact?'normal':'compact');}catch{ /* private browsing */ }
+  };
   const searchRequested=useRef(false);
   useEffect(()=>{
     const focusSearch=()=>document.querySelector<HTMLInputElement>(window.matchMedia('(max-width:760px)').matches?'.mobile-more .nav-search input':'.sidebar .nav-search input')?.focus();
@@ -178,7 +191,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       if(((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='k')||(event.key==='/'&&!typing&&!event.metaKey&&!event.ctrlKey&&!event.altKey)){
         event.preventDefault();
         if(window.matchMedia('(max-width:760px)').matches){searchRequested.current=true;setMore(true);if(more)focusSearch();}
-        else focusSearch();
+        else{setFocused(false);requestAnimationFrame(focusSearch);}
       }
     };
     if(more&&searchRequested.current){focusSearch();searchRequested.current=false;}
@@ -202,7 +215,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
     window.addEventListener('keydown',keydown);return()=>{window.removeEventListener('keydown',keydown);mobile.removeEventListener('change',resize);previous?.focus();};
   },[more]);
   const [reconciliationKey,setReconciliationKey]=useState("");
-  const setTab=(page:string,task:Row={})=>{if(task.reconciliationKey){setReconciliationKey(task.reconciliationKey);return true;}const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:"all"});if(moved){preloadWorkspace(page,task.view||"");setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
+  const setTab=(page:string,task:Row={})=>{if(task.reconciliationKey){setReconciliationKey(task.reconciliationKey);return true;}const moved=navigate({page,entity:task.entity||"",view:task.view||"",month:task.month||"",search:"",status:page==="sales"&&task.range==="last7"?"last7":"all"});if(moved){preloadWorkspace(page,task.view||"");setMore(false);setNavQuery("");if(page!==selectedTab||(task.view||"")!==(route.view||""))window.scrollTo({top:0,left:0,behavior:"instant"});}return moved;};
   const loader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
   if(!loader.current)loader.current=createWorkspaceLoader(readWorkspace);
   const taskLoader=useRef<ReturnType<typeof createWorkspaceLoader>|null>(null);
@@ -274,9 +287,8 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   useVisibleRefresh(refresh,30000,!busy,true);
   useEffect(()=>{
     if(!route.entity||data?.module!==route.page||route.page==="wholesale")return;
-    const timer=setTimeout(()=>{const el=document.querySelector<HTMLElement>(`[data-entity-id="${CSS.escape(route.entity)}"]`);if(el){let node:HTMLElement|null=el;while(node){if(node instanceof HTMLDetailsElement)node.open=true;node=node.parentElement;}el.scrollIntoView({block:"center",behavior:"smooth"});el.focus({preventScroll:true});}},150);
-    return()=>clearTimeout(timer);
-  },[route.entity,route.page,data?.module]);
+    return focusWorkspaceEntity(document.getElementById("workspace-content"),route.entity);
+  },[route.entity,route.page,route.view,data?.module]);
 
   const act = useCallback(async (action:string,payload:Row,success:string,onError?:(message:string)=>void) => {
     setBusy(true);setToast("");
@@ -332,6 +344,9 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const areaCounts=workspaceTaskCounts(areas,actor,data.myTasks||[]);
   const taskBadge=(areaId:string)=>areaCounts[areaId]>0?<span className="nav-task-count" aria-label={`${areaCounts[areaId]}项待办`}>{areaCounts[areaId]>99?"99+":areaCounts[areaId]}</span>:null;
   const shellT=(key:string)=>translateWholesale(["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)?wholesaleLocale.language:"zh",key);
+  const useId=wholesaleLocale.language==="id"&&["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab);
+  const focusLabel=useId?(focused?"Tampilkan navigasi":"Sembunyikan navigasi"):(focused?"显示侧栏":"收起侧栏");
+  const densityLabel=useId?(compact?"Tabel standar":"Tabel ringkas"):(compact?"恢复标准行距":"紧凑表格");
   const currentTitle=activeEntry?.label||navItems.find(([key])=>key===tab)?.[1]||"工作台";
   const mobileAreas=mobileWorkspaces(areas,actor.role,activeArea?.id);
   const openArea=(area:typeof activeArea)=>{const target=area.id===activeArea?.id&&activeEntry?activeEntry:area.entries[0];return setTab(target.page,{view:target.view});};
@@ -340,9 +355,9 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const reminder=<LoginTaskReminder key={JSON.stringify([actorScope(actor),identity.loginVisit,tab])}
     scope={actorScope(actor)} visit={identity.loginVisit} name={actor.name} allowed={roleNav} tasks={data.myTasks}
     ready={data.module===selectedTab && !data.tasksDeferred && !connectionError} failed={Boolean(connectionError)}
-    go={setTab}/>;
+    areas={areas} actor={actor} go={setTab}/>;
   const navigation=(surface:string)=><>
-    <div className="nav-search"><WorkspaceIcon name="search"/><input aria-label={shellT("搜索工作区")} placeholder={shellT("搜索功能")} value={navQuery} onChange={event=>setNavQuery(event.target.value)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();setNavQuery("");}if(e.key==="Enter"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){if(wake!==null){e.preventDefault();openAssistant(wake);}else if(navQuery.trim()&&searchResults.length===1){e.preventDefault();setTab(searchResults[0].page,{view:searchResults[0].view});}}}}/>{navQuery&&<button aria-label={shellT("清除搜索")} onClick={()=>setNavQuery("")}><WorkspaceIcon name="close"/></button>}</div>
+    <div className="nav-search"><WorkspaceIcon name="search"/><input aria-label={shellT("搜索工作区")} placeholder={shellT("搜索功能")} value={navQuery} onChange={event=>setNavQuery(event.target.value)} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();setNavQuery("");}if(e.key==="Enter"&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){if(wake!==null){e.preventDefault();openAssistant(wake);}else if(navQuery.trim()&&searchResults.length===1){e.preventDefault();setTab(searchResults[0].page,{view:searchResults[0].view});}}}}/>{!navQuery&&surface==="desktop"&&<kbd aria-hidden="true">/</kbd>}{navQuery&&<button aria-label={shellT("清除搜索")} onClick={()=>setNavQuery("")}><WorkspaceIcon name="close"/></button>}</div>
     <WorkspaceNavigationScroll activeKey={`${activeArea?.id}:${activeEntry?.id}`} query={navQuery} t={shellT}>
      <div className="workspace-area-nav" data-surface={surface}>{navQuery.trim()?<>
       <p className="workspace-search-count" role="status">{shellT("搜索结果")} · {searchResults.length}</p>
@@ -352,9 +367,9 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
     </WorkspaceNavigationScroll>
   </>;
 
-  return <SkuImagesProvider key={`${actor.id}|${actor.role}|${actor.site}|${actor.channel}`} role={actor.role}><div className="app-shell" data-workspace={tab} lang={["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)&&wholesaleLocale.language==="id"?"id":"zh-CN"}>
+  return <SkuImagesProvider key={`${actor.id}|${actor.role}|${actor.site}|${actor.channel}`} role={actor.role}><div className="app-shell" data-density={compact?"compact":"normal"} data-focus-mode={focused} data-workspace={tab} lang={["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)&&wholesaleLocale.language==="id"?"id":"zh-CN"}>
     <a className="workspace-skip" href="#workspace-content">{shellT("跳到工作内容")}</a>
-    <aside className="sidebar">
+    <aside className="sidebar" id="workspace-sidebar">
       <div className="brand"><img className="brand-logo" src="/loong-jump-logo-white.png" alt="LOONG JUMP"/></div>
       <nav className="nav" aria-label={shellT("系统导航")}>{navigation("desktop")}</nav>
       <details className="account" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))event.currentTarget.open=false;}} onKeyDown={event=>{if(event.key==="Escape"){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();}}}>
@@ -366,9 +381,12 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
     </aside>
     <main className="main" inert={more||undefined}>
       <header className="topbar">
-        <div className="workspace-breadcrumb"><span className="breadcrumb-section">{shellT(activeArea?.label||"工作台")}</span><WorkspaceIcon name="chevron"/><h2>{shellT(currentTitle)}</h2></div>
+        <div className="workspace-breadcrumb">
+          <button type="button" className="chrome-control focus-toggle" title={focusLabel} aria-label={focusLabel} aria-expanded={!focused} aria-controls="workspace-sidebar" onClick={()=>setFocused(!focused)}><WorkspaceIcon name="sidebar"/></button>
+          <span className="breadcrumb-section">{shellT(activeArea?.label||"工作台")}</span><WorkspaceIcon name="chevron"/><h2>{shellT(currentTitle)}</h2></div>
         <div className="workspace-top-actions">
           <OperatorWorkspaceSelect/>
+          <button type="button" className="chrome-control density-toggle" title={densityLabel} aria-label={densityLabel} aria-pressed={compact} onClick={toggleDensity}><WorkspaceIcon name={compact?"row-expand":"row-contract"}/></button>
           <button type="button" className="btn employee-launch" aria-haspopup="dialog" onClick={()=>openAssistant()}>{assistantName}</button>
           {hasPermission(actor.role,"backup.export")&&<button className="btn" onClick={exportBackup}>{shellT("导出备份")}</button>}
           <span className={`status-pill ${connectionError?"connection-failed":""}`} role="status" title={connectionError||`${shellT(hasIndependentLedger(selectedTab)?"导航已更新":"工作区已更新")} ${lastSync||"—"}`}>{connectionError?shellT("更新失败 · 数据可能已过时"):data.module!==tab?shellT("正在读取当前工作区…"):data.tasksDeferred?shellT("正在更新导航待办") :shellT(hasIndependentLedger(selectedTab)?"导航已同步":"已同步")}</span>{connectionError&&<button className="btn danger" onClick={()=>void refresh().catch(()=>{})}>{shellT("重新连接")}</button>}
@@ -379,18 +397,18 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><WorkspaceBoundary key={tab}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspacePending key={tab} onRetry={()=>void refresh(true).catch(()=>{})}/>}</div>:<>
         {actor.role==="运营" && (!actor.site || !actor.channel) && <div className="notice warn">当前账号尚未绑定站点和渠道，请联系管理员在“用户管理”中完成分配后再录入业务数据。</div>}
         {tab==="domestic-distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><DomesticDistribution initialView={route.view} initialOrderId={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
-        {tab==="marketing-samples" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><MarketingSamples onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
+        {tab==="marketing-samples" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><MarketingSamples key={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><Distribution route={route} navigate={navigate} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="wholesale" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><Wholesale onChanged={()=>refresh(true)} route={route} navigate={navigate}/></WholesaleLanguageContext.Provider>}
-        {tab==="connections" && <Connections/>}
+        {tab==="connections" && <Connections key={JSON.stringify([route.view,route.search,route.entity])} initialBatchId={route.entity} stockSite={route.view==='stock'?route.search:''}/>}
         {tab==="agent-pilot" && <AgentPilot initialId={route.entity}/>}
         {tab==="reviews" && <BusinessReviews initialView={route.view} initialDate={route.entity}/>}
         {["attendance","finance-workbench"].includes(tab) && <WholesaleLanguageContext.Provider value={wholesaleLocale}><PeopleWorkplace onAccessChange={access=>setWorkplaceAccess(old=>old?.scope===actorScope(actor)&&JSON.stringify(old.access)===JSON.stringify(access)?old:{scope:actorScope(actor),access})} navigationViews={areas.flatMap(area=>area.entries).filter(entry=>entry.page===tab).map(entry=>entry.view)} key={tab} requestId={route.entity} section={workSection} onSectionChange={section=>setTab(tab,{view:section})} view={tab==="attendance"?"attendance":"finance"}/></WholesaleLanguageContext.Provider>}
         {tab==="content-center" && <ContentCenter key={route.entity} initialId={route.entity} tasks={data.myTasks.filter(t=>t.tab===tab)}/>}
-        {tab==="creators" && <CreatorWorkspace initialId={route.entity}/>}
+        {tab==="creators" && <CreatorWorkspace key={route.entity} initialId={route.entity}/>}
         {tab==="cost-profit" && <CostProfit navigationManaged key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
         {tab==="operating-finance" && <OperatingFinance initialMonth={route.month}/>}
-        {tab==="finance-sales" && <FinanceSalesDashboard key={route.month} initialMonth={route.month} onMonthChange={month=>setTab("finance-sales",{month})}/>}
+        {tab==="finance-sales" && <FinanceSalesDashboard key={JSON.stringify([route.month,route.entity])} initialReviewId={route.entity} initialMonth={route.month} onMonthChange={month=>setTab("finance-sales",{month})}/>}
         {tab==="sales-targets" && <SalesTargets key={route.month} initialMonth={route.month} personal={route.view==='compass'} onNavigate={(page,view,month)=>setTab(page,{view,month})}/>}
         {tab==="business-actions" && route.view==='evidence' && <EvidenceWorkbench key={route.entity} initialKey={route.entity} site="" channel="" refresh="" standalone/>}
         {tab==="business-actions" && route.view!=='evidence' && <BusinessActions key={route.entity} initialId={route.entity} actor={actor}/>}
@@ -402,14 +420,14 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="new-products" && <NewProducts key={route.entity} initialId={route.entity} data={data} act={act} busy={busy}/>}
         {["sales","suggestions"].includes(tab)&&route.view!=="dashboard"&&["管理员","供应链","运营","运营主管"].includes(actor.role)&&<div className="notice info"><span>五站 TikTok／Shopee：查看近30天零销量、有库存的商品及日报缺口</span> <button className="btn" onClick={()=>setTab("promotions")}>零销量预警与优惠申请 →</button></div>}
         {tab==="sales" && route.view==='imports' && <SalesImportHistory key={route.entity} initialSearch={route.entity} data={data} act={act} busy={busy}/>}
-        {tab==="sales" && route.view==='dashboard' && <SalesDashboard key={route.month} actor={actor} refreshToken={data.generatedAt} initialMonth={route.month} initialFxMode="reference"/>}
+        {tab==="sales" && route.view==='dashboard' && <SalesDashboard key={route.month+route.status} initialLast7={route.status==="last7"} actor={actor} refreshToken={data.generatedAt} initialMonth={route.month} initialFxMode="reference"/>}
         {tab==="sales" && !['imports','dashboard'].includes(route.view||'') && <SalesImport data={data} act={act} busy={busy}/>}
-        {tab==="inventory" && <Inventory data={data} act={act} busy={busy} scope={inventoryScope} clearScope={()=>setInventoryScope(null)} onChanged={()=>refresh(true)}/>}
+        {tab==="inventory" && <Inventory data={data} act={act} busy={busy} scope={route.entity&&route.view==="source"?{site:route.search,channel:route.status==="all"?"":route.status,sku:route.entity}:null} clearScope={()=>setTab("inventory")} onChanged={()=>refresh(true)}/>}
         {tab==="receipt" && <Receipt data={data} act={act} busy={busy}/>}
         {tab==="monthly" && <Monthly data={data} act={act} busy={busy} route={route} onRefresh={()=>refresh(true)}/>}
-        {tab==="approval" && <Approvals data={data} act={act} busy={busy} goInventory={scope=>{setInventoryScope(scope);setTab("inventory");}} goWholesale={()=>setTab("wholesale")}/>}
-        {tab==="closure-center" && <ClosureCenter/>}
-        {tab==="warehouse-ledger" && <WarehouseLedger/>}
+        {tab==="approval" && <Approvals data={data} act={act} busy={busy} goInventory={scope=>{navigate({page:"inventory",view:"source",entity:scope.sku,search:scope.site,status:scope.channel,month:""});}} goWholesale={()=>setTab("wholesale")}/>}
+        {tab==="closure-center" && <ClosureCenter key={JSON.stringify([route.view,route.entity])} initialQueue={route.entity} canSync={roleNav.includes("connections")}/>}
+        {tab==="warehouse-ledger" && <WarehouseLedger key={JSON.stringify([route.view,route.entity,route.search])}/>}
         {tab==="factory-stock" && <FactoryStock/>}
         {tab==="execution-finance" && <ExecutionFinance/>}
         {tab==="production-tracking" && <ProductionTracking/>}
@@ -840,7 +858,7 @@ function SalesImport({data,act,busy}:{data:Snapshot;act:Act;busy:boolean}) {
 
 function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act:Act;busy:boolean;scope:Row|null;clearScope:()=>void;onChanged:()=>unknown}) {
   const actor=data.actor;
-  const visibleInventory=scope?data.inventory.filter(r=>r.sku===scope.sku&&r.site===scope.site&&r.channel===scope.channel):data.inventory;
+  const visibleInventory=scope?data.inventory.filter(r=>r.sku===scope.sku&&r.site===scope.site&&(!scope.channel||r.channel===scope.channel)):data.inventory;
   const [adjust,setAdjust]=useState({site:actor.site||SITES[0],channel:actor.channel||"TikTok",sku:"",countedQty:"",reason:""});
   const select=(r:Row)=>setAdjust({site:r.site,channel:r.channel,sku:r.sku,countedQty:String(Math.max(0,Number(r.qty))),reason:""});
   const submitCount=()=>act(actor.role==="管理员"?"inventoryAdjust":"submitInventoryCount",{...adjust,countedQty:Number(adjust.countedQty)},actor.role==="管理员"?"管理员库存修正已写入审计流水":"盘点差异已提交供应链复核");
@@ -849,9 +867,10 @@ function Inventory({data,act,busy,scope,clearScope,onChanged}:{data:Snapshot;act
   const canSubmit=!external&&(hasPermission(actor.role,"inventory.count.submit")||hasPermission(actor.role,"inventory.adjust"));
   return <>
     <PageHead title={external?"实物库存与渠道份额":"库存余额与流水"} desc={external?"实物数量来自千易；渠道预留和待关联发货单独展示":"预留是可售账面中的锁定部分；可用等于账面可售减预留；运营盘点差异须经供应链复核"}/>
-    {external&&<QianyiStockView rows={visibleInventory}/>}
+    {scope&&<div className="notice info">当前定位 · {scope.site} · {scope.channel||"全部渠道"} · <SkuLabel sku={scope.sku}/> {!visibleInventory.length&&"当前工作区未找到这项库存。"} <button className="btn" onClick={clearScope}>显示全部库存</button></div>}
+    {external&&<QianyiStockView key={scope?supplyKey(scope):"all"} rows={visibleInventory}/>}
     <WorkspaceBoundary compact><ChannelStockTransfers initialSite={actor.site||scope?.site||""} onChanged={onChanged}/></WorkspaceBoundary>
-    {scope&&<div className="notice info">当前定位：{scope.site} · {scope.channel} · <SkuLabel sku={scope.sku}/> <button className="btn" onClick={clearScope}>显示全部库存</button></div>}
+
     {canSubmit&&<Panel context collapsible title={actor.role==="管理员"?"批量导入期初库存 / 盘点修正":"批量导入盘点实数"} desc={actor.role==="管理员"?"按站点、渠道、SKU设置实盘数，直接修正可售库存；同一文件仅可成功导入一次":"只提交当前账号站点渠道的盘点差异，供应链复核后生效"}>
       <TableImport kind="inventory" busy={busy} defaults={{site:actor.site||"",channel:actor.channel||""}} contextKey={actor.id} templateRows={visibleInventory.map(r=>({site:r.site,channel:r.channel,sku:r.sku,name:r.name,countedQty:"",reason:""}))} confirmLabel={actor.role==="管理员"?"确认批量修正库存":"确认批量提交复核"} description="盘点实数是目标可售库存，不是新增数量；0代表清零。请填写调整原因，预留、待上架和隔离数量保持原业务口径。每次最多200行，整批成功或整批撤销。" onApply={async(rows,meta)=>{
         const result=await act("bulkImport",{kind:"inventory",rows,...meta},actor.role==="管理员"?"库存文件已导入":"盘点文件已提交复核");

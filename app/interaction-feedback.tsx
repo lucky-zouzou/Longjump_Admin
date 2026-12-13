@@ -15,7 +15,7 @@ export function PendingStatus({active,label='正在处理…',floating=false}:{a
  return <div className={'lj-pending-slot'+(floating?' lj-pending-floating':'')} aria-live="polite" aria-atomic="true">{active&&<span className="lj-pending"><i aria-hidden="true"/>{label}</span>}</div>;
 }
 export function WorkspaceSkeleton({kind='table',label='正在读取工作区…',cards=4}:{kind?:'dashboard'|'table'|'form';label?:string;cards?:number}){
- return <div className={'lj-skeleton lj-skeleton-'+kind} role="status" aria-label={label}><span className="lj-visually-hidden">{label}</span><div aria-hidden="true">
+ return <div className={'lj-skeleton lj-placeholder-'+kind} role="status" aria-label={label}><span className="lj-visually-hidden">{label}</span><div aria-hidden="true">
   {kind!=='form'&&<div className="lj-skeleton-metrics" style={{'--skeleton-cards':cards} as React.CSSProperties}>{Array.from({length:cards},(_,i)=><div className="lj-skeleton-card" key={i}><i/><b/><i/></div>)}</div>}
   {kind==='dashboard'?<div className="lj-skeleton-plots"><div><i/><span/></div><div><i/><span/></div></div>:kind==='form'?<div className="lj-skeleton-form">{Array.from({length:6},(_,i)=><div key={i}><i/><b/></div>)}</div>:<div className="lj-skeleton-table">{Array.from({length:5},(_,i)=><div key={i}><i/><i/><i/></div>)}</div>}
  </div></div>;

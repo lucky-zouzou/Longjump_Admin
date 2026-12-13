@@ -75,11 +75,11 @@ test("审批失败在订单操作区显示可聚焦红色提示，批准成功�
 
 test('库存目录、核价、特批表单使用真实印尼语渲染，销售端没有成本编辑入口',()=>{
  const locale=compileComponent('../app/wholesale-language.tsx'),ui=compileComponent('../app/wholesale-catalog.tsx','\nexport {PriceEditor,PriceRequestForm,PriceDecision};',{'./wholesale-language':locale});
- const product={sku:'TEST-A',name:'TEST-ONLY Bag',onHand:20,reserved:3,available:17,pending:0,quarantine:0,stockStatus:'ready',price:{version:1,status:'published',standardPrice:100000,minimumPrice:96000,validUntil:'2099-01-01'}},data={actor:{id:'s',role:'销售'},customers:[{id:'c',name:'Test customer',sales_user_id:'s'}],catalog:{products:[product],totals:{available:17,stocked:1,unverified:0,priced:1},requests:[],canManage:false,asOf:'2026-10-27T00:00:00Z'}};
+ const product={sku:'TEST-A',name:'TEST-ONLY Bag',active:true,onHand:20,reserved:3,available:17,pending:0,quarantine:0,stockStatus:'ready',price:{version:1,status:'published',standardPrice:100000,minimumPrice:96000,validUntil:'2099-01-01'}},data={actor:{id:'s',role:'销售'},customers:[{id:'c',name:'Test customer',sales_user_id:'s'}],catalog:{products:[product],totals:{available:17,stocked:1,unverified:0,priced:1},requests:[],canManage:false,asOf:'2026-10-27T00:00:00Z'}};
  const render=(C,props)=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'id',setLanguage:()=>{}}},React.createElement(C,props)));
  const common={data,busy:false,mutate:async()=>true,close:()=>{},startOrder:()=>{}};
  const html=render(ui.default,common);assert.ok(!html.includes('Kelola harga'));assert.ok(html.includes('17'));assert.ok(!/[\u3400-\u9fff]/.test(html));
- for(const [C,props] of [[ui.PriceEditor,{product,history:[]}],[ui.PriceRequestForm,{sku:'TEST-A'}],[ui.PriceDecision,{product,request:{id:'r',sku:'TEST-A',customer_name:'TEST',qty:2,requested_price:90000,requested_reason:'TEST'}}]])assert.ok(!/[\u3400-\u9fff]/.test(render(C,{...common,...props})));
+ for(const [C,props] of [[ui.PriceEditor,{product:{...product,costBasis:{unitCny:8,referenceUnitIdr:17250,basis:'purchase_freight'},variants:[{...product,sku:'TEST-B'}]},history:[]}],[ui.PriceRequestForm,{sku:'TEST-A'}],[ui.PriceDecision,{product,request:{id:'r',sku:'TEST-A',customer_name:'TEST',qty:2,requested_price:90000,requested_reason:'TEST'}}]])assert.ok(!/[\u3400-\u9fff]/.test(render(C,{...common,...props})));
 });
 
 test("新版印尼流程各岗位操作完整双语，正式指令与付款确认单分开",()=>{
