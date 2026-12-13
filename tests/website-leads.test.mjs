@@ -156,3 +156,17 @@ test('new lead conversion requires an explicitly maintained short name and uses 
   assert.match(saved.code,/^ID-[0-9]{6}$/);assert.equal(saved.company_short_name,'TEST Explicit');assert.equal(saved.name,'Toko Test');
  }finally{f.sqlite.close();}
 });
+
+test('customer handoff moves linked inquiry and ordering permission together',async()=>{
+ const f=fixture();try{
+  const {leadId}=await receiveWebsiteInquiry(f.db,sample());await assign(f,leadId);await complete(f,leadId);
+  const {customerId}=await convert(f,leadId),before=row(f,leadId);
+  const {version}=f.sqlite.prepare('SELECT version FROM wholesale_customers WHERE id=?').get(customerId);
+  await f.call(f.users.admin,'customerTransfer',{customerId,version,salesUserId:f.users.sales2.id,reason:'测试客户交接'});
+  const after=row(f,leadId);assert.equal(after.owner_id,f.users.sales2.id);assert.equal(after.version,before.version+1);
+  assert.equal(after.source_owner_id,before.source_owner_id);
+  const p={websiteLeadId:leadId,customerId,site:'印尼',saleType:'cash',businessDate:indonesiaDate(),items:[{sku:'BAG-A',qty:5,unitPrice:100000}]};
+  await assert.rejects(f.call(f.users.sales,'orderCreate',p));
+  assert.ok((await f.call(f.users.sales2,'orderCreate',p)).id);
+ }finally{f.sqlite.close();}
+});

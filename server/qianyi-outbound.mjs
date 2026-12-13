@@ -61,13 +61,18 @@ export function outboundMatches(db,{runId,readCursor,startedAt,at,persist=false}
   // An existing link is never silently re-approved against a changed source.
   const changed=prior&&(prior.local_hash!==s.hash||prior.source_hash!==fingerprint||prior.state==='changed');
   const acknowledged=m=>{const review=reviews.get(JSON.stringify([s.key,m.site,m.sku]));return review?.local_hash===s.hash&&review?.source_hash===fingerprint;};
+  const reviewed=s.movements.filter(acknowledged);
+  for(const m of reviewed)matchedIds.add(m.id);
+  if(!eligible)for(const m of s.movements){
+   if(reviews.has(JSON.stringify([s.key,m.site,m.sku]))&&!acknowledged(m))changedIds.add(m.id);
+  }
   if(changed){if(persist)db.prepare("UPDATE qianyi_outbound_matches SET state='changed' WHERE shipment_key=?").run(s.key);for(const m of s.movements)if(!acknowledged(m))changedIds.add(m.id);}
   else if(eligible){
    if(persist)db.prepare("INSERT INTO qianyi_outbound_matches VALUES(?,?,?,?,?, 'matched',?,?) ON CONFLICT(shipment_key) DO NOTHING").run(s.key,s.hash,fingerprint,JSON.stringify(keys),JSON.stringify(s.movements.map(m=>m.id)),at,runId);
    if(persist)for(const l of candidates)db.prepare('INSERT OR IGNORE INTO qianyi_outbound_claims VALUES(?,?)').run(l.source_key,s.key);
    for(const m of s.movements)matchedIds.add(m.id);
   }
-  results.push({shipmentKey:s.key,localHash:s.hash,sourceHash:fingerprint,shipmentNo:s.shipmentNo,bill:s.bill,warehouse:s.warehouse,status:changed?(s.movements.every(acknowledged)?'confirmed':'changed'):eligible?'matched':ambiguous?'ambiguous':'unmatched',movementIds:s.movements.map(m=>m.id)});
+  results.push({shipmentKey:s.key,localHash:s.hash,sourceHash:fingerprint,shipmentNo:s.shipmentNo,bill:s.bill,warehouse:s.warehouse,status:eligible&&!changed?'matched':reviewed.length?(reviewed.length===s.movements.length?'confirmed':'partial'):changed?'changed':ambiguous?'ambiguous':'unmatched',movementIds:s.movements.map(m=>m.id)});
  }
  return {matchedIds,changedIds,rows:results};
 }

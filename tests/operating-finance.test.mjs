@@ -41,10 +41,12 @@ test('manual financial follow-up records owner and review date, closes only afte
  await mutateOperatingFinance(f.db,f.users.finance,p);
  let current=await f.read();assert.equal(current.rows[0].followup.state,'working');assert.equal(current.rows[0].followup.owner,'财务');assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM operating_finance_versions').get().n,0);
  await f.save('actual',{...base,ads:null});assert.equal((await f.read()).rows[0].followup.state,'working');
- await f.save('actual');assert.equal((await f.read()).rows[0].followup.state,'resolved');
+ await f.save('actual');assert.equal((await f.read()).rows[0].followup.state,'working');
+ assert.equal((await f.read()).rows[0].closingBasis.ready,false);
+ assert.ok((await f.read()).rows[0].closingBasis.missing.length>0);
  f.sqlite.prepare('INSERT INTO finance_rates VALUES(?,?,?,?,?,?,?,?)').run('rate2',month,'MYR',2,1.7,'TEST correction','finance-1',day);
  assert.equal((await f.read()).rows[0].followup.state,'recheck');
- assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM reconciliation_events WHERE case_key LIKE 'operating-finance:%'").get().n,2);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM reconciliation_events WHERE case_key LIKE 'operating-finance:%'").get().n,1);
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM agent_pilot_events').get().n,0);
 });
 

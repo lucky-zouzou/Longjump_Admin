@@ -36,4 +36,72 @@ test('factory source keeps true batch and warehouse; unknown ownership cannot be
 
 test('duplicate remote stock rows and missing snapshots never become a second physical balance',async()=>{const f=fixture();try{const snap=qianyi(f);snap();const snapshot=f.sqlite.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='inventory'").get(),r=JSON.parse(snapshot.payload_json)[0];f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json=? WHERE kind='inventory'").run(JSON.stringify([r,r]));let d=await warehouseLedgerSources(f.db);assert.equal(d.sources.filter(s=>s.kind==='qianyi').length,0);assert.ok(d.issues.length);f.sqlite.exec("DELETE FROM qianyi_snapshots WHERE kind='warehouses'");d=await warehouseLedgerSources(f.db);assert.equal(d.sources.filter(s=>s.site==='印尼').length,0);assert.match(d.issues.join(''),/不完整/);}finally{f.sqlite.close();}});
 
+test('empty Qianyi catalog rows do not create work, while malformed or nonempty rows remain actionable',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const snap=qianyi(f);snap();
+ const empty={warehouseId:1,warehouse:'印尼实体仓',total:0,available:0,allocated:0,unavailable:0};
+ const write=rows=>f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json=?,count=? WHERE kind='inventory'").run(JSON.stringify(rows),rows.length);
+ const zeroRows=Array.from({length:706},(_,i)=>({...empty,sku:'OLD-'+i}));
+ write([...zeroRows,{...empty,sku:'BAG-A'}]);
+ let d=await readWarehouseLedger(f.db,f.users.admin);
+ assert.equal(d.physical.ignoredEmpty,706);
+ assert.deepEqual(d.issueGroups,[]);
+ assert.equal(d.sources.find(s=>s.kind==='qianyi').state,'empty');
+ assert.equal(d.summary.counts.empty,1);
+ assert.ok(!(await warehouseLedgerChecks(f.db,f.users.admin)).some(c=>c.key.includes('qianyi')||c.key.includes('source-issue')));
+ write([...zeroRows,{...empty,sku:'NEW',allocated:2,total:2},{...empty,sku:'BAD',available:1},
+  {...empty,sku:'NULL',unavailable:null},{...empty,sku:'BAD-WH',warehouse:'别的仓'},
+  {...empty,sku:'BAG-A',total:1,available:1},{...empty,sku:'bag-a'}]);
+ d=await readWarehouseLedger(f.db,f.users.admin);
+ const groups=Object.fromEntries(d.issueGroups.map(g=>[g.code,g.details]));
+ assert.match(groups.unmatched[0],/NEW.*2 件/);
+ assert.match(groups.imbalance[0],/BAD.*可用 1/);
+ assert.match(groups.invalid[0],/NULL.*缺失/);
+ assert.match(groups.warehouse[0],/BAD-WH/);
+ assert.equal(groups.duplicate.length,2);
+ assert.equal(d.sources.filter(s=>s.kind==='qianyi').length,0);
+ const checks=(await warehouseLedgerChecks(f.db,f.users.admin)).filter(c=>c.key.startsWith('warehouse-source-issue:'));
+ assert.equal(checks.length,6);
+ assert.equal(new Set(checks.map(c=>c.key)).size,6);
+ assert.ok(checks.every(c=>!c.issue.includes('OLD-')));
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,0);
+});
+
+test('a reviewed balance falling to zero remains a change, and missing or old observations cannot inflate current totals',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const snap=qianyi(f);snap();
+ const o=await owner(f),s=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');
+ const m=await call(f,f.users.supply,{action:'mappingSubmit',sourceKey:s.key,fingerprint:s.fingerprint,
+  allocations:[{...allocation(s,o),warehouseKey:s.warehouseKey}],evidence:'真实批次凭据'});
+ const read=()=>readWarehouseLedger(f.db,f.users.admin);
+ assert.equal((await read()).sources.find(r=>r.key===s.key).state,'pending');
+ await call(f,f.users.finance,{action:'mappingReview',id:m.id,decision:'approve',reason:'已核对'});
+ const {run,timestamp}=snap({total:0,available:0,allocated:0,unavailable:0});
+ const insert=f.sqlite.prepare('INSERT INTO qianyi_physical_stock VALUES(?,?,?,?,?,?,?,?,?,?,?)');
+ insert.run('印尼','BAG-A',0,0,0,0,timestamp,run,timestamp,run,'current');
+ insert.run('印尼','BAG-B',30,30,0,0,timestamp,'RUN-1',timestamp,run,'missing');
+ let d=await read();
+ assert.equal(d.physical.total,0);
+ assert.equal(d.physical.missing,1);
+ assert.match(d.issueGroups.find(g=>g.code==='missing').details[0],/BAG-B.*历史在库 30/);
+ assert.equal(d.sources.find(r=>r.key===s.key).state,'stale');
+ assert.equal(d.lots.length,0);
+ assert.ok((await warehouseLedgerChecks(f.db,f.users.admin)).some(c=>c.key.includes(s.key)&&/变化/.test(c.issue)));
+ snap();
+ d=await read();assert.equal(d.physical.total,null);
+ assert.ok(d.issueGroups.some(g=>g.code==='awaiting'));
+ f.sqlite.prepare("UPDATE qianyi_snapshots SET fetched_at=?").run(new Date(Date.now()-40*3600000).toISOString());
+ d=await read();assert.equal(d.physical.total,null);
+ assert.equal(d.sources.find(r=>r.key===s.key).state,'expired');
+});
+
 test('warehouse registry changes during mapping approval cannot attach stock to a disabled warehouse',async()=>{const f=fixture();try{warehouses(f);const o=await owner(f),s=await source(f),m=await call(f,f.users.supply,{action:'mappingSubmit',sourceKey:s.key,fingerprint:s.fingerprint,allocations:[allocation(s,o)],evidence:'清点实物与仓库一致'});const batch=f.db.batch;f.db.batch=async statements=>{f.sqlite.exec("UPDATE warehouses SET active=0 WHERE id='ID-TK'");return batch(statements);};await assert.rejects(call(f,f.users.finance,{action:'mappingReview',id:m.id,decision:'approve',reason:'签字核定'}),/变化|guard/);assert.equal(f.sqlite.prepare('SELECT status FROM warehouse_ledger_mappings WHERE id=?').get(m.id).status,'pending');assert.equal((await readWarehouseLedger(f.db,f.users.admin)).lots.length,0);}finally{f.sqlite.close();}});
+
+test('missing inventory with a pending mapping stays open before first approval',async()=>{
+ const f=fixture();try{
+  qianyi(f)();const who=await owner(f),s=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');
+  await call(f,f.users.admin,{action:'mappingSubmit',sourceKey:s.key,fingerprint:s.fingerprint,allocations:[{...allocation(s,who),warehouseKey:s.warehouseKey}],evidence:'模拟货权凭据'});
+  f.sqlite.exec("UPDATE qianyi_snapshots SET payload_json='[]',count=0 WHERE kind='inventory'");
+  assert.ok((await warehouseLedgerChecks(f.db,f.users.admin)).some(c=>c.key==='warehouse-source:'+s.key&&c.sourceVersion.startsWith('missing:pending:')));
+ }finally{f.sqlite.close();}
+});

@@ -27,16 +27,16 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
   const canVoid=!voided&&hasPermission(actor.role,'transport.void')&&transportSteps.slice(0,6).some(([stage])=>stage===leg.stage)&&(leg.items||[]).every((item:Row)=>!Number(item.received_qty)&&!Number(item.pending_shelf_qty)&&!Number(item.sellable_qty)&&!Number(item.quarantine_qty));
   const [mode,setMode]=useState(''),[error,setError]=useState(''),[feedback,setFeedback]=useState('');
   useDirtyGuard(Boolean(mode));
-  const [form,setForm]=useState({reference:'',note:'',etd:'',eta:'',ata:'',portName:'',version:0,stage:'',itemId:'',qty:''});
+  const [form,setForm]=useState({confirmationId:'',reference:'',note:'',etd:'',eta:'',ata:'',portName:'',version:0,stage:'',itemId:'',qty:''});
   const editor=useRef<HTMLFormElement>(null);
   useEffect(()=>{if(mode)editor.current?.scrollIntoView({block:'center',behavior:'smooth'});},[mode]);
-  const begin=(next:string,item?:Row)=>{setMode(next);setError('');setFeedback('');setForm({reference:'',note:'',etd:leg.etd||today(),eta:leg.eta||'',ata:leg.ata||today(),portName:leg.port_name||'',version:leg.version,stage:leg.stage,itemId:item?.id||'',qty:String(item?.pending_shelf_qty||'')});};
+  const begin=(next:string,item?:Row)=>{setMode(next);setError('');setFeedback('');setForm({confirmationId:crypto.randomUUID(),reference:'',note:'',etd:leg.etd||today(),eta:leg.eta||'',ata:leg.ata||today(),portName:leg.port_name||'',version:leg.version,stage:leg.stage,itemId:item?.id||'',qty:String(item?.pending_shelf_qty||'')});};
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault();setError('');
     if(form.version!==leg.version||form.stage!==leg.stage){setError('该节点已更新，请取消后重新打开操作并核对。');return;}
     let action='advanceTransportLeg',payload:Row={legId:leg.id,version:form.version,evidenceRef:form.reference,note:form.note},success='节点已更新，请按新的下一步指引继续。';
     if(mode==='eta'){action='updateTransportLegPlan';payload={legId:leg.id,eta:form.eta,etd:form.etd,reason:form.note};success='预计到仓日期已更新。';}
-    else if(mode==='shelf'){action='confirmTransportShelf';payload={legItemId:form.itemId,shelvedQty:Number(form.qty),listingRef:form.reference,note:form.note};success='本次数量已转为可售库存。';}
+    else if(mode==='shelf'){action='confirmTransportShelf';payload={confirmationId:form.confirmationId,legItemId:form.itemId,shelvedQty:Number(form.qty),listingRef:form.reference,note:form.note};success='上架已登记，千易接管的库存按同步结果显示。';}
     else{if(leg.stage==='booking')Object.assign(payload,{etd:form.etd,eta:form.eta});if(leg.stage==='port_arrived')Object.assign(payload,{ata:form.ata,portName:form.portName});}
     if(await act(action,payload,success,setError)){setMode('');setFeedback(success);}
   };
@@ -50,6 +50,10 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
     <div className="transport-next"><strong>{voided?'旧单已关闭，记录可追溯':leg.stage==='on_shelf'?'流程完成':`下一步：${guide.label}`}</strong><p>{guide.hint}</p>{!voided&&!guide.allowed&&leg.stage!=='on_shelf'&&<p className="transport-wait">等待 {guide.owner} 处理；当前账号可查看进展。</p>}{leg.stage==='shelf_pending'&&Number(leg.quarantineQty)>0&&<p className="transport-wait">仍有 {fmt(leg.quarantineQty)} 件隔离品，请供应链在库存流水中核对处理；全部处理并上架后才会完成。</p>}</div>
     {(leg.exceptions||[]).map((issue:Row,i:number)=><div className="notice warn" key={i}><strong>{issue.type}</strong> {issue.detail}</div>)}
     {!mode&&!voided&&<div className="transport-actions">{canVoid&&leg.stage==='booking'&&<button className="btn danger" disabled={busy} onClick={()=>begin('cancel')}>取消未发货错单</button>}{canVoid&&<button className="btn danger" disabled={busy} onClick={()=>begin('void')}>历史到仓已另录</button>}{guide.allowed&&guide.index<5&&<button className="btn primary" disabled={busy} onClick={()=>begin('advance')}>{guide.label}</button>}{guide.canEta&&<button className="btn" disabled={busy} onClick={()=>begin('eta')}>调整预计到仓日期</button>}{guide.allowed&&leg.stage==='awaiting_receipt'&&<button className="btn primary" disabled={busy} onClick={onReceive}>{guide.label}</button>}{guide.allowed&&leg.stage==='shelf_pending'&&pendingItems.map((item:Row)=><button key={item.id} className="btn primary" disabled={busy} onClick={()=>begin('shelf',item)}><SkuLabel sku={item.sku} preview={false}/> · 确认上架</button>)}</div>}
+    {!mode&&!voided&&hasPermission(actor.role,'inventory.hold.resolve')&&<>
+      {leg.shelfRepair&&<button disabled={busy} type="button" className="btn" onClick={()=>void act('resolveInventoryHold',{repairShelf:true,legId:leg.id},'已核对原凭证并恢复状态，库存未变。',setError)}>核对凭证并恢复状态</button>}
+      {(leg.items||[]).filter((i:Row)=>i.quarantine_qty>0).map((item:Row)=><TransportHold key={item.id+':'+item.quarantine_qty+':'+(item.writeoffRequest?.id||'')} item={item} actor={actor} act={act} busy={busy}/>)}
+    </>}
     {mode==='cancel'&&!voided&&<TransportCancel key={`${leg.id}:${form.version}`} leg={leg} act={act} busy={busy} onClose={()=>setMode('')}/>}
     {mode==='void'&&!voided&&<TransportVoid key={`${leg.id}:${form.version}`} leg={leg} act={act} busy={busy} onClose={()=>setMode('')}/>}
     {mode&&mode!=='void'&&mode!=='cancel'&&!voided&&<form ref={editor} className="transport-editor" onSubmit={submit}><h4>{mode==='eta'?'调整预计到仓日期':mode==='shelf'?'登记实际已上架数量':guide.label}</h4><div className="transport-form-grid">
@@ -58,7 +62,7 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
       {mode==='shelf'&&<label>本次上架数量<input type="number" step="1" min="1" required max={pendingItems.find((i:Row)=>i.id===form.itemId)?.pending_shelf_qty||0} value={form.qty} onChange={e=>setForm({...form,qty:e.target.value})}/></label>}
       {mode!=='eta'&&<label>{mode==='shelf'?'平台上架凭证或链接':'业务凭证／单据编号'}<input required maxLength={240} value={form.reference} onChange={e=>setForm({...form,reference:e.target.value})}/></label>}
       <label className="wide">{mode==='eta'?'调整原因（至少3个字）':'操作说明（至少3个字）'}<textarea required minLength={3} maxLength={500} rows={3} value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></label></div>
-      {error&&<p role="alert" className="notice error">{error}</p>}<div className="transport-actions"><button className="btn" type="button" disabled={busy} onClick={()=>{setMode('');setError('');}}>取消操作</button><button className="btn primary" type="submit" disabled={busy}>{busy?'正在提交…':mode==='eta'?'确认调整':mode==='shelf'?'确认转为可售库存':guide.label}</button></div>
+      {error&&<p role="alert" className="notice error">{error}</p>}<div className="transport-actions"><button className="btn" type="button" disabled={busy} onClick={()=>{setMode('');setError('');}}>取消操作</button><button className="btn primary" type="submit" disabled={busy}>{busy?'正在提交…':mode==='eta'?'确认调整':mode==='shelf'?'确认上架':guide.label}</button></div>
     </form>}
     {cancellation&&<div className="notice info"><strong>未发货错单已取消 · 已释放 {cancellation.originalQty} 件</strong><p>{cancellation.note}</p><p>{(cancellation.originalItems||[]).map((i:Row)=>`${i.sku} × ${i.qty}`).join('、')}</p><small>{cancellation.by} · {stamp(cancellation.at)}</small></div>}
     {voided&&leg.voidRecord&&<div className="notice info"><strong>删除依据</strong><p>{leg.voidRecord.reason}</p>{leg.voidRecord.discrepancyReason&&<p>差异说明：{leg.voidRecord.discrepancyReason}</p>}<p>关联历史到仓：{(leg.voidRecord.historyRefs||[]).map((row:Row)=>row.receiptNo).join('、')||'可在审计记录中查询'}</p><small>{leg.voidRecord.actorName} · {stamp(leg.voidRecord.createdAt)}</small></div>}
@@ -66,4 +70,27 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
     <details className="transport-trace"><summary>核对参考需求 → 工厂下单 → 本票发运 → 到仓上架</summary><p>前两列是本站点、渠道整张原订单；后面是当前票次。分批发运不要求单票等于整单，缺少原单映射显示待核。</p><div className="table-wrap"><table><thead><tr>{['SKU','运营参考','工厂下单','装箱系数','本票发运','实收到仓','已上架','待上架 / 隔离','本票未收'].map(t=><th key={t}>{t}</th>)}</tr></thead><tbody>{(leg.items||[]).map((item:Row)=>{const q=item.quantityChain||{};return <tr key={item.id}><td><SkuLabel sku={item.sku}/></td><td>{q.demandQty==null?'待核':fmt(q.demandQty)}</td><td>{q.factoryQty==null?'待核':fmt(q.factoryQty)}{q.adjustment!=null&&q.adjustment!==0&&<small>较参考 {q.adjustment>0?'+':''}{q.adjustment}</small>}</td><td>{q.cartonQty||'未填'}</td><td>{fmt(item.qty)}</td><td>{fmt(item.received_qty)}</td><td>{fmt(item.sellable_qty)}</td><td>{fmt(item.pending_shelf_qty)} / {fmt(item.quarantine_qty)}</td><td>{fmt(Number(item.qty)-Number(item.received_qty))}</td></tr>;})}</tbody></table></div><p>差异沿下方节点凭据追踪；财务在“成本利润透明”按原运输票次核对成本，不重复登记数量。</p></details>
     <details className="transport-trace"><summary>查看 SKU 明细与节点记录</summary><div className="table-wrap"><table><thead><tr><th>SKU / 商品</th><th>发运</th><th>已收</th><th>待上架</th><th>已上架</th><th>隔离</th></tr></thead><tbody>{(leg.items||[]).map((item:Row)=><tr key={item.id}><td><SkuLabel sku={item.sku}/><div className="cell-note">{item.name}</div></td><td>{fmt(item.qty)}</td><td>{fmt(item.received_qty)}</td><td>{fmt(item.pending_shelf_qty)}</td><td>{fmt(item.sellable_qty)}</td><td>{fmt(item.quarantine_qty)}</td></tr>)}</tbody></table></div><ol className="production-timeline">{(leg.evidence||[]).map((e:Row,i:number)=><li key={i}><strong>{e.stage==='voided'?(e.kind==='unshipped_cancel'?'取消未发货错单':'关闭旧单 · 历史到仓已另录'):transportSteps.find(([key])=>key===e.stage)?.[1]||e.stage}</strong><small>{stamp(e.at)} · {e.by} · {e.role}</small><p>{e.note}</p><p>凭证：{e.reference}</p></li>)}</ol>{!(leg.evidence||[]).length&&<p>尚无节点交接记录，请按上方下一步操作。</p>}</details>
   </section>;
+}
+
+function TransportHold({item,actor,act,busy}:{item:Row;actor:Row;act:Act;busy:boolean}){
+  const pending=item.writeoffRequest;
+  const [qty,setQty]=useState(String(item.quarantine_qty)),[reason,setReason]=useState(''),[error,setError]=useState('');
+  const submit=async(choice:string)=>{
+    const review=choice==='approve'||choice==='reject';
+    const payload={legItemId:item.id,qty:Number(qty),reason,...(review?{requestId:pending.id,decision:choice}:{resolution:choice})};
+    const message:Record<string,string>={approve:'已批准报损，隔离记录已结转。',reject:'已退回供应链重新核对。',writeoff:'报损申请已交管理员复核。',release:'质检放行，收齐后由运营确认上架。'};
+    setError('');
+    if(await act('resolveInventoryHold',payload,message[choice],setError))setReason('');
+  };
+  const valid=!busy&&reason.trim().length>=4&&(pending||Number.isSafeInteger(Number(qty))&&Number(qty)>0&&Number(qty)<=item.quarantine_qty);
+  return <details className="transport-trace">
+    <summary>{item.sku} · 隔离 {fmt(item.quarantine_qty)} 件 · {pending?'报损待复核':'质检或报损'}</summary>
+    {pending&&<p>{pending.requester} 申请报损 {fmt(pending.qty)} 件 · {pending.reason}</p>}
+    {(!pending||actor.role==='管理员')&&<div className="transport-form-grid">
+      {!pending&&<label>本次处理数量<input type="number" min="1" max={item.quarantine_qty} value={qty} onChange={e=>setQty(e.target.value)}/></label>}
+      <label>{pending?'复核意见':'质检依据或报损原因'}<input minLength={4} maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} placeholder="至少 4 个字，附凭证编号"/></label>
+      <div className="transport-actions">{(pending?[['approve','批准报损'],['reject','驳回']]:actor.role==='供应链'?[['release','质检放行'],['writeoff','申请报损']]:[['release','质检放行']]).map(([key,label])=><button type="button" className="btn" key={key} disabled={!valid} onClick={()=>void submit(key)}>{label}</button>)}</div>
+    </div>}
+    {error&&<p role="alert">{error}</p>}
+  </details>;
 }

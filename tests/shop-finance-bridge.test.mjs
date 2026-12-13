@@ -11,6 +11,7 @@ import {readOperatingFinance,mutateOperatingFinance,readShopFinanceFollowups} fr
 import {mutateStoreCosts} from '../lib/store-cost-statements.mjs';
 import {mutateFinanceLedger,createFinanceSnapshot,readPeriodProfitLines,readFinanceLedger} from '../lib/finance-ledger.mjs';
 import {reviewedLandedEvidence,mergeShopPeriodProfit} from '../lib/shop-finance-bridge.mjs';
+import {readClosureCenter} from '../lib/closure-center.mjs';
 import {platformReconciliation} from '../lib/finance-reconciliation.mjs';
 const month='2026-11',day=month+'-01';
 
@@ -55,12 +56,23 @@ test('真实店铺费用衔接旧 SKU 关账：独立商品成本有效，共用
 });
 
 test('店铺实际费用修订和运营广告来源变化撤销桥接，未核原单不能靠手工补数字解除',async t=>{
- const f=await setup(t);await f.confirm('1');await f.confirm('2');assert.equal((await f.profit()).profitSummary.pending,0);
+ const f=await setup(t),initial=await f.read();
+ await mutateOperatingFinance(f.db,f.users.finance,{...f.range,action:'followup',basis:'actual',values:{},ownerId:f.users.finance.id,reviewDate:'2028-01-01',shopId:'1',evidence:'TEST follow up',confirmed:true,version:initial.version,sourceHash:initial.rows[0].sourceHash,revision:0});
+ await f.confirm('1');await f.confirm('2');assert.equal((await f.profit()).profitSummary.pending,0);
+ const current=()=>f.sqlite.prepare("SELECT state FROM reconciliation_cases WHERE kind='operating_finance'").get().state;
+ assert.equal(current(),'resolved');
  const ad=f.costs.find(c=>c.payload.shopId==='1'&&c.payload.category==='ads');await mutateStoreCosts(f.db,f.users.finance,{...ad.payload,key:ad.key,revision:2,amount:12});
+ assert.equal(current(),'recheck');
  let r=await f.read();assert.equal(r.rows[0].actualStale,true);assert.equal(r.rows[0].automatic.actual.ads,null);let p=await f.profit();assert.equal(p.adGaps.length,1);assert(p.profitSummary.pending>0);
  const row=r.rows[0];await mutateOperatingFinance(f.db,f.users.finance,{action:'save',basis:'actual',...f.range,shopId:row.id,values:{ads:1800},evidence:'TEST manual number does not replace source review',confirmed:true,version:r.version,sourceHash:row.sourceHash,revision:row.actualVersion});assert.equal((await f.read()).rows[0].closingBasis.ready,false);
  await mutateStoreCosts(f.db,f.users.admin,{action:'costStatementReview',key:ad.key,revision:3,evidence:'TEST independent new version'});await f.confirm('1');await f.confirm('2');assert.equal((await f.profit()).profitSummary.confirmed,4800);
  f.sqlite.prepare("UPDATE sales_ad_spend SET amount=24,version=version+1 WHERE id='AD'").run();r=await f.read();assert(r.rows.every(s=>s.actualStale));assert.equal((await f.profit()).adGaps.length,1);
+ assert.equal(current(),'recheck');
+ const work=()=>readClosureCenter(f.db,f.users.admin,{kind:'operating_finance'});
+ assert.equal((await work()).items[0].state,'recheck');
+ // A legacy, prematurely resolved record must still surface via a live source check.
+ f.sqlite.prepare("UPDATE reconciliation_cases SET state='resolved' WHERE kind='operating_finance'").run();
+ const item=(await work()).items[0];assert.equal(item.state,'recheck');assert.equal(item.sourceChanged,true);assert.match(item.scope.sourceUrl,/shopId=1/);
  const followups=await readShopFinanceFollowups(f.db,{month,to:day});assert.equal(followups.actualReviews.length,2);assert.equal(followups.liveSourceVerification,false);
 });
 

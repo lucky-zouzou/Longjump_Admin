@@ -28,6 +28,22 @@ test('实物退货独立核定冲回销售及应收，复用真实退款入口�
  const p={action:'linkRefund',refundId:refund.id,originalReceiptId:receipt.id,amount:200000};await f.fin(f.users.finance,p);assert.equal((await f.read()).items[0].linkedRefundAmount,200000);await assert.rejects(f.fin(f.users.finance,p),/剩余额度/);assert.deepEqual(stock(f),before);
  const after=(await loadWholesaleExportSnapshot(f.db,f.users.finance)).orders.find(o=>o.id===f.order);assert.equal(after.refundDue,0);assert.equal(orderFinancials(after).netReceipts,300000);assert.equal((await warehouseLedgerChecks(f.db,f.users.admin)).filter(c=>c.kind==='finance_return').length,0);
  await f.change(f.users.finance,f.order,'financeReverse',{entryId:refund.id,businessDate:today(),reference:'TEST REFUND CORRECTION',note:'TEST mistaken bank refund'});assert.equal((await f.read()).items[0].financeStatus,'refund_changed');assert.equal((await f.read()).items[0].linkedRefundAmount,0);
+ const replace=async(ref,n)=>{
+  await f.change(f.users.finance,f.order,'financeAdd',{kind:'refund',amount:n,reference:ref,businessDate:today(),note:'TEST corrected bank refund'});
+  const refundId=f.sqlite.prepare("SELECT id FROM wholesale_finance_entries WHERE reference=?").get(ref).id;
+  await f.fin(f.users.finance,{...p,amount:n,refundId});return refundId;
+ };
+ const verify=async a=>f.fin(a,{action:'reviewRefundReplacement',linkHash:(await f.read()).items[0].replacementHash});
+ const first=await replace('TEST REPLACEMENT 1',80000);
+ await assert.rejects(verify(f.users.admin),/足额/);
+ await replace('TEST REPLACEMENT 2',120000);
+ await assert.rejects(verify(f.users.finance),/另一位/);
+ await verify(f.users.admin);await assert.rejects(verify(f.users.admin),/已变化/);
+ const corrected=(await f.read()).items[0];assert.equal(corrected.financeStatus,'approved');assert.equal(corrected.linkedRefundAmount,200000);
+ assert.equal((await createFinanceSnapshot(f.db,f.users.admin,today().slice(0,7))).quality.checks.find(c=>c.key==='实物退货财务待核').count,0);
+ assert.equal((await loadWholesaleExportSnapshot(f.db,f.users.finance)).orders.find(o=>o.id===f.order).refundDue,0);assert.deepEqual(stock(f),before);
+ await f.change(f.users.finance,f.order,'financeReverse',{entryId:first,businessDate:today(),reference:'TEST REFUND CORRECTION 2',note:'TEST further correction'});
+ assert.equal((await f.read()).items[0].financeStatus,'refund_changed');
 });
 
 test('寄售未售退回只冲数量，不虚构销售冲回；新实收与财务行不双占退货额度',async t=>{
