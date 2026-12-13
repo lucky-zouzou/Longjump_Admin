@@ -396,7 +396,7 @@ export async function GET(request:Request) {
       const quarantine=items.reduce((sum,row)=>sum+Number(row.quarantine_qty||0),0);
       const received=items.reduce((sum,row)=>sum+Number(row.received_qty||0),0);
       const sellable=items.reduce((sum,row)=>sum+Number(row.sellable_qty||0),0);
-      if(leg.stage==="shelf_pending"&&pendingShelf===0)stageOwner="供应链";
+      if(leg.stage==="shelf_pending"&&pendingShelf===0)stageOwner=items.some(i=>i.writeoffRequest)?"管理员":"供应链";
       const exceptions:Array<{level:string;type:string;detail:string}>=[];
       if(threshold!==null&&age>threshold) exceptions.push({level:"red",type:"节点停滞",detail:`已${age}天未更新，请${stageOwner}跟进`});
       if(["sea_freight","port_arrived","customs_clearance","last_mile_delivery"].includes(leg.stage)&&!leg.eta) exceptions.push({level:"amber",type:"缺少ETA",detail:"目的地运输分批尚未维护ETA"});
@@ -1370,8 +1370,8 @@ async function receiveTransportLeg(actor:Actor,payload:AnyRow){
 
 async function confirmTransportShelf(actor:Actor,payload:AnyRow){
   requireBusinessPermission(actor,"transport.shelf");
-  const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=int(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
-  if(!legItemId||!Number.isInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
+  const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=typeof payload.shelvedQty==='boolean'?NaN:Number(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
+  if(!legItemId||!Number.isSafeInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
   const confirmationId=cleanText(payload.confirmationId,120);
   return Response.json(await confirmShelf(database(),actor,{legItemId,shelvedQty,listingRef,note,confirmationId},requireScope));
 }
