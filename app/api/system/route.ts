@@ -1,3 +1,5 @@
+import {transportCapacityGuards} from "../../../lib/transport-capacity.mjs";
+import {salesShopScope,personalRecords,personalImports,shopDays} from "../../../lib/sales-shop-scope.mjs";
 import {currentInventory} from "../../../lib/qianyi-inventory-view.mjs";
 import {businessScopes,businessDailyScopes} from "../../../lib/business-directory.mjs";
 import {previewTransportImport} from "../../../lib/transport-import.mjs";
@@ -31,6 +33,7 @@ import {saveForecastData} from "../../../lib/forecast-management.mjs";
 import {queueForecastKeys,rankProductionOrders} from "../../../lib/production-priority.mjs";
 import {loadForecast} from "../../../lib/forecast";
 import { PLAN_ACTIONS, managePlan } from "../../../lib/plan-changes.mjs";
+import {confirmShelf,repairShelf,transportHold} from "../../../lib/transport-closure.mjs";
 import { resolveInventoryHoldSources, transportCompletionStatements } from "../../../lib/inventory-holds.mjs";
 import { guardStatement, atomicBatch, assertWritable, ConflictError } from "../../../lib/atomic.mjs";
 import { countStatements, reversalStatements } from "../../../lib/inventory-guard.mjs";
@@ -176,9 +179,11 @@ export async function GET(request:Request) {
       return Response.json(publicSystemSnapshot({...empty,module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},users,productionTracking:tracking,...await taskFields()},actor.role));
     }
     if(actor.role==="销售") return Response.json({actor,currentMonth:monthKey(),generatedAt:nowIso(),productionTracking:productionTracking(...await Promise.all([all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]),metrics:{},...await taskFields(),...Object.fromEntries(["inventory", "movements", "sales", "imports", "receipts", "submissions", "approvals", "batches", "skuSettings", "audit", "users", "suggestions", "monthlyStatus", "issues", "newProductProjects", "salesScopeStatus", "salesTopSkus", "purchaseOrders", "productionOrders", "shipmentBatches", "shipmentReceipts", "transportBatches", "transportReceipts", "businessPartners", "warehouses", "countRequests"].map(key=>[key,[]]))});
+    const salesShops=await salesShopScope(database(),actor);
     const requestedImport=requestUrl.searchParams.get("salesImportId");
     if(requestedImport){
       requireBusinessPermission(actor,"sales.correct");
+      if(salesShops)throw new HttpError(403,"按店铺查询请使用销售明细，整批日报由主管统一核对");
       const source=await database().prepare("SELECT * FROM sales_imports WHERE id=?").bind(requestedImport).first<AnyRow>();
       if(!source)throw new HttpError(404,"销售批次不存在");
       requireScope(actor,source.site,source.channel);
@@ -195,13 +200,15 @@ export async function GET(request:Request) {
     const transport=summary||needs("transportBatches")||needs("transportReceipts");
     const shipping=summary||needs("shipmentBatches")||needs("shipmentReceipts");
     const production=shipping||transport||needs("productionOrders")||needs("productionTracking")||needs("newProductProjects")||(actor.role==="工厂"&&needs("purchaseOrders"));
+    const salesArgs=salesShops?[salesShops.ids,...scope.args]:scope.args;
+    const personalCoverage=`(SELECT business_date,site,channel,'complete' effective_kind,COALESCE((SELECT SUM(qty) FROM sales_shop_records r WHERE r.business_date=d.business_date AND r.site=d.site AND r.channel=d.channel AND r.shop_id IN (SELECT value FROM json_each(?))),0) total_qty,NULL reversed_at FROM (${shopDays}) d)`;
     const results: AnyRow[][] = await Promise.all([
       !(summary||needs("inventory")) ? [] : all(`SELECT * FROM inventory_balances${scope.clause} ORDER BY site,channel,sku`, scope.args),
       module?Promise.resolve([]):all(`SELECT * FROM inventory_movements${scope.clause} ORDER BY created_at DESC LIMIT 500`, scope.args),
-      module?Promise.resolve([]):all(`SELECT * FROM sales_records${scope.clause}${scope.clause?" AND":" WHERE"} reversed_at IS NULL ORDER BY business_date DESC,created_at DESC LIMIT 1000`, scope.args),
-      module?Promise.resolve([]):all(`SELECT * FROM sales_imports${scope.clause} ORDER BY created_at DESC LIMIT 100`, scope.args),
-      !salesSummary ? [] : all(dateCte+`SELECT i.site,channel,MAX(CASE WHEN report_kind IN ('complete','zero') THEN business_date END) last_sale_date,MAX(business_date) last_import_date,MAX(CASE WHEN business_date=d.end AND report_kind IN ('complete','zero') THEN 1 ELSE 0 END) expected_complete,MAX(CASE WHEN business_date=d.end AND total_qty>0 THEN 1 ELSE 0 END) expected_imported,COUNT(DISTINCT CASE WHEN business_date BETWEEN d.start AND d.end AND report_kind IN ('complete','zero') THEN business_date END) import_days_7 FROM sales_imports i JOIN dates d ON d.site=i.site WHERE reversed_at IS NULL`+ownChannel+' GROUP BY i.site,channel',boundsArgs),
-      !salesSummary ? [] : all(dateCte+`SELECT r.site,channel,sku,SUM(CASE WHEN business_date<=d.end THEN qty ELSE 0 END) qty,SUM(CASE WHEN business_date=d.today THEN qty ELSE 0 END) qtyToday,SUM(CASE WHEN business_date=d.end THEN qty ELSE 0 END) qtyYesterday FROM sales_records r JOIN dates d ON d.site=r.site WHERE reversed_at IS NULL AND business_date BETWEEN d.start AND d.today`+ownChannel+' GROUP BY r.site,channel,sku',boundsArgs),
+      module?Promise.resolve([]):all(`SELECT * FROM ${salesShops?personalRecords:'sales_records'}${scope.clause}${scope.clause?" AND":" WHERE"} reversed_at IS NULL ORDER BY business_date DESC,created_at DESC LIMIT 1000`, salesArgs),
+      module?Promise.resolve([]):all(`SELECT * FROM ${salesShops?personalImports:'sales_imports'}${scope.clause} ORDER BY created_at DESC LIMIT 100`, salesArgs),
+      !salesSummary ? [] : all(dateCte+`SELECT i.site,channel,MAX(CASE WHEN effective_kind IN ('complete','zero') THEN business_date END) last_sale_date,MAX(business_date) last_import_date,MAX(CASE WHEN business_date=d.end AND effective_kind IN ('complete','zero') THEN 1 ELSE 0 END) expected_complete,MAX(CASE WHEN business_date=d.end AND total_qty>0 THEN 1 ELSE 0 END) expected_imported,COUNT(DISTINCT CASE WHEN business_date BETWEEN d.start AND d.end AND effective_kind IN ('complete','zero') THEN business_date END) import_days_7 FROM ${salesShops?personalCoverage:"(SELECT *, CASE WHEN EXISTS(SELECT 1 FROM qianyi_sales_batches b WHERE b.status='review' AND b.business_date=x.business_date AND b.site=x.site AND b.channel=x.channel) THEN 'partial' ELSE x.report_kind END effective_kind FROM sales_imports x)"} i JOIN dates d ON d.site=i.site WHERE reversed_at IS NULL`+ownChannel+' GROUP BY i.site,channel',salesShops?[...dateArgs,salesShops.ids,salesShops.ids,salesShops.count,actor.channel]:boundsArgs),
+      !salesSummary ? [] : all(dateCte+`SELECT r.site,channel,sku,SUM(CASE WHEN business_date<=d.end THEN qty ELSE 0 END) qty,SUM(CASE WHEN business_date=d.today THEN qty ELSE 0 END) qtyToday,SUM(CASE WHEN business_date=d.end THEN qty ELSE 0 END) qtyYesterday FROM ${salesShops?personalRecords:'sales_records'} r JOIN dates d ON d.site=r.site WHERE reversed_at IS NULL AND business_date BETWEEN d.start AND d.today`+ownChannel+' GROUP BY r.site,channel,sku',salesShops?[...dateArgs,salesShops.ids,actor.channel]:boundsArgs),
       !needs("receipts") ? [] : actor.role === "运营"
         ? all("SELECT r.*, GROUP_CONCAT(a.site||'|'||a.channel||'|'||a.qty, ';;') allocations FROM inbound_receipts r JOIN inbound_allocations a ON a.receipt_id=r.id AND a.site=? AND a.channel=? GROUP BY r.id ORDER BY r.received_at DESC LIMIT 200",[actor.site,actor.channel])
         : all("SELECT r.*, GROUP_CONCAT(a.site||'|'||a.channel||'|'||a.qty, ';;') allocations FROM inbound_receipts r LEFT JOIN inbound_allocations a ON a.receipt_id=r.id GROUP BY r.id ORDER BY r.received_at DESC LIMIT 200"),
@@ -288,6 +295,7 @@ export async function GET(request:Request) {
     }).filter((order)=>actor.role!=="运营"||order.items.length>0);
 
     const purchaseItemById=new Map<string,AnyRow>(purchaseItemRows.map((row)=>[row.id,row]));
+    const qcByOrder=new Map(productionOrderRows.map(o=>[o.id,o.qc_status]));
     const productionItemById=new Map<string,AnyRow>(productionItemRows.map((row)=>[row.id,row]));
     const shippedByProductionItem=new Map<string,number>();
     for(const item of shipmentItemRows) shippedByProductionItem.set(item.production_order_item_id,(shippedByProductionItem.get(item.production_order_item_id)??0)+Number(item.shipped_qty||0));
@@ -301,13 +309,16 @@ export async function GET(request:Request) {
       const producedAllocations=prorateAllocations(allAllocations,Number(item.produced_qty||0));
       const visibleProduced=actor.role==="运营"?producedAllocations.filter((row)=>row.site===actor.site&&row.channel===actor.channel).reduce((sum,row)=>sum+row.qty,0):Number(item.produced_qty||0);
       const rows=productionItemsByOrder.get(item.production_order_id)??[];
-      rows.push({...item,newProductionQty:stockProductionQty(item),allocations,orderedQty:Number(purchaseItem.ordered_qty||item.planned_qty||0),visiblePlanned:actor.role==="运营"?allocations.reduce((sum,row)=>sum+Number(row.qty||0),0):Number(item.planned_qty||0),visibleProduced,shippedQty:shippedByProductionItem.get(item.id)??0,remainingToShip:Math.max(0,Number(item.produced_qty||0)+Number(item.stock_qty||0)-(shippedByProductionItem.get(item.id)??0))});
+      const planned=stockProductionQty(item),delta=Number(item.produced_qty||0)-planned;
+      const readyQty=stockReadyQty(item,qcByOrder.get(item.production_order_id));
+      rows.push({...item,newProductionQty:planned,shortQty:Math.max(0,-delta),surplusQty:Math.max(0,delta),readyQty,allocations,orderedQty:Number(purchaseItem.ordered_qty||item.planned_qty||0),visiblePlanned:actor.role==="运营"?allocations.reduce((sum,row)=>sum+Number(row.qty||0),0):Number(item.planned_qty||0),visibleProduced,shippedQty:shippedByProductionItem.get(item.id)??0,remainingToShip:Math.max(0,readyQty-(shippedByProductionItem.get(item.id)??0))});
       productionItemsByOrder.set(item.production_order_id,rows);
     }
     let productionOrders:AnyRow[]=productionOrderRows.map((order):AnyRow=>{
       const items=productionItemsByOrder.get(order.id)??[];
-      const producedVariance=Number(order.total_produced_qty||0)!==items.reduce((sum,i)=>sum+stockProductionQty(i),0);
-      return {...order,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visibleNewProductionQty:items.reduce((sum,row)=>sum+Number(row.newProductionQty||0),0),visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
+      const shortQty=items.reduce((sum,i)=>sum+i.shortQty,0),surplusQty=items.reduce((sum,i)=>sum+i.surplusQty,0);
+      const producedVariance=shortQty>0||surplusQty>0;
+      return {...order,shortQty,surplusQty,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visibleNewProductionQty:items.reduce((sum,row)=>sum+Number(row.newProductionQty||0),0),visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
     }).filter((order)=>actor.role!=="运营"||order.items.length>0)
       .filter((order)=>actor.role!=="工厂"||order.assigned_user_id===actor.id)
       .sort((a,b)=>Number(b.producedVariance)-Number(a.producedVariance)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
@@ -354,12 +365,16 @@ export async function GET(request:Request) {
     const shipmentReceipts:AnyRow[]=shipmentReceiptRows.map((receipt):AnyRow=>({...receipt,items:shipmentReceiptItemRows.filter((item)=>item.receipt_id===receipt.id).map((item)=>({...item,allocations:scopedAllocations(item.allocations_json)})).filter((item)=>actor.role!=="运营"||item.allocations.length)})).filter((receipt)=>actor.role!=="运营"||receipt.items.length);
 
     const transportBatchItemById=new Map<string,AnyRow>(transportItemRows.map((row)=>[row.id,row]));
+    const holdReviews=new Map<string,AnyRow>();
+    if(transportLegItemRows.length&&hasPermission(actor.role,"inventory.hold.resolve")){
+      for(const r of await all("SELECT r.*,u.name requester FROM transport_writeoff_requests r JOIN users u ON u.id=r.actor_id WHERE r.status='pending'"))holdReviews.set(r.leg_item_id,r);
+    }
     const transportLegItemsByLeg=new Map<string,AnyRow[]>();const purchaseById=new Map<string,AnyRow>(purchaseOrderRows.map(p=>[p.id,p]));
     for(const item of transportLegItemRows){
       const source=transportBatchItemById.get(item.batch_item_id)??{};
       const rows=transportLegItemsByLeg.get(item.leg_id)??[];
       const production=productionItemById.get(source.production_order_item_id),purchase=purchaseItemById.get(production?.purchase_order_item_id),order=purchaseById.get(purchase?.purchase_order_id),leg=transportLegRows.find(l=>l.id===item.leg_id);
-      rows.push({...item,quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
+      rows.push({...item,writeoffRequest:holdReviews.get(item.id),quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
       transportLegItemsByLeg.set(item.leg_id,rows);
     }
     const roleVisibleTransportLegs=transportLegRows.filter((leg)=>{
@@ -368,9 +383,11 @@ export async function GET(request:Request) {
       return true;
     });
     const bestCards=module==="batches"&&roleVisibleTransportLegs.length?await cardSummaries(database(),roleVisibleTransportLegs.map(l=>l.id)):new Map();
+    const unfinishedBatches=new Set(transportLegRows.filter(l=>!["on_shelf","voided"].includes(l.stage)).map(l=>l.batch_id));
+    const strandedBatches=new Set(transportRows.filter(b=>b.status!=="completed"&&!unfinishedBatches.has(b.id)).map(b=>b.id));
     const transportLegViews:AnyRow[]=roleVisibleTransportLegs.map((leg):AnyRow=>{
       const items=transportLegItemsByLeg.get(leg.id)??[];
-      const stageOwner=leg.stage==="awaiting_receipt"?transportReceiptOwner(leg):leg.stage_owner;
+      let stageOwner=leg.stage==="awaiting_receipt"?transportReceiptOwner(leg):leg.stage_owner;
       const stageIndex=TRANSPORT_STAGE_ORDER.indexOf(leg.stage);
       const age=Math.max(0,Math.floor((Date.now()-Date.parse(leg.updated_at))/86400_000));
       const threshold=TRANSPORT_STALL_DAYS[leg.stage]??null;
@@ -379,13 +396,17 @@ export async function GET(request:Request) {
       const quarantine=items.reduce((sum,row)=>sum+Number(row.quarantine_qty||0),0);
       const received=items.reduce((sum,row)=>sum+Number(row.received_qty||0),0);
       const sellable=items.reduce((sum,row)=>sum+Number(row.sellable_qty||0),0);
+      if(leg.stage==="shelf_pending"&&pendingShelf===0)stageOwner=items.some(i=>i.writeoffRequest)?"管理员":"供应链";
       const exceptions:Array<{level:string;type:string;detail:string}>=[];
       if(threshold!==null&&age>threshold) exceptions.push({level:"red",type:"节点停滞",detail:`已${age}天未更新，请${stageOwner}跟进`});
       if(["sea_freight","port_arrived","customs_clearance","last_mile_delivery"].includes(leg.stage)&&!leg.eta) exceptions.push({level:"amber",type:"缺少ETA",detail:"目的地运输分批尚未维护ETA"});
       if(etaDays!==null&&etaDays<0&&!['shelf_pending','on_shelf','voided'].includes(leg.stage)) exceptions.push({level:"red",type:"ETA逾期",detail:`预计到仓已逾期${Math.abs(etaDays)}天`});
       if(quarantine>0) exceptions.push({level:"amber",type:"隔离库存",detail:`${quarantine}件待质检或报损处理`});
       const voidRecord=leg.void_id?{id:leg.void_id,kind:leg.void_kind,reason:leg.void_reason,discrepancyReason:leg.void_discrepancy_reason,historyRefs:parseJson(leg.void_history_json,[]),actorName:leg.void_actor_name,createdAt:leg.void_created_at}:null;
-      return {...leg,void:voidRecord,voidRecord,canVoid:hasPermission(actor.role,"transport.void")&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)>=0&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)<=5&&received===0&&pendingShelf===0&&sellable===0&&quarantine===0,stage_owner:stageOwner,items,bestTracking:bestCards.get(leg.id)||[],evidence:parseJson(leg.evidence_json,[]),stageAgeDays:age,exceptions,pendingShelfQty:pendingShelf,quarantineQty:quarantine,receivedQty:received,sellableQty:sellable,progress:['on_shelf','voided'].includes(leg.stage)?1:Math.max(0,stageIndex)/(TRANSPORT_STAGE_ORDER.length-1)};
+      const shelfRepair=(leg.stage==="shelf_pending"&&items.length>0&&pendingShelf===0&&quarantine===0&&received===Number(leg.total_qty))||
+        (leg.stage==="on_shelf"&&strandedBatches.has(leg.batch_id));
+      if(shelfRepair)exceptions.push({level:"amber",type:"上架状态待核",detail:"请供应链核对凭证并恢复状态，不重复登记上架"});
+      return {...leg,shelfRepair,void:voidRecord,voidRecord,canVoid:hasPermission(actor.role,"transport.void")&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)>=0&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)<=5&&received===0&&pendingShelf===0&&sellable===0&&quarantine===0,stage_owner:stageOwner,items,bestTracking:bestCards.get(leg.id)||[],evidence:parseJson(leg.evidence_json,[]),stageAgeDays:age,exceptions,pendingShelfQty:pendingShelf,quarantineQty:quarantine,receivedQty:received,sellableQty:sellable,progress:['on_shelf','voided'].includes(leg.stage)?1:Math.max(0,stageIndex)/(TRANSPORT_STAGE_ORDER.length-1)};
     });
     const transportLegsByBatch=new Map<string,AnyRow[]>();
     for(const leg of transportLegViews){const rows=transportLegsByBatch.get(leg.batch_id)??[];rows.push(leg);transportLegsByBatch.set(leg.batch_id,rows);}
@@ -454,7 +475,7 @@ export async function GET(request:Request) {
     for(const project of newProductProjects.filter((row)=>row.overdue)) supplyIssues.unshift({level:"eta",type:"新品阶段逾期",detail:`${project.sku} · ${NEW_PRODUCT_STAGE_LABEL[project.stage]||project.stage} 已超过截止时间`});
     for(const batch of shipmentBatches.filter((row)=>row.exceptions.length)) for(const issue of batch.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${batch.batch_no} · ${issue.type}`,detail:`${batch.series_name}：${issue.detail}`});
     for(const batch of transportBatches) for(const leg of batch.legs) for(const issue of leg.exceptions) supplyIssues.unshift({level:issue.level==="red"?"critical":"eta",type:`${leg.leg_no} · ${issue.type}`,detail:`${leg.site} · ${leg.channel}：${issue.detail}`});
-    for(const order of productionOrders.filter((row)=>!row.historicalClosedAt&&row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：新增排产${order.visibleNewProductionQty}件，实际完工${order.visibleProducedQty}件`});
+    for(const order of productionOrders.filter((row)=>!row.historicalClosedAt&&row.producedVariance&&["completed","completed_with_variance"].includes(row.status))) supplyIssues.unshift({level:"eta",type:"系列生产数量差异",detail:`${order.series_name}：短产${order.shortQty}件，超产${order.surplusQty}件，剩余可发${order.remainingToShip}件`});
     for(const batch of visibleBatches.filter((row)=>row.stalled)) supplyIssues.unshift({level:"eta",type:"全链路节点停滞",detail:`${batch.sku} · ${BATCH_STAGE_LABEL[batch.stage]||batch.stage} 已${batch.stageAgeDays}天未更新，请${batch.stage_owner}跟进`});
     const batchStageCounts=visibleBatches.reduce((counts:Record<string,number>,batch)=>{counts[batch.stage]=(counts[batch.stage]??0)+1;return counts;},{});
     for(const batch of shipmentBatches) batchStageCounts[batch.stage]=(batchStageCounts[batch.stage]??0)+1;
@@ -536,7 +557,7 @@ export async function GET(request:Request) {
     return Response.json(publicSystemSnapshot({...moduleSnapshot({
       actor, currentMonth, metrics, myTasks, generatedAt:new Date().toISOString(),
       productionTracking:needs("productionTracking")&&canReadDomain(actor.role,"production_tracking")?productionTracking(productionOrderRows,productionItemRows,purchaseOrderRows,await all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")):[],
-      adSpend:needs("adSpend")&&hasPermission(actor.role,"sales.ad_spend")?await all(`SELECT * FROM sales_ad_spend${scope.clause} ORDER BY business_date DESC`,scope.args):[],
+      adSpend:!salesShops&&needs("adSpend")&&hasPermission(actor.role,"sales.ad_spend")?await all(`SELECT * FROM sales_ad_spend${scope.clause} ORDER BY business_date DESC`,scope.args):[],
       inventory:canReadDomain(actor.role,"inventory")?inventory:[],
       movements:canReadDomain(actor.role,"inventory")?movements:[],
       sales:canReadDomain(actor.role,"sales")?sales:[],
@@ -544,7 +565,7 @@ export async function GET(request:Request) {
       receipts:canReadDomain(actor.role,"inventory")?receipts:[],
       inboundDocuments:needs("inboundDocuments")?await readInboundDocuments(database(),actor):[],
       supplyPolicies:canReadDomain(actor.role,"planning")?policies:[],
-      forecastHistory:needs("forecastHistory")&&canReadDomain(actor.role,"planning")?(await all(`WITH sales AS (
+      forecastHistory:!salesShops&&needs("forecastHistory")&&canReadDomain(actor.role,"planning")?(await all(`WITH sales AS (
         SELECT sku,site,channel,substr(business_date,1,7) month,SUM(qty) qty FROM sales_records WHERE reversed_at IS NULL GROUP BY sku,site,channel,substr(business_date,1,7)
       ), corrections AS (
         SELECT sku,site,channel,substr(business_date,1,7) month,SUM(return_qty) qty FROM sales_demand_corrections GROUP BY sku,site,channel,substr(business_date,1,7)
@@ -768,6 +789,7 @@ async function reverseSalesImport(actor:Actor,payload:AnyRow,staged?:D1PreparedS
   if(!source) throw new HttpError(404,"销售导入批次不存在");
   requireScope(actor,source.site,source.channel);
   if(source.reversed_at) throw new HttpError(409,"该销售导入批次已经冲销");
+  if(source.inventory_effect==="external"&&String(source.import_key).startsWith("QIANYI:"))throw new HttpError(409,"千易自动日报请在千易同步中申请版本替代，独立复核后生效，不可单独冲销");
   const rows=await all("SELECT r.sku,COALESCE(s.name,'') name,r.qty FROM sales_records r LEFT JOIN sku_settings s ON s.sku=r.sku WHERE r.import_id=? AND r.reversed_at IS NULL",[importId]);
   if(!rows.length&&!String(source.import_key).startsWith("coverage|")) throw new HttpError(409,"该批次没有可冲销销售明细");
   const timestamp=nowIso(),statements=[...(Number(source.total_qty)>0?[db.prepare("UPDATE sales_imports SET report_kind='partial' WHERE site=? AND channel=? AND business_date=? AND report_kind IN ('complete','zero') AND reversed_at IS NULL").bind(source.site,source.channel,source.business_date)]:[]),guardStatement(db,actor,"销售冲销校验","EXISTS(SELECT 1 FROM sales_imports WHERE id=? AND reversed_at IS NULL)",[importId]),...reversalStatements(db,{source,records:rows.filter(row=>row.qty>0),reason,actorId:actor.id,timestamp})];
@@ -865,9 +887,11 @@ async function decideInventoryCount(actor:Actor,payload:AnyRow){
 
 async function resolveInventoryHold(actor:Actor,payload:AnyRow){
   requireBusinessPermission(actor,"inventory.hold.resolve");
+  if(payload.repairShelf===true)return Response.json(await repairShelf(database(),actor,cleanText(payload.legId,120)));
+  if(payload.legItemId)return Response.json(await transportHold(database(),actor,payload));
   const site=cleanText(payload.site,20),channel=cleanText(payload.channel,20),sku=cleanSku(payload.sku);
   validSiteChannel(site,channel);
-  return Response.json(await resolveInventoryHoldSources(database(),actor,{...payload,site,channel,sku}));
+  return Response.json(await resolveInventoryHoldSources(database(),actor,{...payload,site,channel,sku,excludeTransport:true}));
 }
 
 async function receiveInbound(actor:Actor,payload:AnyRow){
@@ -1161,19 +1185,22 @@ async function completeProductionOrder(actor:Actor,payload:AnyRow){
   const inputMap=new Map<string,number>();
   for(const row of Array.isArray(payload.items)?payload.items:[]){const idValue=cleanText(row.id,120),qty=Number(row.producedQty);if(idValue&&Number.isInteger(qty))inputMap.set(idValue,qty);}
   if(sourceItems.some((row)=>!inputMap.has(row.id))) throw new HttpError(400,"请完整填写该系列下所有SKU的完工数量");
+  const makeup=parseJson<AnyRow[]>(order.evidence_json,[]).filter(e=>e.stage==="order_quantity_changed").at(-1)?.makeup===true;
   let totalProduced=0;
-  for(const item of sourceItems){const qty=Number(inputMap.get(item.id));if(qty<Number(item.produced_qty||0)||qty>stockProductionQty(item)*2)throw new HttpError(400,`${item.sku}完工数量不合法`);totalProduced+=qty;}
-  const timestamp=nowIso(),status=totalProduced===sourceItems.reduce((sum,item)=>sum+stockProductionQty(item),0)?"completed":"completed_with_variance";
-  const evidence=parseJson<AnyRow[]>(order.evidence_json,[]);evidence.push({stage:"production_completed",reference:evidenceRef,note,plannedQty:Number(order.total_planned_qty),producedQty:totalProduced,at:timestamp,by:actor.name,role:actor.role});
+  for(const item of sourceItems){const qty=Number(inputMap.get(item.id));if(qty<Number(item.produced_qty||0)||qty>Math.max(Number(item.produced_qty||0),stockProductionQty(item)*(makeup?1:2)))throw new HttpError(400,`${item.sku}完工数量不合法`);totalProduced+=qty;}
+  const differences=sourceItems.map(i=>({sku:i.sku,delta:Number(inputMap.get(i.id))-stockProductionQty(i)})).filter(i=>i.delta!==0);
+  const shortQty=differences.reduce((n,i)=>n+Math.max(0,-i.delta),0),surplusQty=differences.reduce((n,i)=>n+Math.max(0,i.delta),0);
+  const timestamp=nowIso(),status=differences.length?"completed_with_variance":"completed";
+  const evidence=parseJson<AnyRow[]>(order.evidence_json,[]);evidence.push({stage:"production_completed",reference:evidenceRef,note,differences,plannedQty:Number(order.total_planned_qty),producedQty:totalProduced,at:timestamp,by:actor.name,role:actor.role});
   const statements=[guardStatement(db,actor,"生产完工状态校验","EXISTS(SELECT 1 FROM series_production_orders WHERE id=? AND status=? AND updated_at=?)",[productionOrderId,order.status,order.updated_at]),...sourceItems.map((item)=>db.prepare("UPDATE series_production_order_items SET produced_qty=?,updated_at=? WHERE id=?").bind(inputMap.get(item.id),timestamp,item.id))];
   statements.push(
     db.prepare("UPDATE series_production_orders SET status=?,total_produced_qty=?,progress_pct=100,qc_status='pending',evidence_json=?,started_at=COALESCE(started_at,created_at),completed_at=?,updated_at=? WHERE id=?").bind(status,totalProduced,JSON.stringify(evidence),timestamp,timestamp,productionOrderId),
     db.prepare("UPDATE series_purchase_orders SET status='awaiting_qc',updated_at=? WHERE id=?").bind(timestamp,order.purchase_order_id),
     ...await productionStockStatements(db,actor,productionOrderId,timestamp,inputMap),
-    audit(actor,"完成系列生产","series_production_order",productionOrderId,{seriesName:order.series_name,plannedQty:order.total_planned_qty,producedQty:totalProduced,status,evidenceRef}),
+    audit(actor,"完成系列生产","series_production_order",productionOrderId,{seriesName:order.series_name,plannedQty:order.total_planned_qty,producedQty:totalProduced,status,differences,evidenceRef}),
   );
   await atomicBatch(db,statements);
-  return Response.json({ok:true,status,totalProduced,variance:totalProduced-sourceItems.reduce((sum,i)=>sum+stockProductionQty(i),0)});
+  return Response.json({ok:true,status,totalProduced,shortQty,surplusQty,differences,variance:surplusQty-shortQty});
 }
 
 async function confirmProductionQc(actor:Actor,payload:AnyRow){
@@ -1247,14 +1274,8 @@ async function createTransportBatch(actor:Actor,payload:AnyRow){
     }
     for(const [scopeKey,qty] of inputScope){const already=usedScopeMap.get(`${source.id}|${scopeKey}`)??0;if(qty+already>Number(planned.get(scopeKey)||0)) throw new HttpError(409,`${source.sku}累计分配到${scopeKey}的数量超过已批准发货份额`);}
   }
-  for(const [warehouseId,incoming] of incomingByWarehouse){
-    const warehouse=warehouseMap.get(warehouseId)!;if(Number(warehouse.capacity_qty||0)<=0)continue;
-    const used=await db.prepare("SELECT COALESCE(SUM(qty+pending_shelf_qty+quarantine_qty),0) total FROM inventory_balances WHERE site=? AND channel=?").bind(warehouse.site,warehouse.channel).first<AnyRow>();
-    const committed=await db.prepare("SELECT COALESCE(SUM(li.qty-li.received_qty),0) total FROM transport_leg_items li JOIN transport_legs l ON l.id=li.leg_id WHERE l.warehouse_id=? AND l.stage NOT IN ('on_shelf','voided')").bind(warehouseId).first<AnyRow>();
-    const projected=Number(used?.total||0)+Number(committed?.total||0)+incoming;
-    if(projected>Number(warehouse.capacity_qty)) throw new HttpError(409,`${warehouse.name}预计占用${projected}件，超过容量${warehouse.capacity_qty}件`);
-  }
   const batchId=makeId("transport"),timestamp=nowIso(),statements:ReturnType<ReturnType<typeof database>["prepare"]>[]=[];
+  statements.push(...await transportCapacityGuards(db,actor,warehouseRows,incomingByWarehouse));
   const totalQty=sourceItems.reduce((sum,row)=>sum+Number(itemInputs.get(row.id)!.shippedQty),0),seriesCount=new Set(sourceItems.map((row)=>row.series_name)).size;
   statements.push(db.prepare("INSERT INTO transport_batches (id,batch_no,container_no,bill_no,carrier_name,status,total_shipped_qty,sku_count,series_count,creator_id,created_at,updated_at) VALUES (?,?,?,?,?,'booking',?,?,?,?,?,?)").bind(batchId,batchNo,containerNo,billNo,carrierName,totalQty,sourceItems.length,seriesCount,actor.id,timestamp,timestamp));
   if(packing)statements.push(...packing.statements(batchId,timestamp));
@@ -1342,37 +1363,17 @@ async function receiveTransportLeg(actor:Actor,payload:AnyRow){
     );
   }
   const willBeComplete=sourceItems.every((item)=>Number(item.received_qty||0)+(inputMap.get(item.id)?.received??0)>=Number(item.qty));
-  statements.push(db.prepare("UPDATE transport_legs SET stage=?,stage_owner=?,version=version+1,updated_at=? WHERE id=?").bind(willBeComplete?"shelf_pending":"awaiting_receipt",willBeComplete?"运营":transportReceiptOwner(leg),timestamp,legId),audit(actor,"登记目的地到仓","transport_leg",legId,{receiptNo,totalReceived,totalQuarantine,complete:willBeComplete,proofRef,note}));
+  statements.push(db.prepare("UPDATE transport_legs SET stage=?,stage_owner=?,version=version+1,updated_at=? WHERE id=?").bind(willBeComplete?"shelf_pending":"awaiting_receipt",willBeComplete?(totalReceived>totalQuarantine||sourceItems.some(i=>i.pending_shelf_qty>0)?"运营":"供应链"):transportReceiptOwner(leg),timestamp,legId),audit(actor,"登记目的地到仓","transport_leg",legId,{receiptNo,totalReceived,totalQuarantine,complete:willBeComplete,proofRef,note}));
   await atomicBatch(db,statements);
   return Response.json({ok:true,receiptId,totalReceived,totalQuarantine,stage:willBeComplete?"shelf_pending":"awaiting_receipt"});
 }
 
 async function confirmTransportShelf(actor:Actor,payload:AnyRow){
   requireBusinessPermission(actor,"transport.shelf");
-  const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=int(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
-  if(!legItemId||!Number.isInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
-  const db=database(),item=await db.prepare("SELECT li.*,l.site,l.channel,l.id leg_id,l.batch_id,l.stage,bi.name FROM transport_leg_items li JOIN transport_legs l ON l.id=li.leg_id JOIN transport_batch_items bi ON bi.id=li.batch_item_id WHERE li.id=?").bind(legItemId).first<AnyRow>();
-  if(item?.stage==="voided")throw new HttpError(409,"该运输单已关闭，不能再登记上架");
-  if(!item||item.stage!=="shelf_pending") throw new HttpError(409,"该SKU当前不在待上架节点");
-  requireScope(actor,item.site,item.channel);
-  if(shelvedQty>Number(item.pending_shelf_qty||0)) throw new HttpError(409,"上架数量超过待上架数量");
-  const inventory=await db.prepare("SELECT * FROM inventory_balances WHERE site=? AND channel=? AND sku=?").bind(item.site,item.channel,item.sku).first<AnyRow>();
-  if(!inventory||Number(inventory.pending_shelf_qty)<shelvedQty) throw new HttpError(409,"待上架库存不足，系统已阻止重复确认");
-  const timestamp=nowIso(),confirmationId=makeId("transport_shelf");
-  await db.batch([
-    db.prepare("INSERT INTO transport_shelf_confirmations (id,leg_item_id,shelved_qty,listing_ref,note,actor_id,confirmed_at) VALUES (?,?,?,?,?,?,?)").bind(confirmationId,legItemId,shelvedQty,listingRef,note,actor.id,timestamp),
-    db.prepare("UPDATE transport_leg_items SET pending_shelf_qty=pending_shelf_qty-?,sellable_qty=sellable_qty+?,updated_at=? WHERE id=? AND pending_shelf_qty>=?").bind(shelvedQty,shelvedQty,timestamp,legItemId,shelvedQty),
-    db.prepare("UPDATE inventory_balances SET pending_shelf_qty=pending_shelf_qty-?,qty=qty+CASE WHEN (SELECT stock_source FROM qianyi_settings WHERE id=1)='qianyi' THEN 0 ELSE ? END,updated_at=? WHERE site=? AND channel=? AND sku=? AND pending_shelf_qty>=?").bind(shelvedQty,shelvedQty,timestamp,item.site,item.channel,item.sku,shelvedQty),
-    db.prepare("INSERT INTO inventory_movements (id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'确认上架',?,qty,'上架确认',?,?,?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").bind(makeId("move"),shelvedQty,listingRef,note,actor.id,timestamp,item.site,item.channel,item.sku),
-    audit(actor,"确认目的地SKU上架","transport_leg_item",legItemId,{shelvedQty,listingRef,note}),
-  ]);
-  const pending=await db.prepare("SELECT SUM(pending_shelf_qty+quarantine_qty+qty-received_qty) total FROM transport_leg_items WHERE leg_id=?").bind(item.leg_id).first<AnyRow>();
-  if(Number(pending?.total||0)===0){
-    await db.prepare("UPDATE transport_legs SET stage='on_shelf',stage_owner='完成',version=version+1,updated_at=? WHERE id=?").bind(timestamp,item.leg_id).run();
-    const unfinished=await db.prepare("SELECT COUNT(*) total FROM transport_legs WHERE batch_id=? AND stage NOT IN ('on_shelf','voided')").bind(item.batch_id).first<AnyRow>();
-    if(Number(unfinished?.total||0)===0) await db.prepare("UPDATE transport_batches SET status='completed',updated_at=? WHERE id=?").bind(timestamp,item.batch_id).run();
-  }
-  return Response.json({ok:true,shelvedQty});
+  const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=typeof payload.shelvedQty==='boolean'?NaN:Number(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
+  if(!legItemId||!Number.isSafeInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
+  const confirmationId=cleanText(payload.confirmationId,120);
+  return Response.json(await confirmShelf(database(),actor,{legItemId,shelvedQty,listingRef,note,confirmationId},requireScope));
 }
 
 async function createShipmentBatch(actor:Actor,payload:AnyRow){

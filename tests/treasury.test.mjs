@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
 import {mutateTreasury,readTreasury,treasurySnapshot,treasuryTasks,treasuryDay,treasuryClosureChecks} from '../lib/treasury.mjs';
 import {mutateExecution,executionFinanceSummary,executionTasks} from '../lib/execution-finance.mjs';
-import {mutateFinanceLedger,readFinanceLedger} from '../lib/finance-ledger.mjs';
+import {mutateFinanceLedger,readFinanceLedger,ledgerDocuments,latestDocuments} from '../lib/finance-ledger.mjs';
 import {matchesTreasuryScope,treasuryEntry} from '../lib/treasury-view.mjs';
 import {readClosureCenter,mutateClosureCenter} from '../lib/closure-center.mjs';
 import {readAssignedCase,updateAssignedCase,reconciliationTasks} from '../lib/reconciliation-work.mjs';
@@ -58,8 +58,8 @@ test('reported but unverified arrivals exhaust import allowance and require revi
  }finally{f.sqlite.close();}
 });
 
-async function crossDayTransfer(f){
- const date=ago(2),collection=await f.collect({businessDate:date,withdrawnAt:date+'T04:00:00Z'});await f.verify(collection);
+async function crossDayTransfer(f,date=ago(2)){
+ const collection=await f.collect({businessDate:date,withdrawnAt:date+'T04:00:00Z'});await f.verify(collection);
  const lot=(await treasurySnapshot(f.db)).lots[0];
  const conversion=(await f.call(f.sea,{action:'conversion',businessDate:date,sourceAccountId:f.acc,destinationAccountId:f.acc,currency:'IDR',sources:[{lotId:lot.id,amount:'1000'}],receivedAmount:'1',reference:'TEST-CROSS-FX',evidence:'TEST实际换汇'})).id;await f.verify(conversion);
  const cny=(await treasurySnapshot(f.db)).lots.find(l=>l.currency==='CNY');
@@ -201,4 +201,50 @@ test('task links select their real treasury stage without exposing finance-only 
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=accounts'),data).accountsOpen,true);
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=unknown'),data).tab,'collection');
  assert.equal(treasuryEntry(new URLSearchParams('treasuryStage=allocate'),{...data,actor:{role:'海运'}}).tab,'collection');
+});
+
+test('16 原单撤回只作废该单自动清零快照，优先后续独立余额',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());
+ const balance=(n,at)=>f.exec(f.sea,{action:'create',kind:'balance',reference:'BAL-'+n,currency:'IDR',businessDate:ago(1),shopId:'shop-a',amount:n,evidence:'余额凭据',balanceAt:ago(1)+at});
+ await balance('1000','T01:00:00Z');
+ for(const [hour,next] of [['02',false],['03',true]]){
+  const request=await f.request({zeroBalanceConfirmed:true,businessDate:ago(1),withdrawnAt:ago(1)+'T'+hour+':00:00Z'});
+  if(next)await balance('450','T04:00:00Z');
+  await f.call(f.sea,{action:'requestCancel',id:request.id,version:1,reason:'TEST撤回'});
+  const s=await executionFinanceSummary(f.db);assert.equal(s.currencies[0].pendingWithdrawalMinor,next?45000:100000);assert.equal(s.currencies[0].inTransitMinor,0);assert.equal(s.balances[0].restoredAfterCancel,!next);
+ }
+});
+test('17 申请账户与实收分开，导入明确原因并独立确认',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());await f.request({reference:'CHECK-A'});
+ const b=(await f.call(f.users.finance,{action:'accountCreate',name:'TEST开时B',accountRef:'TEST-COLLECT-B',kind:'collection',ownership:'company',evidence:'TEST公司账户'})).id;
+ const rows=[{withdrawalReference:'CHECK-A',accountRef:'TEST-COLLECT-B',currency:'IDR',sourceAmount:'1000',receivedAmount:'1000',businessDate:D,bankReference:'TEST-CHK',evidence:'TEST到账'}];
+ await assert.rejects(f.call(f.sea,{action:'importPreview',rows}),/账户差异原因/);rows[0].accountVarianceReason='TEST平台改付';
+ assert.equal((await f.call(f.sea,{action:'importPreview',rows})).rows[0].accountVariance,true);await f.call(f.sea,{action:'importCollections',rows});
+ const s=await readTreasury(f.db,f.users.finance),id=s.transactions[0].id;
+ assert.equal(s.withdrawals[0].data.destinationAccountId,f.acc);assert.equal(s.transactions[0].data.actualAccountId,b);
+ await assert.rejects(f.verify(id),/独立核实/);await f.step(f.users.finance,id,'verify',{actualConfirmed:true,accountVarianceConfirmed:true,evidence:'TEST核实凭据',counterparty:'TEST平台'});
+ const after=await treasurySnapshot(f.db);assert.equal(after.lots.length,1);assert.equal(after.lots[0].accountId,b);
+});
+test('18 例外关账月在途转款只在实际到账月入银行',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());const prev=ago(new Date(D).getUTCDate()),month=prev.slice(0,7);
+ const id=await crossDayTransfer(f,prev);
+ await mutateFinanceLedger(f.db,f.users.finance,{action:'rate',month,currency:'IDR',rate:0.0005,revision:0,evidence:'TEST核定汇率'});
+ const r=await readFinanceLedger(f.db,f.users.admin,{month,view:'period'}),keys=r.preview.quality.checks.filter(c=>c.blocking&&c.count>0).map(c=>c.key);
+ assert(keys.includes('店铺归集换汇转款待核'));
+ await mutateFinanceLedger(f.db,f.users.admin,{action:'close',month,revision:0,evidence:'TEST封存',reviewVersion:r.version,exceptionKeys:keys,exceptionReason:'TEST保留在途'});
+ const sealed=()=>f.sqlite.prepare("SELECT snapshot_json FROM finance_period_events WHERE month=?").get(month).snapshot_json,before=sealed();
+ await f.step(f.sea,id,'arrived',{evidence:'TEST次月到账'});await f.verify(id);
+ assert.equal(sealed(),before);assert.equal((await treasurySnapshot(f.db,{to:prev})).transactions.find(t=>t.id===id).status,'pending');
+ const after=await treasurySnapshot(f.db);assert.equal(after.balances.find(b=>b.accountId===f.bank).balanceMinor,100);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM finance_documents WHERE kind='platform_receipt'").get().n,1);
+ await assert.rejects(f.step(f.users.finance,id,'reverse',{reason:'TEST不得改汇出单'}),/关账/);
+});
+test('19 跨日冲销不抹去原截止日的收款和资金余额',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());const yesterday=ago(1),id=await f.collect({businessDate:yesterday,withdrawnAt:yesterday+'T04:00:00Z'});await f.verify(id);
+ await f.step(f.users.finance,id,'reverse',{reason:'TEST跨日冲销'});
+ for(const [to,n] of [[yesterday,100000],[D,0]]){
+  const hist=await executionFinanceSummary(f.db,{to});assert.equal(hist.currencies[0].receivedMinor,n);assert.equal(hist.treasury.balances[0]?.balanceMinor||0,n);
+  const docs=latestDocuments((await ledgerDocuments(f.db)).filter(d=>d.business_date<=to)).filter(d=>d.status==='active');
+  assert.equal(docs.reduce((s,d)=>s+d.amount_minor,0),n);
+ }
 });

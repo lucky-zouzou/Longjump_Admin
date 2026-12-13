@@ -89,3 +89,72 @@ test('shop deactivation between validation and commit rolls back the entire fina
  const f=setup();try{await f.grant();const original=f.db.batch;let changed=false;f.db.batch=async statements=>{if(!changed&&statements.some(s=>s.sql.startsWith('INSERT INTO execution_records'))){changed=true;f.sqlite.prepare("UPDATE qianyi_shops SET active=0 WHERE id='TEST-印尼-TikTok'").run();}return original(statements);};await assert.rejects(()=>f.callEx(f.sea,withdrawal()),/变化/);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM execution_records').get().n,0);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM execution_events').get().n,0);
  }finally{f.sqlite.close();}
 });
+
+test('04 采购应付阻止取消，历史误取消仅允许财务沿原单冲销',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());await f.grant();
+ for(const legacy of [true,false]){
+  const id=await purchase(f);await f.step(f.users.admin,id,'approve',{reason:'采购审批'});
+  await f.step(f.users.finance,id,'procurementBill',{amount:'25',invoiceReference:'TEST-INV-'+id,evidence:'TEST实际账单',reason:'核实供货账单'});
+  const event=f.sqlite.prepare("SELECT id FROM execution_events WHERE action='procurementBill' AND record_id=?").get(id);
+  await assert.rejects(f.step(f.sea,id,'cancel',{reason:'TEST取消'}),/应付/);
+  if(legacy){
+   f.sqlite.prepare("UPDATE execution_records SET status='cancelled' WHERE id=?").run(id);
+   f.sqlite.prepare("INSERT INTO execution_events VALUES(?,?,'cancel',?,?,'{}',?)").run(crypto.randomUUID(),id,f.sea.id,D,D);
+   assert((await executionTasks(f.db,f.users.finance)).some(x=>x.entity===id&&x.title.includes('已关闭')));
+   await assert.rejects(f.step(f.sea,id,'reverse',{eventId:event.id,reason:'TEST错误角色'}),/财务/);
+  }
+  await f.step(f.users.finance,id,'reverse',{eventId:event.id,reason:'TEST冲销发票'});
+  if(!legacy)await f.step(f.sea,id,'cancel',{reason:'TEST取消'});
+  assert.equal(f.get(id).status,'cancelled');assert.equal((await executionTasks(f.db,f.users.finance)).some(x=>x.entity===id),false);
+  await assert.rejects(f.step(f.users.finance,id,'reverse',{eventId:event.id,reason:'TEST冲销发票'}),/未冲销/);
+ }
+});
+test('23 到仓未开票仍保留责任与复查日，无需付款须独立复核',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());await f.grant();
+ const id=await purchase(f);await f.step(f.users.admin,id,'approve',{reason:'采购审批'});
+ await f.step(f.sea,id,'ship',{carrier:'TEST物流',tracking:'TEST-TRACK',evidence:'TEST发货'});
+ const line=JSON.parse(f.get(id).data_json).lines[0];await f.step(f.sea,id,'receive',{lineId:line.id,qty:10,sku:'ACC-TEST-01',evidence:'TEST签收'});
+ const ev=f.sqlite.prepare("SELECT id FROM execution_events WHERE record_id=? AND action='receive'").get(id);
+ await f.step(f.users.finance,id,'asset',{receiptId:ev.id,value:'25',evidence:'TEST采购成本'});
+ const tasks=async()=> (await executionTasks(f.db,f.users.finance)).filter(x=>x.entity===id);
+ assert.equal((await tasks())[0].title,'待登记采购应付');
+ await f.step(f.users.finance,id,'creditTerms',{nextDate:'2099-12-15',evidence:'TEST合同约定'});
+ assert.match((await tasks())[0].detail,/2099-12-15/);
+ await f.step(f.sea,id,'waiverRequest',{evidence:'TEST赠送协议'});
+ await assert.rejects(f.step(f.sea,id,'waiverReview',{decision:'approve',evidence:'TEST自审'}),/财务/);
+ await f.step(f.users.finance,id,'waiverReview',{decision:'approve',evidence:'TEST确认赠送'});
+ await assert.rejects(f.step(f.users.finance,id,'payment',{...cash(),amount:'25',currency:'CNY'}),/无需付款/);
+ assert.equal((await tasks()).length,0);assert.equal(f.sqlite.prepare('SELECT SUM(qty) n FROM auxiliary_stock').get().n,10);
+});
+test('24 备用金分店跟进，结转保留经办人、复查日、余额，退回后解除',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());await f.grant();
+ const bid=budget(f),ad=(await f.callEx(f.sea,{action:'create',kind:'advertising',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',purpose:'TEST统一充值',destination:'TEST经办账户',lines:[{budgetId:bid,amount:'80'}]})).id;
+ await f.step(f.users.admin,ad,'approve',{reason:'核对预算'});await f.step(f.users.finance,ad,'payment',{...cash(),amount:'50',currency:'CNY'});await f.step(f.sea,ad,'recharge',{lineId:JSON.parse(f.get(ad).data_json).lines[0].id,amount:'40',transaction:'TEST-R1',evidence:'TEST充值'});
+ const summary=async()=> (await executionFinanceSummary(f.db)).followups.find(x=>x.id===ad);
+ assert.equal((await summary()).advance,1000);
+ for(const a of [f.sea,f.users.finance])assert((await executionTasks(f.db,a)).some(x=>x.entity===ad&&x.detail.includes('10.00')));
+ const nextDate=new Date(Date.UTC(+D.slice(0,4),+D.slice(5,7),5)).toISOString().slice(0,10);
+ const carry=ownerId=>f.step(f.users.finance,ad,'carryAdvance',{ownerId,nextDate,evidence:'TEST下月使用'});
+ await assert.rejects(carry(f.users.admin.id),/经办人/);await carry(f.sea.id);
+ const check=await summary();assert.equal(check.due,nextDate);assert.equal(check.carry.amountMinor,1000);assert.equal(check.funds.lines[0].available,1000);
+ await f.step(f.users.finance,ad,'returnFunds',{...cash(),amount:'10',currency:'CNY'});
+ assert.equal((await summary()).advance,0);assert.equal((await executionTasks(f.db,f.sea)).some(x=>x.entity===ad),false);
+});
+
+test('24 分店拨款只允许在对应店铺使用，在银行凭证保留分配明细',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());await f.grant();
+ const bid=budget(f),bid2=crypto.randomUUID();
+ f.sqlite.prepare("INSERT INTO qianyi_shops VALUES('TEST-S2','TEST第二店','印尼','TikTok','IDR',1,'NORMAL',?)").run(D);
+ f.sqlite.prepare("INSERT INTO workplace_requests VALUES(?,?,'expense',?,'u',?,'approved',1,?,NULL,NULL,?,?)").run(bid2,crypto.randomUUID(),f.users.indonesia.id,D,JSON.stringify({category:'advertising',currency:'CNY',channel:'TikTok',shop:'TEST第二店',budget:{version:1,approvedAmountMinor:10000,adAccount:'TEST-AD2'}}),D,D);
+ const id=(await f.callEx(f.sea,{action:'create',kind:'advertising',reference:crypto.randomUUID(),businessDate:D,currency:'CNY',purpose:'TEST两店统一充值',destination:'TEST经办账户',lines:[{budgetId:bid,amount:'80'},{budgetId:bid2,amount:'70'}]})).id;
+ await f.step(f.users.admin,id,'approve',{reason:'核对预算'});
+ const [a,b]=JSON.parse(f.get(id).data_json).lines,fund={...cash(),amount:'60',currency:'CNY'};
+ await assert.rejects(f.step(f.users.finance,id,'payment',fund),/各店铺分配/);
+ await f.step(f.users.finance,id,'payment',{...fund,allocations:{[a.id]:50,[b.id]:10}});
+ const doc=JSON.parse(f.sqlite.prepare("SELECT data_json FROM finance_documents WHERE kind='supplier_payment'").get().data_json);
+ assert.deepEqual(doc.allocations,{[a.id]:5000,[b.id]:1000});
+ await assert.rejects(f.step(f.sea,id,'recharge',{lineId:b.id,amount:'12',transaction:'TEST-R1',evidence:'TEST充值'}),/跨店充值/);
+ await f.step(f.sea,id,'recharge',{lineId:b.id,amount:'10',transaction:'TEST-R1',evidence:'TEST充值'});
+ await f.step(f.users.finance,id,'returnFunds',{...cash(),currency:'CNY',amount:'50',allocations:{[a.id]:50,[b.id]:0}});
+ assert.equal(f.get(id).status,'settled');
+});

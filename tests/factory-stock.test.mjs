@@ -6,7 +6,7 @@ import {mutateFactoryStock as mutate,readFactoryStock,stockProductionQty,factory
 import {dispatchAvailability,issueDispatchNotice,changeDispatch} from '../lib/factory-documents.mjs';
 import {uploadFactoryFile} from '../lib/factory-document-files.mjs';
 import {today} from '../lib/purchase-documents.mjs';
-import {purchaseQuantitySource} from '../lib/purchase-quantity-changes.mjs';
+import {purchaseQuantitySource,mutatePurchaseQuantity} from '../lib/purchase-quantity-changes.mjs';
 import {systemChecks} from '../lib/system-checks.mjs';
 async function setup(t){const f=await dispatchImportFixture({complete:false});t.after(()=>f.sqlite.close());f.sqlite.prepare("UPDATE series_production_orders SET status='awaiting_factory',started_at=NULL").run();f.item=()=>f.sqlite.prepare("SELECT * FROM series_production_order_items WHERE sku='BAG-A'").get();f.lot=()=>f.sqlite.prepare("SELECT * FROM factory_stock_lots WHERE batch_no='FREE-A'").get();f.rows=(x={})=>[{sku:'BAG-A',batchNo:'FREE-A',qty:5,owner:'工厂自有',businessDate:today(),sourceRef:'EXTERNAL-READY-A',evidence:'测试盘点已核对',...x}];f.request=async(x={})=>mutate(f.db,f.factory,{action:'submitImport',factoryId:'factory-partner',mode:'opening',reference:crypto.randomUUID(),reason:'测试未重复登记',scopeConfirmed:true,rows:f.rows(),...x});f.approve=(id,a=f.users.supply)=>mutate(f.db,a,{action:'review',id,decision:'approve',reason:'测试独立核对通过'});f.load=async(x={})=>{const q=await f.request(x);await f.approve(q.id,x.rows?.[0]?.owner==='公司已采购'?f.users.finance:f.users.supply);return f.lot();};f.inspect=()=>mutate(f.db,f.users.supply,{action:'inspect',lotId:f.lot().id,version:f.lot().updated_at,quality:'passed',evidence:'测试质检合格凭据'});f.allocate=async(qty=5)=>{const q=await mutate(f.db,f.users.supply,{action:'allocate',itemId:f.item().id,lotId:f.lot().id,lotVersion:f.lot().updated_at,qty,reason:'测试优先分配现货'});await f.approve(q.id,f.users.admin);return q;};return f;}
 test('工厂导入仅生成待审记录；确认与质检前不可用，海外库存不变化',async t=>{const f=await setup(t),before=f.sqlite.prepare('SELECT * FROM inventory_balances').all();const q=await f.request();assert.equal(f.lot(),undefined);await assert.rejects(f.approve(q.id,f.factory),/另一位/);await f.approve(q.id);assert.equal(f.lot().quality,'pending');await assert.rejects(f.allocate(),/质检/);await f.inspect();assert.equal((await readFactoryStock(f.db,f.factory)).summary.free,5);assert.deepEqual(f.sqlite.prepare('SELECT * FROM inventory_balances').all(),before);});
@@ -43,4 +43,42 @@ test('库存待审进入对应岗位待办，申请人不能自审，公司货�
  const f=await setup(t);const q=await f.request({rows:f.rows({owner:'公司已采购'})});
  assert.equal((await factoryStockTasks(f.db,f.users.finance))[0].title,'复核工厂库存导入');assert.equal((await factoryStockTasks(f.db,f.users.supply)).length,0);
  assert.equal((await factoryStockTasks(f.db,f.factory))[0].title,'跟进工厂库存审核');await f.approve(q.id,f.users.finance);assert.equal((await factoryStockTasks(f.db,f.users.finance)).length,0);
+});
+
+async function finishOrder(f,quantities){
+ const productionOrderId=f.orders[0].id;
+ const rows=f.sqlite.prepare('SELECT id,sku FROM series_production_order_items WHERE production_order_id=?').all(productionOrderId);
+ const payload={productionOrderId,evidenceRef:'PRODUCTION-FIXTURE',note:'测试逐项完工数量'};
+ const result=await (await svc.completeProductionOrder(f.factory,{...payload,items:rows.map(i=>({id:i.id,producedQty:quantities[i.sku]}))})).json();
+ await svc.confirmProductionQc(f.users.supply,{...payload,decision:'pass'});
+ return result;
+}
+test('闭环09 A短产4与B超产4分列，质检后可发16，余4件在原厂可用',async t=>{
+ const f=await setup(t);f.sqlite.exec("UPDATE series_production_orders SET status='in_production'");
+ const result=await finishOrder(f,{'BAG-A':6,'BAG-B':14});
+ assert.deepEqual([result.shortQty,result.surplusQty,result.status],[4,4,'completed_with_variance']);
+ svc.setActor(f.users.admin);
+ const response=await (await svc.GET(new Request('http://localhost/api/system'))).json();
+ const order=response.productionOrders.find(r=>r.id===f.orders[0].id);
+ assert.deepEqual([order.shortQty,order.surplusQty,order.remainingToShip],[4,4,16]);
+ const b=f.sqlite.prepare("SELECT * FROM factory_stock_lots WHERE sku='BAG-B'").get();
+ assert.equal(b.qty-b.reserved_qty,4);assert.equal(b.quality,'passed');assert.equal(b.owner,'vendor');
+});
+for(const makeup of [true,false])test('闭环10 已分配5、生产4，审批'+(makeup?'补产1':'减至9')+'保留已占用现货',async t=>{
+ const f=await setup(t);await f.load();await f.inspect();await f.allocate();
+ f.sqlite.exec("UPDATE series_production_orders SET status='in_production'");
+ await finishOrder(f,{'BAG-A':4,'BAG-B':10});
+ const orderId=f.orders[0].purchase_order_id,source=await purchaseQuantitySource(f.db,f.users.supply,orderId);
+ const a=source.items.find(i=>i.sku==='BAG-A');assert.equal(a.shortQty,1);
+ if(!makeup)a.allocations[0].qty-=1;
+ const change=await mutatePurchaseQuantity(f.db,f.users.supply,{action:'quantityChangeSubmit',orderId,sourceKey:source.sourceKey,items:source.items,makeup,reason:'审批短产缺口'});
+ await mutatePurchaseQuantity(f.db,f.users.admin,{action:'quantityChangeDecide',changeId:change.id,version:1,decision:'approve',reason:'核对短产缺口'});
+ const current=f.sqlite.prepare('SELECT * FROM series_production_orders WHERE id=?').get(f.orders[0].id);
+ if(makeup){
+  assert.equal(current.status,'in_production');assert.equal(current.qc_status,'pending');assert.equal(current.completed_at,null);
+  await finishOrder(f,{'BAG-A':5,'BAG-B':10});
+ }else assert.equal(current.status,'completed');
+ const available=(await dispatchAvailability(f.db,f.orders[0].id)).find(i=>i.sku==='BAG-A').available;
+ assert.equal(available,makeup?10:9);assert.equal(f.lot().reserved_qty,5);
+ assert.equal(f.item().produced_qty,makeup?5:4);
 });

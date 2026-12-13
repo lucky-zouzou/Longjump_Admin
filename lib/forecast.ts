@@ -47,7 +47,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
           SELECT site,channel,business_date,sku FROM sales_records${scope.clause ? scope.clause + " AND " : " WHERE "}qty>0 AND reversed_at IS NULL AND business_date BETWEEN ? AND ?
           GROUP BY site,channel,business_date,sku HAVING COUNT(DISTINCT import_id)>1
         )
-      ), eligible AS (SELECT * FROM sales_imports${scope.clause ? scope.clause + " AND " : " WHERE "}reversed_at IS NULL AND report_kind IN ('complete','zero') AND business_date BETWEEN ? AND ?)
+      ), eligible AS (SELECT * FROM sales_complete_imports${scope.clause ? scope.clause + " AND " : " WHERE "}reversed_at IS NULL AND report_kind IN ('complete','zero') AND business_date BETWEEN ? AND ?)
       SELECT i.site,i.channel,COUNT(DISTINCT i.business_date) data_days,MAX(i.business_date) last_sale_date,GROUP_CONCAT(DISTINCT i.business_date) imported_dates
       FROM eligible i LEFT JOIN overlapping o ON o.site=i.site AND o.channel=i.channel AND o.business_date=i.business_date
       WHERE o.business_date IS NULL GROUP BY i.site,i.channel`, [...scope.args,cutoff28,chinaDate(-1),...scope.args,cutoff28,chinaDate(-1)]),

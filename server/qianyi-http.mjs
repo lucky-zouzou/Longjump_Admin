@@ -11,6 +11,7 @@ export function createQianyiHandler(service,origin){return async(req,res,user)=>
   let text='';for await(const chunk of req){text+=chunk;if(Buffer.byteLength(text)>8192)throw qianyiError(413,'请求过大');}
   let input;try{input=JSON.parse(text);}catch{throw qianyiError(400,'请求格式无效');}
   if(input.action==='refreshCases')return send(200,service.refreshCases(user));
+  if(['previewDaily','requestDaily','approve','reject'].includes(input.action))return send(200,service.dailyReview(user,input));
   if(input.action==='reconcileDaily')return send(200,service.reconcileDaily(user,input));
   if(input.action==='confirmStock')return send(200,service.confirmStock(user,input));
   if(input.action==='configure')return send(200,service.configure(user,input));

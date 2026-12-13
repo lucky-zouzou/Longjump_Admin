@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {marketingSamplesFixture as setup} from './marketing-samples-fixture.mjs';
 import {mutateMarketingSample as mutate,readMarketingSamples,marketingSampleCostSummary,marketingSampleRoundCosts,readMarketingSampleFile,marketingSampleTasks} from '../lib/marketing-samples.mjs';
-import {mutateCreator,readCreators} from '../lib/creators.mjs';
+import {mutateCreator,readCreators,creatorWorkspaceTasks} from '../lib/creators.mjs';
 import {creatorFees,financeValue} from '../lib/creator-model.mjs';
 import {marketingSampleCostCsv} from '../lib/marketing-samples-export.mjs';
 import {marketingSampleError,marketingSampleStatus} from '../lib/marketing-samples-i18n.mjs';
@@ -124,7 +124,9 @@ test('sample-only requires explicit Indonesia TikTok agreement, reviewed conditi
  const q=f.sqlite.prepare('SELECT round_id FROM creator_requests WHERE id=?').get(input.requestId),r=f.sqlite.prepare('SELECT * FROM creator_rounds WHERE id=?').get(q.round_id);assert.equal(JSON.parse(r.terms_json).sampleOnly,true);
  const {id}=await f.create({roundId:r.id});assert.equal((await readMarketingSamples(f.db,f.users.bd)).orders.find(o=>o.id===id).contentStatus,'not_required');assert.equal((await marketingSampleTasks(f.db,f.users.bd)).some(t=>t.kind==='content'),false);
  await f.approve(id);await f.assign(id);await f.ship(id);const complete=()=>mutateCreator(f.db,f.users.bd,{action:'complete',creatorId:'sample-creator',roundId:r.id,version:f.sqlite.prepare('SELECT version FROM creator_rounds WHERE id=?').get(r.id).version,evidence:'https://example.test/agreement-close',note:'按仅寄样协议结束合作'});await assert.rejects(complete,/实际签收/);
- await f.change(f.users.bd,id,'receipt',{shipmentId:f.shipment(id).id,receivedAt:now(),receiver:'客户',proofRef:'TEST 已签收'});assert.equal((await marketingSampleTasks(f.db,f.users.bd)).length,0);await complete();assert.equal(f.sqlite.prepare('SELECT status FROM creator_rounds WHERE id=?').get(r.id).status,'completed');assert.equal((await readMarketingSamples(f.db,f.users.bd)).orders.find(o=>o.id===id).contentStatus,'not_required');
+ await f.change(f.users.bd,id,'receipt',{shipmentId:f.shipment(id).id,receivedAt:now(),receiver:'客户',proofRef:'TEST 已签收'});assert.equal((await marketingSampleTasks(f.db,f.users.bd)).length,0);
+ const closing=async()=>(await creatorWorkspaceTasks(f.db,f.users.bd)).filter(t=>t.taskKey==='sampleClosing:'+r.id);
+ assert.equal((await closing()).length,1);await complete();assert.equal((await closing()).length,0);assert.equal(f.sqlite.prepare('SELECT status FROM creator_rounds WHERE id=?').get(r.id).status,'completed');assert.equal((await readMarketingSamples(f.db,f.users.bd)).orders.find(o=>o.id===id).contentStatus,'not_required');
 });
 
 test('historical sample costs included in net revenue cannot be silently counted again in the new ledger',async()=>{

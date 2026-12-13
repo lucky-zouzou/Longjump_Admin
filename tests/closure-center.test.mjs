@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
 import {readClosureCenter,mutateClosureCenter} from '../lib/closure-center.mjs';
-import {updateAssignedCase,readAssignedCase} from '../lib/reconciliation-work.mjs';
+import {updateAssignedCase,readAssignedCase,reconciliationTasks} from '../lib/reconciliation-work.mjs';
 const future=()=>new Date(Date.now()+86400000).toISOString().slice(0,10);
 function setup(t){const f=fixture();t.after(()=>f.sqlite.close());return f;}
 const key='closure:balance:'+JSON.stringify(['印尼','TikTok','BAG-A']);
@@ -18,7 +18,15 @@ test('diagnosis reads do not write; owned followup is closed only by rechecking 
  r=await readClosureCenter(f.db,f.users.admin,{kind:'stock'});assert.equal(r.items.find(c=>c.key===key).awaitingRecheck,true);
  await mutateClosureCenter(f.db,f.users.admin,{action:'refresh',keys:[key],version:r.version});assigned=await readAssignedCase(f.db,f.users.supply,key);assert.equal(assigned.state,'resolved');assert.ok(assigned.events.some(e=>e.detail.sourceRecheck));assert.ok(assigned.events.some(e=>e.detail.evidence==='TEST actual record corrected'));
  // A later real discrepancy reopens the same task and keeps its accountable owner.
- f.sqlite.prepare("UPDATE inventory_balances SET qty=-3 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").run();r=await readClosureCenter(f.db,f.users.admin,{kind:'stock'});assert.equal(r.items.find(c=>c.key===key).sourceChanged,true);await mutateClosureCenter(f.db,f.users.admin,{action:'refresh',keys:[key],version:r.version});assigned=await readAssignedCase(f.db,f.users.supply,key);assert.equal(assigned.state,'open');
+ f.sqlite.prepare("UPDATE inventory_balances SET qty=-3 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").run();r=await readClosureCenter(f.db,f.users.admin,{kind:'stock'});assert.equal(r.items.find(c=>c.key===key).sourceChanged,true);
+ assert.equal((await reconciliationTasks(f.db,f.users.supply)).filter(t=>t.reconciliationKey===key).length,1);
+ await mutateClosureCenter(f.db,f.users.admin,{action:'refresh',keys:[key],version:r.version});assigned=await readAssignedCase(f.db,f.users.supply,key);assert.equal(assigned.state,'open');
+ f.sqlite.prepare('UPDATE users SET active=0 WHERE id=?').run(f.users.supply.id);
+ const handoff=await readClosureCenter(f.db,f.users.admin,{kind:'handoff'});
+ assert.equal(handoff.items.find(c=>c.key===key).ownerId,null);
+ assert.ok(handoff.summary.handoff>0);
+ assert.ok((await reconciliationTasks(f.db,f.users.admin)).some(t=>t.entity==='handoff'));
+ await assert.rejects(readAssignedCase(f.db,f.users.supply,key),/授权/);
 });
 test('recheck only touches selected owned keys, cannot close unrelated ERP cases or hide read failure',async t=>{
  const f=setup(t);const r=await readClosureCenter(f.db,f.users.finance);assert.ok(r.items.some(c=>c.kind==='warehouse'));

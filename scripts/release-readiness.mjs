@@ -14,7 +14,7 @@ try{
  const result=await withReadSnapshot(sql,async()=>{
  const started=Date.now(),actor=sql.prepare("SELECT id,name,role FROM users WHERE active=1 AND role='管理员' ORDER BY id LIMIT 1").get();
  if(!actor)throw Error('Missing active administrator for read-only release verification');
- const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql'];
+ const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
  if(requiredMigrations.some(name=>!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name)))throw Error('Closure release migrations are incomplete');
  const treasuryChecks=await treasuryClosureChecks(db);
  const closureRelease={migrations:requiredMigrations.length,treasuryChecksReadable:true,treasuryPending:treasuryChecks.length,physicalMirror:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_physical_stock GROUP BY state').all(),outboundMatches:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_outbound_matches GROUP BY state').all()};

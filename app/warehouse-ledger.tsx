@@ -12,23 +12,92 @@ const financeLabels:Row={unreviewed:'财务待登记',pending:'财务待独立�
 const num=(n:unknown)=>Number(n||0).toLocaleString('zh-CN');
 const today=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,10);
 async function api(p?:Row){const r=await fetch('/api/warehouse-ledger',p?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)}:{cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'请求失败');return d;}
+const sourceLabels:Record<string,string>={
+ unmapped:'待补归属',pending:'待独立复核',stale:'归属需重核',review:'来源待核',expired:'历史值',mapped:'已核定',empty:'零库存'
+};
+const guidance:Record<string,string>={
+ warehouse:'核对千易仓库名称、国家和分配规则。',duplicate:'检查同仓重复返回的编码和大小写别名，重复行均未计入。',
+ invalid:'核对千易返回的数量字段，缺失值不会按零处理。',imbalance:'核对千易在库数是否等于可用、占用和不可用之和。',
+ unmatched:'对照千易商品资料，在系统商品资料中核实 SKU 编码。',ambiguous:'核对相似编码，确认唯一的系统商品。',
+ missing:'等待下一次同步，历史值不计入当前在库。',awaiting:'暂不计入当前在库，同步完成后刷新。'
+};
+function IssueGroup({group}:{group:Row}){
+ const [query,setQuery]=useState(''),[limit,setLimit]=useState(25);
+ const rows=group.details.filter((line:string)=>line.toLowerCase().includes(query.trim().toLowerCase()));
+ return <details className="wl-problem">
+  <summary>{group.label} <b>{num(group.details.length)} 项</b></summary>
+  {guidance[group.code]&&<p>{guidance[group.code]}</p>}
+  {group.details.length>25&&<input type="search" aria-label={'搜索'+group.label} placeholder="搜索仓库、国家或 SKU" value={query} onChange={e=>{setQuery(e.target.value);setLimit(25);}}/>}
+  <ul>{rows.slice(0,limit).map((line:string,i:number)=><li key={i}>{line}</li>)}</ul>
+  {!rows.length&&<p>没有匹配的明细</p>}
+  {rows.length>limit&&<button className="btn" onClick={()=>setLimit(limit+25)}>继续显示 · 还有 {num(rows.length-limit)} 项</button>}
+ </details>;
+}
 export default function WarehouseLedger(){
  const formRef=useRef<HTMLElement|null>(null);
+ const [filter,setFilter]=useState(''),[page,setPage]=useState(0);
  const [data,setData]=useState<Row|null>(null),[error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState('sources'),[search,setSearch]=useState(''),[form,setForm]=useState<Row|null>(null),[revision,setRevision]=useState(0);
- useEffect(()=>{let live=true;api().then(d=>{if(live)setData(d);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[revision]);
+ useEffect(()=>{let live=true;api().then(d=>{if(live){setData(d);setError('');}}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[revision]);
  useEffect(()=>{if(form?.action){formRef.current?.scrollIntoView({behavior:'smooth',block:'center'});formRef.current?.focus({preventScroll:true});}},[form?.action,form?.source?.key,form?.id]);
  const act=async(p:Row,message:string)=>{if(busy)return;setBusy(true);setError('');setNotice('');try{await api({...p,operationId:crypto.randomUUID()});setNotice(message);setForm(null);setRevision(v=>v+1);}catch(e){setError(e instanceof Error?e.message:'操作失败');}finally{setBusy(false);}};
  if(!data)return <section><h2>实体仓与退货</h2>{error?<p role="alert">{error}</p>:<WorkspaceSkeleton label="读取实体仓和退货来源…"/>}</section>;
  const a=data.actor,canMap=['管理员','供应链','海运'].includes(a.role),canReview=['管理员','财务'].includes(a.role),canInspect=['管理员','供应链'].includes(a.role),match=(r:Row)=>JSON.stringify([r.reference,r.sku,r.warehouseName,r.sourceReference,r.ownerName,r.lotCode,r.lot_code,r.warehouse_key]).toLowerCase().includes(search.toLowerCase());
  const initial=(s:Row)=>({ownerId:'',warehouseKey:s.warehouseKey||'',lotCode:s.kind==='factory'?s.reference:'',...Object.fromEntries(data.states.map((k:string)=>[k,s[k]]))});
  const update=(k:string,v:unknown)=>setForm(f=>({...f,[k]:v}));
+ const {physical,summary:{counts}}=data;
+ const filtered=data.sources.filter((s:Row)=>(!filter||filter===s.state)&&match(s));
+ const pageSize=40,pages=Math.max(1,Math.ceil(filtered.length/pageSize)),current=Math.min(page,pages-1);
+ const showTab=(name:string,state='')=>{setTab(name);setFilter(state);setSearch('');setPage(0);};
+ const physicalAt=Number.isFinite(Date.parse(physical.asOf))?new Date(physical.asOf).toLocaleString('zh-CN',{hour12:false}):'';
  return <section className="warehouse-ledger">
-  <header className="wl-header"><div><h2>实体仓与退货</h2><p>货权、仓库、批次有据可查</p></div><div className="wl-actions"><button className="btn" disabled={busy} onClick={()=>setRevision(v=>v+1)}>刷新</button>{canReview&&<button className="btn" onClick={()=>setForm({action:'ownerCreate',code:'',name:'',kind:'company',evidence:''})}>新增货权主体</button>}{canMap&&<button className="btn primary" onClick={()=>{setTab('returns');setForm({action:'returnReceive',sourceKey:'',ownerId:'',warehouseKey:'',lotCode:'',qty:'',reference:'',evidence:'',businessDate:today(),receivedConfirmed:false});}}>登记退货实收</button>}</div></header>
-  {error&&<p role="alert" className="notice warn">{error}</p>}{notice&&!busy&&<SuccessFeedback>{notice}</SuccessFeedback>}<PendingStatus active={busy}/>
-  <div className="wl-metrics"><article><span>已核定来源</span><strong>{num(data.summary.mapped)}<small> / {num(data.summary.sources)}</small></strong></article><article><span>待映射或复核</span><strong>{num(data.summary.pending)}</strong></article><article><span>退货待检</span><strong>{num(data.summary.inspectionQty)}<small>件</small></strong></article><article><span>待千易核对</span><strong>{num(data.summary.externalPending)}<small>单</small></strong></article></div>
-  {data.issues.length>0&&<p className="notice warn">{data.issues.join('；')}</p>}
-  <div className="wl-toolbar"><nav aria-label="仓库底账视图">{[['sources','来源核对'],['lots','货权与批次'],['reviews','映射复核'],['returns','退货实收']].map(([k,label])=><button key={k} className={tab===k?'active':''} onClick={()=>setTab(k)}>{label}</button>)}</nav><input aria-label="搜索仓库批次" placeholder="搜索 SKU、仓库、批次" value={search} onChange={e=>setSearch(e.target.value)}/></div>
-  {tab==='sources'&&<><p className="wl-note">映射只确认已有库存归属，不新增库存。源数据变化或缺行时保留待核，未核定数量不计入下方批次底账。</p><div className="table-wrap"><table><thead><tr><th>来源 / SKU</th><th>实体仓</th>{data.states.map((k:string)=><th key={k}>{stateLabels[k]}</th>)}<th>核对状态</th><th>操作</th></tr></thead><tbody>{data.sources.filter(match).slice(0,200).map((s:Row)=><tr key={s.key}><td><strong>{s.sku}</strong><small>{s.reference}</small></td><td>{s.warehouseName}<small>{s.site} {s.channel}</small></td>{data.states.map((k:string)=><td key={k}>{num(s[k])}</td>)}<td>{{mapped:'已核定',unmapped:'待映射',stale:'来源已变化',review:'原来源待核',expired:'快照待更新'}[s.state as string]}</td><td>{canMap&&s.valid&&s.fresh&&<button className="btn" onClick={()=>setForm({action:'mappingSubmit',source:s,allocations:[initial(s)],evidence:''})}>核对归属</button>}</td></tr>)}</tbody></table><p className="wl-note">当前显示前 200 条匹配结果，可搜索具体 SKU。</p></div></>}
+  <header className="wl-header"><div><h2>实体仓与退货</h2></div><div className="wl-actions"><button className="btn" disabled={busy} onClick={()=>setRevision(v=>v+1)}>刷新</button>{canReview&&<button className="btn" onClick={()=>setForm({action:'ownerCreate',code:'',name:'',kind:'company',evidence:''})}>新增货权主体</button>}{canMap&&<button className="btn primary" onClick={()=>{showTab('returns');setForm({action:'returnReceive',sourceKey:'',ownerId:'',warehouseKey:'',lotCode:'',qty:'',reference:'',evidence:'',businessDate:today(),receivedConfirmed:false});}}>登记退货实收</button>}</div></header>
+  {error&&<p role="alert" className="notice warn">{error}</p>}{notice&&!busy&&<SuccessFeedback>{notice}</SuccessFeedback>}{busy&&<PendingStatus active/>}
+  <div className="wl-metrics">
+   {data.mode==='qianyi'?<article>
+    <span>千易在库{physical.total!=null?' · 本次已返回':''}</span>
+    <strong>{physical.total==null?'待同步':num(physical.total)}{physical.total!=null&&<small> 件</small>}</strong>
+    {physicalAt&&<small>{physical.fresh?'读取于':'上次读取'} {physicalAt}</small>}
+   </article>:<article><span>已核定归属</span><strong>{num(counts.mapped)}<small> 项</small></strong></article>}
+   <article><span>货权与批次待补</span><strong>{num(counts.unmapped)}<small> 项</small></strong>
+    <div className="wl-shortcuts"><button onClick={()=>showTab('sources','unmapped')}>查看明细</button>
+     <button onClick={()=>showTab('reviews')}>待复核 {num(data.mappings.filter((m:Row)=>m.status==='pending').length)}</button>
+    </div>
+   </article>
+   <article><span>退货待检</span><strong>{num(data.summary.inspectionQty)}<small> 件</small></strong></article>
+   <article><span>退货待千易核对</span><strong>{num(data.summary.externalPending)}<small> 单</small></strong></article>
+  </div>
+  {data.issueGroups.length>0&&<section aria-label="库存数据核对" className="wl-problems">
+   {data.issueGroups.map((g:Row)=><IssueGroup key={g.code} group={g}/>)}
+  </section>}
+  <div className="wl-toolbar">
+   <nav aria-label="仓库底账视图">{[['sources','来源核对'],['lots','货权与批次'],['reviews','映射复核'],['returns','退货实收']].map(([k,label])=><button key={k} className={tab===k?'active':''} onClick={()=>showTab(k)}>{label}</button>)}</nav>
+   {tab!=='reviews'&&<input aria-label="搜索仓库批次" placeholder="搜索 SKU、仓库、批次" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/>}
+  </div>
+  {tab==='sources'&&<>
+   <div className="wl-source-filter">
+    <select aria-label="筛选来源状态" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>
+     <option value="">全部来源 · {num(data.summary.sources)}</option>
+     {Object.entries(sourceLabels).map(([k,label])=><option key={k} value={k}>{label} · {num(counts[k])}</option>)}
+    </select>
+    <span>已核定 {num(counts.mapped)} 项 · 归属登记不改变实物库存</span>
+    {counts.stale>0&&<button onClick={()=>showTab('sources','stale')}>归属需重核 {num(counts.stale)} 项</button>}
+    {counts.review>0&&<button onClick={()=>showTab('sources','review')}>来源待核 {num(counts.review)} 项</button>}
+   </div>
+   <div className="table-wrap"><table>
+    <thead><tr><th>来源 / SKU</th><th>实体仓</th>{data.states.map((k:string)=><th key={k}>{stateLabels[k]}</th>)}<th>核对状态</th><th>操作</th></tr></thead>
+    <tbody>{filtered.slice(current*pageSize,(current+1)*pageSize).map((s:Row)=><tr key={s.key}>
+     <td><strong>{s.sku}</strong><small>{s.reference}</small></td><td>{s.warehouseName}<small>{s.site} {s.channel}</small></td>
+     {data.states.map((k:string)=><td key={k}>{num(s[k])}</td>)}
+     <td>{sourceLabels[s.state]}</td>
+     <td>{s.pendingId?<button className="btn" onClick={()=>showTab('reviews')}>查看复核</button>:canMap&&s.valid&&s.fresh&&s.state!=='empty'&&<button className="btn" onClick={()=>setForm({action:'mappingSubmit',source:s,allocations:[initial(s)],evidence:''})}>核对归属</button>}</td>
+    </tr>)}</tbody>
+   </table>{!filtered.length&&<p className="wl-empty">没有符合条件的来源</p>}</div>
+   <div className="wl-source-filter">
+    <span>共 {num(filtered.length)} 条</span>
+    {pages>1&&<><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>上一页</button><span>{current+1} / {pages}</span><button className="btn" disabled={current+1===pages} onClick={()=>setPage(current+1)}>下一页</button></>}
+    {physical.ignoredEmpty>0&&<span>另有 {num(physical.ignoredEmpty)} 条未建档的千易零库存记录，无需处理</span>}
+   </div>
+  </>}
   {tab==='lots'&&<div className="table-wrap"><table><thead><tr><th>SKU / 批次</th><th>货权主体</th><th>实体仓</th>{data.states.map((k:string)=><th key={k}>{stateLabels[k]}</th>)}<th>来源</th></tr></thead><tbody>{data.lots.filter(match).slice(0,200).map((l:Row)=><tr key={l.id}><td><strong>{l.sku}</strong><small>{l.lotCode}</small></td><td>{l.ownerName}</td><td>{l.warehouseName}</td>{data.states.map((k:string)=><td key={k}>{num(l[k])}</td>)}<td>{l.sourceReference}</td></tr>)}</tbody></table>{!data.lots.length&&<p className="wl-empty">完成来源映射与独立复核后，在此查看真实批次归属。</p>}</div>}
   {tab==='reviews'&&<div className="wl-records">{data.mappings.map((m:Row)=><article key={m.id}><header><strong>{m.source.reference} · V{m.revision}</strong><span>{m.stale?'来源已变化 · ':''}{{pending:'待复核',approved:'已核定',rejected:'已驳回'}[m.status as string]}</span></header><p>{m.evidence}</p>{m.allocations.map((l:Row,i:number)=><p key={i}>{l.ownerName} · {l.warehouseName} · {l.lotCode} · {num(data.states.reduce((n:number,k:string)=>n+l[k],0))} 件</p>)}{canReview&&m.status==='pending'&&m.actor_id!==a.id&&<button className="btn" onClick={()=>setForm({action:'mappingReview',id:m.id,stale:m.stale,reason:''})}>复核映射</button>}{m.review_reason&&<small>{m.review_reason}</small>}</article>)}{!data.mappings.length&&<p className="wl-empty">暂无映射复核记录。</p>}</div>}
   {tab==='returns'&&<><p className="wl-note">实物退货与退款分别核对。千易主责仓在千易登记入库，本页不会再次增加库存。</p><div className="wl-records">{data.returns.filter(match).map((r:Row)=><article key={r.id}><header><strong>{r.reference} · {r.sku}</strong><span>{returnLabels[r.status]}{r.mode==='qianyi'?' · 千易主责':''}</span></header><p>实收 {num(r.qty)} · 待检 {num(r.qty-r.inspected_qty)} · 合格 {num(r.released_qty)} · 隔离 {num(r.quarantine_qty)} · 报损 {num(r.written_off_qty)}</p><p>{data.owners.find((o:Row)=>o.id===r.owner_id)?.name} · {data.warehouses.find((w:Row)=>w.key===r.warehouse_key)?.name||r.warehouse_key} · {r.lot_code}</p><p>{r.evidence}</p><p className="wl-note">{financeLabels[r.financeStatus]}{canReview&&r.source_kind==='wholesale'&&<> · <a href="/?page=closure-center&view=returns">财务核对</a></>}</p><div className="wl-actions">{canInspect&&r.actor_id!==a.id&&r.qty>r.inspected_qty&&<button className="btn" onClick={()=>setForm({action:'returnInspect',receipt:r,passed:'',quarantine:'',writtenOff:'',evidence:''})}>登记质检</button>}{canInspect&&r.actor_id!==a.id&&r.quarantine_qty>0&&<button className="btn" onClick={()=>setForm({action:'returnResolve',receipt:r,passed:'',writtenOff:'',evidence:''})}>处理隔离</button>}{canInspect&&r.status==='external_pending'&&r.actor_id!==a.id&&<button className="btn" onClick={()=>setForm({action:'returnExternalConfirm',receipt:r,externalReference:'',externalRecorded:false,evidence:''})}>核对千易入库</button>}</div><details><summary>处理记录</summary>{data.returnEvents.filter((e:Row)=>e.receipt_id===r.id).map((e:Row)=><p key={e.id}>{e.business_date} · {{receive:'实际收货',inspect:'质检',resolve:'隔离处置',external_confirm:'千易对账'}[e.action as string]} · {e.data.evidence}</p>)}</details></article>)}</div></>}

@@ -233,3 +233,36 @@ test('有发货的订单不能删除或取消；备货未发可取消，实物�
   assert.deepEqual(f.sqlite.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all(),before);
  }finally{f.sqlite.close();}
 });
+
+test('domestic signed goods return credits original shipment once and refunds only the excess',async()=>{
+ const f=domesticFixture();try{
+  const id=await f.create(),{supply,factory,finance}=f.users;
+  await f.contract(id);await f.finance(id);await f.release(id);await f.pack(id);const sh=await f.ship(id);await f.receive(id,sh,5);
+  const original=await f.view(id),lineId=original.shipments[0].items[0].id;
+  const request={lineId,qty:1,proofId:(await f.proof(id,'receipt')).id,reason:'客户退货，原单核对'};
+  await f.change(supply,id,'returnRequest',request);
+  await assert.rejects(f.change(supply,id,'returnRequest',{...request,qty:5}),/退货超过/);
+  const returnId=(await f.view(id)).returns[0].id;
+  assert.ok((await domesticDistributionTasks(f.db,factory)).some(t=>t.kind==='return-inspect'));
+  const inspect={returnId,qty:1,qc:'accepted',proofId:(await f.proof(id,'source',factory)).id,businessDate:'2026-01-05',reason:'已验收，工厂退货入库'};
+  await assert.rejects(f.change(supply,id,'returnInspect',inspect),/自行验收/);
+  await f.change(factory,id,'returnInspect',inspect);
+  assert.equal((await f.view(id)).financial.refundDueMinor,0);
+  assert.ok((await domesticDistributionTasks(f.db,finance)).some(t=>t.kind==='return-credit'));
+  const credit={returnId,proofId:(await f.proof(id,'finance',finance)).id,businessDate:'2026-01-06',reason:'原合同按退货减款'};
+  await f.change(finance,id,'returnCredit',credit);
+  await assert.rejects(f.change(finance,id,'returnCredit',credit),/未核减/);
+  const adjusted=await f.view(id);
+  assert.equal(adjusted.fulfillment.netShipped,4);assert.equal(adjusted.financial.shippedMinor,4100);
+  assert.equal(adjusted.financial.payableMinor,4100);assert.equal(adjusted.financial.refundDueMinor,1025);
+  const summary=to=>domesticFinancialSummary(f.db,{month:'2026-01',to});
+  assert.equal((await summary('2026-01-05')).period.shippedMinor,5125);
+  assert.equal((await summary('2026-01-06')).period.shippedMinor,4100);
+  assert.equal((await summary('2026-01-06')).period.shippedQty,4);
+  const refund={...credit,amount:'10.25',actualConfirmed:true,bankAccount:'TEST COMPANY BANK',bankReference:'TEST BANK RETURN',reason:'公司实际退款'};
+  await assert.rejects(f.change(finance,id,'financeRefund',{...refund,amount:'10.26'}),/退款超过/);
+  await f.change(finance,id,'financeRefund',refund);
+  assert.equal((await f.view(id)).financial.refundDueMinor,0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM inventory_movements WHERE reference_id=?').get(id).n,0);
+ }finally{f.sqlite.close();}
+});

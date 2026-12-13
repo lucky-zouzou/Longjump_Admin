@@ -228,3 +228,70 @@ test('physical history, quota, exact outbound links and review versions survive 
   assert.deepEqual(restored.sqlite.prepare('PRAGMA foreign_key_check').all(),[]);
  }finally{restored?.sqlite.close();f.sqlite.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('manual confirmation releases a single document even on the same site and SKU',()=>{
+ const f=setup();try{
+  f.stock.apply(f.users.admin);f.move('线下发货',-4);f.move('线下发货',-4);f.snapshot([row(97)]);
+  f.stock.apply(f.users.admin);
+  const p=f.stock.preview(),pool=p.pools.find(r=>r.sku==='BAG-A'&&r.site==='印尼');
+  const only={site:pool.site,sku:pool.sku},evidence='DOC-1 已核对出库',sum=()=>f.qty('TikTok')+f.qty('Shopee');
+  assert.equal(sum(),89);assert.equal(pool.pending.length,2);
+  assert.throws(()=>f.stock.apply(f.users.admin,{only,token:p.token,evidence}),/请选择|选择一笔/);
+  only.movementId=pool.pending[0].id;
+  f.stock.apply(f.users.admin,{only,token:p.token,evidence});assert.equal(sum(),93);
+  f.snapshot([row(97)]);f.stock.apply(f.users.admin);assert.equal(sum(),93);
+  const fresh=f.stock.preview();
+  assert.throws(()=>f.stock.apply(f.users.admin,{only,token:fresh.token,evidence}),/选择一笔/);
+  only.movementId=pool.pending[1].id;
+  f.stock.apply(f.users.admin,{only,token:fresh.token,evidence:'DOC-2 已核对出库'});assert.equal(sum(),97);
+ }finally{f.sqlite.close();}
+});
+
+test('闭环08 缺行后历史配额不充当现量，旧审批预检立即失效，明确零有效',async t=>{
+ const {checkPlanInventory,confirmPlanInventory,reviewedInventoryGuards}=await import('../lib/plan-integrity.mjs');
+ const f=setup(()=>new Date());t.after(()=>f.sqlite.close());f.stock.apply(f.users.admin);
+ const items=[{sku:'BAG-A',allocations:[{site:'印尼',channel:'TikTok'}]}];
+ const old=await checkPlanInventory(f.db,items);
+ assert.equal(old.snapshot[0].qty,51);
+ f.snapshot([]);f.stock.apply(f.users.admin);
+ const missing=await checkPlanInventory(f.db,items);
+ assert.equal(missing.snapshot[0].qty,null);assert.equal(missing.snapshot[0].historicalQuota,51);
+ assert.match(missing.issues[0].reason,/本次未返回/);
+ assert.throws(()=>confirmPlanInventory(missing,{inventoryAcknowledged:true,inventorySnapshot:old.snapshot}),/库存已变化/);
+ await assert.rejects(async()=>await f.db.batch(reviewedInventoryGuards(f.db,f.users.admin,old)));
+ await f.db.batch(reviewedInventoryGuards(f.db,f.users.admin,missing));
+ f.snapshot([row(0)]);f.stock.apply(f.users.admin);
+ assert.equal((await checkPlanInventory(f.db,items)).snapshot[0].qty,0);
+});
+test('闭环11 千易仓容使用目标实体仓总量，共享仓合并两平台，其他仓互不影响，缺行须待核',async t=>{
+ const {transportCapacityGuards}=await import('../lib/transport-capacity.mjs');
+ const f=setup(()=>new Date());t.after(()=>f.sqlite.close());f.stock.apply(f.users.admin);
+ const names=[['A','TikTok'],['B','Shopee']];
+ for(const [id,channel] of names)f.sqlite.prepare("INSERT INTO warehouses(id,site,channel,code,name,capacity_qty,created_at,updated_at) VALUES(?,'印尼',?,?,?,120,'test','test')").run(id,channel,'W-'+id,warehouse.name);
+ const other={...warehouse,id:2,name:'OTHER'};
+ f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json=? WHERE kind='warehouses'").run(JSON.stringify([warehouse,other]));
+ f.sqlite.prepare("UPDATE qianyi_settings SET warehouse_rules_json=? WHERE id=1").run(JSON.stringify([...rules,{...rules[0],id:'2',name:'OTHER'}]));
+ f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json=? WHERE kind='inventory'").run(JSON.stringify([row(),{...row(800),warehouseId:2,warehouse:'OTHER'}]));
+ const warehouses=f.sqlite.prepare('SELECT * FROM warehouses').all();
+ const capacity=qty=>transportCapacityGuards(f.db,f.users.admin,warehouses,new Map([['A',10],['B',qty]]));
+ await f.db.batch(await capacity(2));
+ await assert.rejects(capacity(3),/预计占用121/);
+ f.sqlite.prepare("UPDATE qianyi_snapshots SET payload_json='[]' WHERE kind='inventory'").run();
+ await assert.rejects(capacity(1),/仓容待核.*本次未返回/);
+});
+
+test('two wholesale shipments of one SKU can be independently reviewed without ERP log permission',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();try{
+  f.stock.apply(f.users.admin);await outgoing(f);await outgoing(f);f.snapshot([row(97)]);f.stock.apply(f.users.admin);
+  const sum=()=>f.qty('TikTok')+f.qty('Shopee');
+  assert.equal(sum(),89);
+  for(const n of [1,2]){
+   const p=f.stock.preview(),m=p.pools.find(p=>p.sku==='BAG-A'&&p.site==='印尼').pending[0];
+   assert.ok(m.shipmentNo);
+   f.stock.apply(f.users.admin,{only:{site:'印尼',sku:'BAG-A',movementId:m.id},token:p.token,evidence:'核准单据 '+m.shipmentNo});
+   f.snapshot([row(97)]);f.stock.apply(f.users.admin);
+   assert.equal(sum(),89+4*n);
+   assert.equal(f.stock.preview().outbound.filter(r=>r.status==='confirmed').length,n);
+  }
+ }finally{f.sqlite.close();}
+});

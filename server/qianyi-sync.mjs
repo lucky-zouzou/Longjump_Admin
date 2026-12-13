@@ -1,3 +1,4 @@
+import {dailyReviewService} from './qianyi-daily-review.mjs';
 import {persistDayEvidence,persistFinancialEvidence,refreshCase,evidenceHash} from './erp-evidence.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {createQianyiClient,readQianyiCredentials,qianyiError} from './qianyi-client.mjs';
@@ -41,14 +42,26 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   const revision=db.prepare('SELECT COALESCE(MAX(revision),0)+1 revision FROM erp_sales_acceptances WHERE business_date=? AND site=? AND channel=?').get(g.date,g.site,g.channel).revision;
   db.prepare('INSERT INTO erp_sales_acceptances VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(randomUUID(),g.date,g.site,g.channel,revision,fingerprint,importId,JSON.stringify((g.lines||[]).map(l=>l.factId)),u.id,evidence,iso());
  }
+ function writeDaily(u,g,s,match,fingerprint,resolved,revisionId,evidence,totals){
+   const id='qysale_'+randomUUID(),at=iso(),qty=g.rows.reduce((s,r)=>s+r.qty,0),source=`QIANYI:${g.date}:${g.site}:${g.channel}`;
+   db.prepare('INSERT INTO sales_imports(id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind,inventory_effect) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,revisionId?source+'|'+revisionId:source,g.date,g.site,g.channel,'千易 ERP · 实际发货日报',source,g.rows.length,qty,u.id,at,qty?'complete':'zero',s.stock_source==='qianyi'?'external':'deduct');
+   for(const r of g.rows){const saleId=randomUUID();db.prepare('INSERT INTO sales_records(id,import_id,business_date,site,channel,sku,qty,unit_price,amount,source_ref,actor_id,created_at,currency,reported_amount,ad_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)').run(saleId,id,g.date,g.site,g.channel,r.sku,r.qty,r.amount===null?0:r.amount/r.qty,r.amount??0,source,u.id,at,r.currency,r.amount);
+    for(const line of g.lines||[])if(line.factId&&match(line.sku).sku===r.sku&&line.currency===r.currency)db.prepare('INSERT OR IGNORE INTO erp_sale_links VALUES(?,?,?)').run(line.factId,saleId,at);
+   }
+   if(s.stock_source!=='qianyi')for(const[sku,n]of totals){db.prepare('UPDATE inventory_balances SET qty=qty-?,updated_at=? WHERE site=? AND channel=? AND sku=?').run(n,at,g.site,g.channel,sku);db.prepare("INSERT INTO inventory_movements(id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'销售出库',-?,qty,'千易销售同步',?,'按实际发货日同步；不覆盖仓库库存',?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").run(randomUUID(),n,id,u.id,at,g.site,g.channel,sku);}
+   acceptSales(u,g,id,fingerprint,evidence||'自动同步逐行唯一匹配并通过完整性校验');db.prepare("INSERT INTO qianyi_sales_batches VALUES(?,?,?,?,?,'imported','',?) ON CONFLICT(business_date,site,channel) DO UPDATE SET import_id=excluded.import_id,fingerprint=excluded.fingerprint,status='imported',issue='',updated_at=excluded.updated_at").run(g.date,g.site,g.channel,id,fingerprint,at);audit(u,'千易销售日报入账',{date:g.date,site:g.site,channel:g.channel,importId:id,qty,fingerprint,inventorySource:s.stock_source,skuMappings:resolved.mappings});
+   return id;
+ }
+ const review=dailyReviewService({db,settings,iso,groupHash,actor,running:()=>running,audit,writeDaily});
+ function dailyReview(a,p){return review(a,p)||status(a);}
  function materialize(u,g,s,match){
   const fingerprint=groupHash(g),existing=db.prepare('SELECT * FROM qianyi_sales_batches WHERE business_date=? AND site=? AND channel=?').get(g.date,g.site,g.channel);
   const record=(state,issue='',importId=existing?.import_id||null)=>db.prepare('INSERT INTO qianyi_sales_batches VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(business_date,site,channel) DO UPDATE SET import_id=excluded.import_id,fingerprint=excluded.fingerprint,status=excluded.status,issue=excluded.issue,updated_at=excluded.updated_at').run(g.date,g.site,g.channel,importId,fingerprint,state,issue,iso());
   if(existing?.import_id){const imported=db.prepare('SELECT reversed_at FROM sales_imports WHERE id=?').get(existing.import_id);
-   if(!imported||imported.reversed_at){record('review','已撤销的自动日报，请人工核对后决定是否重录');return;}
+   if(!imported||imported.reversed_at){record('review','自动日报已冲销，请比对来源并申请版本替代');return;}
    if(existing.fingerprint!==fingerprint||g.issues.length){
     // Keep the ORIGINAL fingerprint: repeated sync must never silently clear an unresolved revision.
-    db.prepare('UPDATE qianyi_sales_batches SET status=?,issue=?,updated_at=? WHERE business_date=? AND site=? AND channel=?').run('review','千易源单已变更，请核对已入账日报；未自动回补库存',iso(),g.date,g.site,g.channel);return;
+    db.prepare('UPDATE qianyi_sales_batches SET status=?,issue=?,updated_at=? WHERE business_date=? AND site=? AND channel=?').run('review','千易源单已变更，请核对已入账日报，未自动回补库存',iso(),g.date,g.site,g.channel);return;
    }record('imported');return;
   }
   if(g.issues.length){record('review',g.issues.join('；').slice(0,1000));return;}
@@ -67,13 +80,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     const b=db.prepare('SELECT qty FROM inventory_balances WHERE site=? AND channel=? AND sku=?').get(g.site,g.channel,sku);
     if(s.stock_source!=='qianyi'&&(!b||b.qty<qty)){record('review',`库存基准待核对：${sku}；未重复导入或覆盖库存`);db.exec('COMMIT');return;}
    }
-   const id='qysale_'+randomUUID(),at=iso(),qty=g.rows.reduce((s,r)=>s+r.qty,0),source=`QIANYI:${g.date}:${g.site}:${g.channel}`;
-   db.prepare('INSERT INTO sales_imports(id,import_key,business_date,site,channel,file_name,source_batch_ref,row_count,total_qty,actor_id,created_at,report_kind,inventory_effect) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(id,source,g.date,g.site,g.channel,'千易 ERP · 实际发货日报',source,g.rows.length,qty,u.id,at,qty?'complete':'zero',s.stock_source==='qianyi'?'external':'deduct');
-   for(const r of g.rows){const saleId=randomUUID();db.prepare('INSERT INTO sales_records(id,import_id,business_date,site,channel,sku,qty,unit_price,amount,source_ref,actor_id,created_at,currency,reported_amount,ad_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)').run(saleId,id,g.date,g.site,g.channel,r.sku,r.qty,r.amount===null?0:r.amount/r.qty,r.amount??0,source,u.id,at,r.currency,r.amount);
-    for(const line of g.lines||[])if(line.factId&&match(line.sku).sku===r.sku&&line.currency===r.currency)db.prepare('INSERT OR IGNORE INTO erp_sale_links VALUES(?,?,?)').run(line.factId,saleId,at);
-   }
-   if(s.stock_source!=='qianyi')for(const[sku,n]of totals){db.prepare('UPDATE inventory_balances SET qty=qty-?,updated_at=? WHERE site=? AND channel=? AND sku=?').run(n,at,g.site,g.channel,sku);db.prepare("INSERT INTO inventory_movements(id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at) SELECT ?,site,channel,sku,name,'销售出库',-?,qty,'千易销售同步',?,'按实际发货日同步；不覆盖仓库库存',?,? FROM inventory_balances WHERE site=? AND channel=? AND sku=?").run(randomUUID(),n,id,u.id,at,g.site,g.channel,sku);}
-   acceptSales(u,g,id,fingerprint,'自动同步逐行唯一匹配并通过完整性校验');record('imported','',id);audit(u,'千易销售日报入账',{date:g.date,site:g.site,channel:g.channel,importId:id,qty,fingerprint,inventorySource:s.stock_source,skuMappings:resolved.mappings});db.exec('COMMIT');
+   writeDaily(u,g,s,match,fingerprint,resolved,null,null,totals);db.exec('COMMIT');
   }catch{db.exec('ROLLBACK');record('review','销售写入未完成，请检查库存基准日期或维护状态；整批未入账');}
  }
  async function sync(a,{date,days=1}={}){
@@ -138,18 +145,32 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   }catch(e){db.prepare('UPDATE qianyi_runs SET status=?,finished_at=?,error_code=? WHERE id=?').run('failed',iso(),e.code||'SYNC_FAILED',runId);throw e;}finally{running=false;}
  }
  function status(a,{summary=false}={}){const u=actor(a),admin=u.role==='管理员',finance=['管理员','财务'].includes(u.role),scope=x=>u.role!=='运营'||x.site===u.site&&x.channel===u.channel;
-  const owned=u.role==='运营'?db.prepare('SELECT shop_id FROM operator_shop_assignments WHERE user_id=?').all(u.id):[];const shopScope=x=>scope(x)&&(!owned.length||owned.some(o=>o.shop_id===x.id));
+  const operator=u.role==='运营',canRequest=admin||u.role==='运营主管';
+  const owned=operator?db.prepare('SELECT shop_id FROM operator_shop_assignments WHERE user_id=?').all(u.id):[];
+  const directory=operator&&db.prepare("SELECT payload_json FROM business_directory_versions WHERE effective_date<=? ORDER BY effective_date DESC,revision DESC LIMIT 1").get(qianyiDate(now()));
+  const managed=operator&&(!!owned.length||!!directory||!!db.prepare('SELECT 1 FROM operator_shop_assignments a JOIN qianyi_shops s ON s.id=a.shop_id WHERE s.site=? AND s.channel=?').get(u.site,u.channel));
+  const active=directory&&new Set(JSON.parse(directory.payload_json).filter(s=>s.operating).map(s=>s.id));
+  const shopScope=x=>scope(x)&&(!managed||x.active&&(!active||active.has(x.id))&&owned.some(o=>o.shop_id===x.id));
   // Collapsed connection cards need only connection/date status. Do not parse
   // ERP order, settlement and stock snapshots on every sales/finance page visit.
   if(summary){const config=settings();return {summary:true,configured:!!credentials()||!!client,running,
+   pendingReplacements:finance?db.prepare("SELECT count(*) n FROM qianyi_daily_replacements WHERE status='pending'").get().n:0,
    shops:db.prepare('SELECT id,site,channel,active FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope),
    daily:db.prepare("SELECT scope,fetched_at FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 1").all(),
    takeover:{enabled:!!config.import_enabled,startDate:config.start_date}};}
   const shops=db.prepare('SELECT * FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope),allowed=new Set(shops.map(x=>x.id));
   const batchWhere=u.role==='运营'?' WHERE site=? AND channel=?':'',batchArgs=u.role==='运营'?[u.site,u.channel]:[];
-  const batches=db.prepare('SELECT * FROM qianyi_sales_batches'+batchWhere+' ORDER BY business_date DESC LIMIT 1000').all(...batchArgs);
-  const daily=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all().map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(group=>Object.fromEntries(Object.entries(group).filter(([key])=>key!=='lines')))}));
-  const snapshots=db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
+  const batches=db.prepare('SELECT * FROM qianyi_sales_batches'+batchWhere+' ORDER BY business_date DESC LIMIT 1000').all(...batchArgs)
+   .filter(()=>!managed||allowed.size).map(b=>!managed?b:{...pick(b,['business_date','site','channel','status','updated_at']),issue:b.status==='review'?'源单待复核':''});
+  function dailyScope(g){
+   if(!managed)return Object.fromEntries(Object.entries(g).filter(([key])=>key!=='lines'));
+   const lines=(g.lines||[]).filter(l=>allowed.has(l.shopId));
+   return {date:g.date,site:g.site,channel:g.channel,shopIds:(g.shopIds||[]).filter(id=>allowed.has(id)),
+    orderCount:new Set(lines.map(l=>JSON.stringify([l.shopId,l.orderNumber]))).size,
+    rows:lines.map(l=>pick(l,['sku','currency','qty','amount','shopId'])),issues:g.issues.length?['源单待复核']:[]};
+  }
+  const daily=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all().map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(dailyScope).filter(g=>!managed||g.shopIds.length)}));
+  const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];
   const config=settings();
   const matching=admin?qianyiMatchingReport(db.prepare('SELECT sku FROM sku_settings').all(),JSON.parse(db.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='products' AND scope='all'").get()?.payload_json||'[]').filter(p=>!JSON.parse(config.excluded_skus_json).includes(p.sku)),daily):null;
@@ -166,10 +187,13 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    }
   }
   return {configured:!!credentials()||!!client,admin,finance,settings:admin?config:null,takeover:{enabled:!!config.import_enabled,startDate:config.start_date},shops,batches,daily,snapshots,settlements,running,
-   matching,stockIssues,reviewCandidates:admin?db.prepare("SELECT json_extract(j.value,'$.date') date,json_extract(j.value,'$.site') site,json_extract(j.value,'$.channel') channel,json_extract(j.value,'$.sourceFingerprint') fingerprint,json_array_length(j.value,'$.lines') lines FROM qianyi_snapshots s,json_each(s.payload_json) j WHERE s.kind='daily' ORDER BY s.scope DESC LIMIT 1000").all():[],stock:admin?{...stock.status(),logError:JSON.parse(db.prepare("SELECT summary_json FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 1").get()?.summary_json||'{}').errors?.find(e=>e.resource==='inventoryLogs')?.message||'',logRead:db.prepare("SELECT fetched_at,run_id FROM qianyi_snapshots WHERE kind='inventoryLogs' AND scope='status'").get()||null}:null,
+   matching,stockIssues,canRequest,canReview:u.role==='财务',
+   pendingReplacements:finance?db.prepare("SELECT count(*) n FROM qianyi_daily_replacements WHERE status='pending'").get().n:0,
+   dailyReplacements:operator?[]:db.prepare("SELECT p.*,u.name applicant FROM qianyi_daily_replacements p JOIN users u ON u.id=p.requested_by ORDER BY (p.status='pending') DESC,p.requested_at DESC LIMIT 1000").all().map(p=>({...p,difference:JSON.parse(p.difference_json),difference_json:undefined,token:undefined})),
+   reviewCandidates:canRequest?db.prepare("SELECT json_extract(j.value,'$.date') date,json_extract(j.value,'$.site') site,json_extract(j.value,'$.channel') channel,json_extract(j.value,'$.sourceFingerprint') fingerprint,json_array_length(j.value,'$.lines') lines FROM qianyi_snapshots s,json_each(s.payload_json) j WHERE s.kind='daily' ORDER BY s.scope DESC LIMIT 1000").all():[],stock:admin?{...stock.status(),logError:JSON.parse(db.prepare("SELECT summary_json FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 1").get()?.summary_json||'{}').errors?.find(e=>e.resource==='inventoryLogs')?.message||'',logRead:db.prepare("SELECT fetched_at,run_id FROM qianyi_snapshots WHERE kind='inventoryLogs' AND scope='status'").get()||null}:null,
    runs:admin?db.prepare('SELECT * FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 5').all().map(x=>({...x,summary:JSON.parse(x.summary_json),summary_json:undefined})):[]};
  }
- function confirmStock(a,input){const u=actor(a,true);if(running)throw qianyiError(409,'同步正在进行，请完成后核对');if(settings().stock_source!=='qianyi')throw qianyiError(409,'请先配置千易库存接管');if(typeof input.token!=='string'||input.token.length!==64)throw qianyiError(400,'请刷新库存核对清单');stock.apply(u,{only:{site:String(input.site||''),sku:String(input.sku||'')},token:input.token,evidence:String(input.evidence||'')});return refreshCases(u);}
+ function confirmStock(a,input){const u=actor(a,true);if(running)throw qianyiError(409,'同步正在进行，请完成后核对');if(settings().stock_source!=='qianyi')throw qianyiError(409,'请先配置千易库存接管');if(typeof input.token!=='string'||input.token.length!==64)throw qianyiError(400,'请刷新库存核对清单');stock.apply(u,{only:{site:String(input.site||''),sku:String(input.sku||''),movementId:String(input.movementId||'')},token:input.token,evidence:String(input.evidence||'')});return refreshCases(u);}
  function reconcileDaily(a,input){
   const u=actor(a,true);if(running)throw qianyiError(409,'同步中，请完成后核对');
   if(input.confirmed!==true||String(input.evidence||'').trim().length<5)throw qianyiError(400,'请核对逐店源单、已有日报及处理依据');
@@ -182,11 +206,12 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    const imports=db.prepare("SELECT * FROM sales_imports WHERE business_date=? AND site=? AND channel=? AND reversed_at IS NULL AND report_kind<>'cost'").all(date,site,channel);
    if(imports.length!==1)throw qianyiError(409,'须恰有一份有效完整日报；请先沿销售日报处理重复或缺失');
    const report=imports[0];if(!['complete','zero'].includes(report.report_kind))throw qianyiError(409,'已有日报不是完整日报');
+   if(report.inventory_effect==='external'&&report.import_key.startsWith('QIANYI:')&&db.prepare("SELECT 1 FROM qianyi_sales_batches WHERE import_id=? AND status='review' AND fingerprint<>?").get(report.id,fingerprint))throw qianyiError(409,'自动日报源版本变化，请对比分店差异并申请版本替代，须独立复核');
    const match=qianyiSkuMatcher(db.prepare('SELECT sku FROM sku_settings').all()),resolved=resolveQianyiRows(g.rows,match);
    if(resolved.unresolved.length)throw qianyiError(409,'仍有 SKU 未匹配');
    const existing=db.prepare('SELECT * FROM sales_records WHERE import_id=? AND reversed_at IS NULL').all(report.id);
    const key=r=>JSON.stringify([r.sku,r.currency]);
-   if(existing.length!==resolved.rows.length||resolved.rows.some(r=>{const ss=existing.filter(s=>key(s)===key(r));return ss.length!==1||ss[0].qty!==r.qty||ss[0].reported_amount==null||r.amount==null||Math.round(ss[0].reported_amount*100)!==Math.round(r.amount*100);} ))throw qianyiError(409,'SKU、数量或原币金额不一致，请沿原日报更正；本操作不会改销量或扣库');
+   if(existing.length!==resolved.rows.length||resolved.rows.some(r=>{const ss=existing.filter(s=>key(s)===key(r));return ss.length!==1||ss[0].qty!==r.qty||ss[0].reported_amount==null||r.amount==null||Math.round(ss[0].reported_amount*100)!==Math.round(r.amount*100);} ))throw qianyiError(409,'SKU、数量或原币金额不一致，请核对原日报；千易自动日报请选择版本替代');
    persistDayEvidence(db,g,snap.run_id,iso());
    for(const line of g.lines){const target=existing.find(s=>s.sku===match(line.sku).sku&&s.currency===line.currency);db.prepare('INSERT OR IGNORE INTO erp_sale_links VALUES(?,?,?)').run(line.factId,target.id,iso());}
    db.prepare('INSERT INTO qianyi_sales_batches VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(business_date,site,channel) DO UPDATE SET import_id=excluded.import_id,fingerprint=excluded.fingerprint,status=excluded.status,issue=excluded.issue,updated_at=excluded.updated_at').run(date,site,channel,report.id,fingerprint,'imported','',iso());
@@ -204,7 +229,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    audit(u,'刷新来源差异清单',{});db.exec('COMMIT');return status(u);
   }catch(e){db.exec('ROLLBACK');throw e;}
  }
- return {sync,status,configure,settings,confirmStock,reconcileDaily,refreshCases};
+ return {sync,status,configure,settings,confirmStock,reconcileDaily,dailyReview,refreshCases};
 }
 function sumSettlement(rows,channel){const result=new Map();for(const r of rows){if(r.isDeleted)continue;const key=r.currency||'UNKNOWN';if(!result.has(key))result.set(key,{currency:key,net:0,missing:0,count:0});const x=result.get(key),amount=r[channel==='TikTok'?'settlementAmount':'escrowAmount'];x.count++;if(amount==null)x.missing++;else x.net=Math.round((x.net+Number(amount))*10000)/10000;}return [...result.values()];}
 
