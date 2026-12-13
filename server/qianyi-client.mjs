@@ -30,7 +30,7 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    await pause(Math.max(0,600-(now()-lastAt)));lastAt=now();
    const fields={appId:config.appId,bizParam:JSON.stringify(bizParam),serviceType,timestamp:String(now())};
    const form=new FormData();for(const[k,v]of Object.entries(fields))form.set(k,v);form.set('sign',signQianyi(fields,config.appSecret));
-   let response,outer;try{response=await fetchImpl(`${config.baseUrl}/api/v1/${endpoint}`,{method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(30000)});outer=await response.json();}catch{throw qianyiError(503,'千易连接超时或返回格式异常，请稍后重试','NETWORK');}
+   let response,outer;try{response=await fetchImpl(`${config.baseUrl}/api/v1/${endpoint}`,{method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(30000)});if(response.ok)outer=await response.json();}catch{throw qianyiError(503,'千易连接超时或返回格式异常，请稍后重试','NETWORK');}
    if(!response.ok)throw qianyiError(503,response.status===429?'千易请求限流，请稍后重试':'千易服务暂不可用',`HTTP_${response.status}`);
    const failure=x=>x?.state==='failure'||x?.notSuccess===true||(x?.errorCode!=null&&!['','0',0].includes(x.errorCode));
    const code=x=>/^[A-Za-z0-9_.-]{1,80}$/.test(String(x?.errorCode||''))?String(x.errorCode):'REMOTE_ERROR';
@@ -43,7 +43,17 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
  async function list(serviceType,params={},maxPages=500){
   let rows=[],total=null;const pageHashes=new Set();
   for(let page=1;page<=maxPages;page++){
-   const d=await query(serviceType,{...params,page,pageSize:200});
+   const request={...params,page,pageSize:200};
+   let d;
+   try{d=await query(serviceType,request);}
+   catch(error){
+    // Retry an interrupted read once, never credentials, business failures or
+    // partial lists. Pagination integrity checks still apply to the whole list.
+    if(!['QUERY_WAREHOUSE_LIST','QUERY_SIMPLE_LIST_INVENTORY_V2','QUERY_INVENTORY_LOG_LIST'].includes(serviceType)
+     ||error.status!==503||!['NETWORK','HTTP_408','HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504'].includes(error.code))throw error;
+    await pause(error.code==='HTTP_429'?5000:1200);
+    d=await query(serviceType,request);
+   }
    if(!Array.isArray(d.result))throw qianyiError(502,'千易列表结构异常','INVALID_LIST');
    if(d.total!=null){const n=Number(d.total);if(!Number.isSafeInteger(n)||n<0||total!==null&&n!==total)throw qianyiError(409,'千易数据在分页期间发生变化，请重新同步','CHANGING_PAGE_TOTAL');total=n;}
    if(d.result.length){const h=createHash('sha256').update(JSON.stringify(d.result)).digest('hex');if(pageHashes.has(h))throw qianyiError(502,'千易重复返回同一页，已停止同步','REPEATED_PAGE');pageHashes.add(h);}

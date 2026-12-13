@@ -13,8 +13,11 @@ export function refreshCase(db,{key,kind,scope,sourceVersion,issue,at}){
  const old=db.prepare('SELECT * FROM reconciliation_cases WHERE case_key=?').get(key);
  if(!old){if(!issue)return;db.prepare('INSERT INTO reconciliation_cases VALUES(?,?,?,?,?,?,NULL,NULL,?,1,?,?)').run(key,kind,JSON.stringify(scope),sourceVersion,issue,issue?'open':'resolved','',at,at);return;}
  // Only a successful source recheck may close a case. Reopening retains its owner.
- if(old.source_version===sourceVersion&&old.issue===issue&&!(old.state==='recheck'&&!issue))return;
- const state=issue?(old.source_version!==sourceVersion||old.state==='resolved'?'open':old.state):'resolved',version=old.version+1;
+ if(old.source_version===sourceVersion&&old.issue===issue&&old.state!=='recheck')return;
+ // A checked but unresolved discrepancy returns to its handler. A repeat
+ // sync of that same result must not create another event.
+ const state=!issue?'resolved':old.state==='recheck'?'working':old.source_version!==sourceVersion||old.state==='resolved'?'open':old.state;
+ const version=old.version+1;
  db.prepare('UPDATE reconciliation_cases SET scope_json=?,source_version=?,issue=?,state=?,version=?,updated_at=? WHERE case_key=?').run(JSON.stringify(scope),sourceVersion,issue,state,version,at,key);
  db.prepare('INSERT INTO reconciliation_events VALUES(?,?,?,?,NULL,?)').run(randomUUID(),key,version,JSON.stringify({sourceRecheck:true,previousState:old.state,state,sourceVersion,issue}),at);
 }

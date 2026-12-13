@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
-import {markedPrice,readCatalog,stockForSku} from '../lib/wholesale-catalog.mjs';
-import {mutateWholesale,readWholesale,indonesiaDate} from '../lib/wholesale.mjs';
+import {markedPrice,readCatalog,stockForSku,wholesalePricingQueue,publicPrice} from '../lib/wholesale-catalog.mjs';
+import {mutateWholesale,readWholesale,indonesiaDate,wholesaleTasks} from '../lib/wholesale.mjs';
 const price=(extra={})=>({sku:'BAG-A',priceVersion:0,purchaseCost:'70000',freightCost:'6000',taxCost:'2000',inboundCost:'2000',standardMarkup:'25',minimumMarkup:'20',rounding:'100',validUntil:'2099-01-01',costReference:'TEST-COST-PRIVATE-80000',reason:'已核对到仓成本',costConfirmed:true,...extra});
 const setup=()=>fixture({catalogPrices:false});
 const customer=async(f,who=f.users.sales)=>(await f.call(who,'customerCreate',{name:'Quote '+crypto.randomUUID(),contact:'Test',phone:'0812',city:'Jakarta',address:'Test warehouse',salesUserId:who.id})).id;
@@ -38,12 +38,17 @@ test('missing costs, invalid dates and crossed minimums cannot become published 
  const f=setup();for(const patch of [{freightCost:''},{costConfirmed:false},{validUntil:'2026-02-30'},{standardPrice:90000,minimumPrice:100000},{standardMarkup:10,minimumMarkup:20}])await assert.rejects(f.call(f.users.admin,'pricePublish',price(patch)));
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM wholesale_prices').get().n,0);f.sqlite.close();
 });
-test('unverified and below-floor orders require explicit financial exception; verified quotes lock on approval',async()=>{
- const f=setup(),id=await f.create({saleType:'cash'});await assert.rejects(f.approve(id),/价格例外/);assert.equal(f.orderRow(id).status,'pending');
+test('缺报价不可发起订单，低于底价需要价格例外，历史成交价不变',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());
+ await assert.rejects(f.create({saleType:'cash'}),/没有有效报价/);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM wholesale_orders').get().n,0);
+ await f.call(f.users.admin,'pricePublish',price());
+ const id=await f.create({items:[{sku:'BAG-A',qty:1,unitPrice:95000}],saleType:'cash'});await assert.rejects(f.approve(id),/价格例外/);
  await f.change(f.users.finance,id,'orderApprove',{supplyUserId:f.users.supply.id,stockBasisConfirmed:true,priceExceptionConfirmed:true,reason:'核实到仓成本特别处理'});
  assert.equal(f.orderRow(id).status,'approved');assert.equal(f.sqlite.prepare("SELECT status FROM wholesale_price_snapshots WHERE order_id=? AND phase='approval'").get(id).status,'exception');
- await f.call(f.users.admin,'pricePublish',price());assert.equal(f.sqlite.prepare('SELECT unit_price FROM wholesale_order_items WHERE order_id=?').get(id).unit_price,100000);
- const b=await f.create({items:[{sku:'BAG-A',qty:1,unitPrice:95000}],saleType:'cash'});await assert.rejects(f.approve(b),/价格例外/);f.sqlite.close();
+ await f.call(f.users.admin,'priceWithdraw',{sku:'BAG-A',priceVersion:1,reason:'暂停批发报价'});
+ assert.equal(f.sqlite.prepare('SELECT unit_price FROM wholesale_order_items WHERE order_id=?').get(id).unit_price,95000);
+ await assert.rejects(f.create({saleType:'cash'}),/没有有效报价/);
 });
 test('a refreshed quote must be reviewed; races atomically roll back approval and stock',async()=>{
  const f=setup();await f.call(f.users.admin,'pricePublish',price());const id=await f.create({saleType:'cash'});await f.call(f.users.admin,'pricePublish',price({priceVersion:1}));
@@ -69,6 +74,7 @@ test('special request expiry, own approval, single-use race and historic orders 
  const f=setup();await f.call(f.users.admin,'pricePublish',price());const cid=await customer(f,f.users.admin),own=(await f.call(f.users.admin,'priceRequestCreate',{customerId:cid,sku:'BAG-A',qty:1,unitPrice:98000,reason:'本人申请客户特价'})).id;await assert.rejects(decision(f,own),e=>e.status===403);
  const id=await request(f);await decision(f,id);f.sqlite.prepare("UPDATE wholesale_price_requests SET valid_until='2000-01-01' WHERE id=?").run(id);await assert.rejects(createFromRequest(f,requestRow(f,id)),/特批价格/);
  const second=await request(f);await decision(f,second);const r=requestRow(f,second),results=await Promise.allSettled([createFromRequest(f,r),createFromRequest(f,r)]);assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM wholesale_orders').get().n,1);
+ await f.call(f.users.admin,'pricePublish',price({sku:'BAG-B'}));
  const old=await f.create({items:[{sku:'BAG-B',qty:1,unitPrice:1}],saleType:'cash'});f.sqlite.prepare('UPDATE wholesale_orders SET pricing_policy_version=0 WHERE id=?').run(old);await f.approve(old);assert.equal(f.orderRow(old).status,'approved');f.sqlite.close();
 });
 
@@ -93,4 +99,62 @@ test('combined release migrations preserve every previous table and grant no cos
  for(const table of before)assert.deepEqual(db.prepare(`SELECT ${table.columns.map(c=>'"'+c+'"').join(',')} FROM "${table.name}"`).all(),table.rows,table.name);
  for(const table of ['cost_access','wholesale_prices','wholesale_price_requests','wholesale_price_snapshots'])assert.equal(db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n,0);
  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);db.close();
+});
+
+test('历史价过期和未报价保留资料，仅明确在目录或有待处理业务的 SKU 进入待办',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());
+ const queue=async day=>(await wholesalePricingQueue(f.db,day)).filter(r=>r.needsPricing).map(r=>r.sku);
+ assert.deepEqual(await queue(),[]);
+ const list={sku:'BAG-A',priceVersion:0,scopeVersion:0,listed:true,reason:'本季印尼主推款'};
+ await assert.rejects(f.call(f.users.sales,'priceScope',list),e=>e.status===403);
+ await f.call(f.users.admin,'priceScope',list);
+ assert.deepEqual(await queue(),['BAG-A']);
+ assert.equal((await wholesaleTasks(f.db,f.users.finance)).filter(x=>x.entity==='@pricing').length,1);
+ assert.ok(!(await wholesaleTasks(f.db,f.users.sales)).some(x=>x.entity==='@pricing'));
+ await assert.rejects(f.call(f.users.finance,'priceScope',{...list,listed:false}),e=>e.status===409);
+ await f.call(f.users.finance,'pricePublish',price({scopeVersion:1}));
+ assert.deepEqual(await queue(),[]);
+ assert.deepEqual(await queue('2100-12-01'),['BAG-A']);
+ assert.equal((await wholesalePricingQueue(f.db,'2100-12-01')).find(r=>r.sku==='BAG-A').status,'expired');
+ await assert.rejects(f.call(f.users.finance,'priceScope',{...list,priceVersion:1,scopeVersion:1,listed:false}),/停用/);
+ await f.call(f.users.finance,'priceWithdraw',{sku:'BAG-A',priceVersion:1,scopeVersion:1,reason:'取消在售商品'});
+ assert.deepEqual(await queue(),[]);
+ const id=await request(f);
+ assert.deepEqual(await queue(),['BAG-A']);
+ await decision(f,id,{priceVersion:2,decision:'reject'});assert.deepEqual(await queue(),[]);
+ assert.throws(()=>f.sqlite.exec('UPDATE wholesale_catalog_scope SET listed=1'),/immutable/);
+});
+
+test('原有报价不续期，过期无业务时不提醒，有待审单时提醒且补价后自动撤除',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const historical=()=>wholesalePricingQueue(f.db,'9999-01-01');
+ assert.ok((await historical()).every(r=>r.status==='expired'&&!r.needsPricing));
+ const order=await f.create({saleType:'cash'});
+ assert.deepEqual((await historical()).filter(r=>r.needsPricing).map(r=>r.sku),['BAG-A']);
+ await f.call(f.users.finance,'priceWithdraw',{sku:'BAG-A',priceVersion:1,reason:'成本资料变化'});
+ await assert.rejects(f.change(f.users.finance,order,'orderApprove',{supplyUserId:f.users.supply.id,stockBasisConfirmed:true,priceExceptionConfirmed:true,reason:'已经核实成本'}),/没有有效报价/);
+ await f.call(f.users.finance,'pricePublish',price({priceVersion:2,scopeVersion:1,longTerm:true}));
+ assert.ok(!(await historical()).some(r=>r.needsPricing));
+ assert.equal(f.orderRow(order).status,'pending');
+});
+
+test('同款同规格才可跨颜色批量发布，整批版本、幂等与长期有效保持一致',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());
+ const sku='H028-1-BLACK-L',red='H028-1-RED-L',small='H028-1-RED-S',blue='H028-1-BLUE-L';
+ for(const code of [sku,red,small,blue])f.sqlite.prepare('INSERT INTO sku_settings(sku,name,product_series,updated_at) VALUES(?,?,?,?)').run(code,code,code===blue?'其他系列':'龙耀','2026-12-13');
+ const build=(other,extra={})=>price({sku,longTerm:true,scopeVersion:0,variants:[{sku:other,priceVersion:0,scopeVersion:0,...extra}]});
+ for(const wrong of [sku,small,blue])await assert.rejects(f.call(f.users.admin,'pricePublish',build(wrong)),/同款/);
+ await assert.rejects(f.call(f.users.admin,'pricePublish',build(red,{priceVersion:1})),e=>e.status===409);
+ const original=f.db.batch;
+ f.db.batch=async st=>{f.sqlite.prepare('INSERT INTO wholesale_catalog_scope VALUES(?,1,1,?,?,?)').run(red,'临时加单',f.users.admin.id,'2026-12-13');return original(st);};
+ await assert.rejects(f.call(f.users.admin,'pricePublish',build(red)),e=>e.status===409);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM wholesale_prices').get().n,0);
+ f.db.batch=original;
+ const payload={action:'pricePublish',...build(red,{scopeVersion:1}),operationId:crypto.randomUUID()};
+ await mutateWholesale(f.db,f.users.finance,payload);
+ assert.ok((await mutateWholesale(f.db,f.users.finance,payload)).replayed);
+ const rows=f.sqlite.prepare('SELECT * FROM wholesale_prices').all();
+ assert.deepEqual(rows.map(p=>p.sku).sort(),[sku,red]);
+ assert.ok(rows.every(p=>publicPrice(p,'2200-01-01').longTerm&&publicPrice(p).status==='published'));
+ assert.equal((await readCatalog(f.db,f.users.sales)).products.filter(p=>p.active).length,2);
 });

@@ -1,0 +1,155 @@
+/* Shared workplace surfaces. Keep status colors and the modules' own layout intact. */
+:root {
+  --canvas:#f5f7f5; --paper:#fff; --ink:#1c3634; --line:#dfe7e3; --muted:#5d726c;
+  --navy:#173833; --blue:#196d5e; --green:#157057; --amber:#965e17; --red:#b13a46;
+  --ui-accent:#156c5c; --ui-accent-hover:#0d5549; --ui-focus:#328678;
+  --ui-radius:14px; --ui-control-radius:9px; --ui-surface:#f6f9f7;
+}
+.app-shell { --gutter:clamp(20px,2.5vw,44px); --quiet:#637873; --rail:#163a35; }
+.app-shell .sidebar {
+  background:radial-gradient(ellipse at 5% -12%,#2b554b 0,transparent 46%),linear-gradient(172deg,#173b36,#142d2d 84%);
+  border-inline-end:1px solid #112f2c; padding-top:22px;
+}
+.app-shell .sidebar .brand { border:0; padding:0 12px 10px; }
+.app-shell .brand .brand-logo { width:114px; }
+.app-shell .sidebar .nav-search { border-color:#d3f0e524; background:#c7e4db0c; padding:8px 10px; gap:8px; }
+.app-shell .sidebar .nav-search input {min-width:0; flex:1; font-size:13px;}
+.app-shell .sidebar .nav-search input::placeholder {color:#bad0ca;}
+.nav-search kbd {
+  border:1px solid #d2f1e735; border-radius:5px; font:12px/18px ui-monospace,monospace;
+  color:#c5dcd5; inline-size:19px; text-align:center;
+}
+.app-shell .sidebar .workspace-area-nav {gap:4px}
+.app-shell .sidebar .workspace-area-nav>.nav-button {
+  font-size:14px; font-weight:500; color:#c1d4d0; min-height:45px; border-radius:10px; gap:13px;
+}
+.app-shell .sidebar .nav-button .nav-icon {color:#a6c4bd}
+.app-shell .sidebar .nav-button:hover {background:#ffffff0c;color:white}
+.app-shell .sidebar .nav-button.active {background:#c4ebdc19; color:#fff;font-weight:650}
+.app-shell .sidebar .nav-button.active::before {background:#98d5bd; top:calc(50% - 8px);height:16px;border-radius:4px;}
+.app-shell .sidebar .nav-button.active .nav-icon {color:#adf2d3}
+.app-shell .sidebar .nav-task-count {
+  color:#cde5df; background:#ffffff10; border-radius:7px; min-width:22px; padding:0 6px; height:20px;
+  font-size:11px; font-weight:550; font-variant-numeric:tabular-nums;
+}
+.app-shell .sidebar .nav-button.active .nav-task-count {background:#a6e3c9; color:#103d37}
+.app-shell .sidebar .account-avatar {border-radius:50%;background:#35584f;color:#e6f6ef;border-color:#63867d}
+.app-shell .sidebar .account span {color:#b0c7c1;}
+.app-shell .workspace-top-actions {gap:8px;}
+.app-shell .topbar {padding-inline:var(--gutter); background:#fffffff7; border-color:var(--line);}
+.app-shell .workspace-area-bar {padding-inline:var(--gutter);border-color:var(--line);}
+.app-shell .workspace-breadcrumb {gap:10px;}
+.app-shell .workspace-breadcrumb h2 {font-weight:680;letter-spacing:.02em;}
+.app-shell .workspace-breadcrumb .breadcrumb-section {font-size:13px;}
+.app-shell .workspace-top-actions .status-pill:not(.connection-failed){background:none; padding-inline:6px; color:#4f7066; font-size:12px;}
+.app-shell .workspace-top-actions .status-pill:not(.connection-failed)::before{background:#3a967c; box-shadow:0 0 0 3px #e8f5ef;}
+.chrome-control {
+  display:inline-flex; align-items:center; justify-content:center; flex:none;
+  height:34px;width:34px;border-radius:8px;background:none;color:#56736b; border:1px solid transparent;
+}
+.chrome-control:hover,.chrome-control[aria-pressed=true]{background:#edf6f2; color:#155b49; border-color:#deebe5;}
+.app-shell .topbar .chrome-control .workspace-icon {width:17px;height:17px;transform:none;color:inherit;}
+.app-shell .workspace-area-tabs {gap:0 clamp(18px,1.9vw,32px);min-height:48px;}
+.app-shell .workspace-area-tabs>button,.app-shell .workspace-area-tools>summary {
+  min-height:48px; font-size:14px; position:relative; padding:10px 0; color:#536b68;
+}
+.app-shell .workspace-area-tabs>button[aria-current],.app-shell .workspace-area-tools>summary.active {
+  color:#106657;border-color:#187862;
+}
+.app-shell .workspace-area-tabs>button:hover,.app-shell .workspace-area-tools>summary:hover {color:#116452;}
+.app-shell .workspace-area-tools>div,.app-shell .account-popover {box-shadow:0 12px 32px #092e271a,0 1px 3px #092e2710;}
+.app-shell .content{padding-top:20px; font-variant-numeric:tabular-nums;}
+.app-shell .content :is(.panel,.overview-card,.metric,.card,.fs-card,.cp-card,.exec-card,.st-card,.pw-card){
+  border-radius:var(--ui-radius);border-color:var(--line);box-shadow:0 1px 2px #193d3104;
+}
+.app-shell .content :is(.page-head h3,.overview-heading h1,.closure-work h1,.cp-heading h1,.ms-header h2,.st-heading h1,.fs-heading h1){
+  letter-spacing:-.025em; line-height:1.35; font-size:clamp(23px,2vw,30px);font-weight:680;
+}
+.app-shell .content :is(h1,h2,h3,summary,[id]){scroll-margin-top:80px}
+.app-shell .content :is(.btn,select,input,textarea){font-variant-numeric:tabular-nums;}
+.app-shell .btn {font-weight:560;}
+.app-shell .btn.primary {background:var(--ui-accent);border-color:var(--ui-accent);color:white;}
+.app-shell .btn.primary:enabled:hover {background:var(--ui-accent-hover);border-color:var(--ui-accent-hover);}
+.app-shell .content label:focus-within {color:#125d50;}
+.app-shell .content :is(input,select,textarea):not([type=checkbox],[type=radio],[type=range]):enabled:focus-visible {
+  background-color:#fff;color:var(--ink);border-color:#378777;outline:3px solid #3787771a;outline-offset:0;
+}
+.app-shell :is(button,a,summary):focus-visible{outline:2px solid #228370;outline-offset:3px;}
+.app-shell .sidebar :is(button,a,summary):focus-visible{outline:2px solid #b5ecd7;outline-offset:-2px;}
+.app-shell .content .table-wrap {scrollbar-gutter:stable; border-radius:12px;}
+.app-shell .content .table-wrap th {background:#f3f7f5;color:#4e6760;font-weight:620;white-space:normal;}
+.app-shell .content :is(td,.table-wrap td,.cc-compass td,.pw-table td) {padding:13px 15px;border-color:#e8eeeb;}
+.app-shell .content tbody tr:focus-within>td {background-color:#f3f9f6;}
+.app-shell .content tbody tr:has(>td:first-child input[type=checkbox]:checked)>td {background-color:#eaf6f0;}
+.app-shell .content .table-wrap :where(td,th) {overflow-wrap:anywhere;}
+.app-shell .content .table-wrap input[type=checkbox] {accent-color:var(--ui-accent);}
+.app-shell .content .table-wrap td .btn:not(.primary,.danger):enabled:hover {color:#116752;border-color:#96c3b5;}
+.app-shell .content .notice {overflow-wrap:anywhere;}
+.app-shell .login-reminder.is-closed {margin:0 0 16px;}
+.app-shell .login-reminder-toggle {border-radius:9px;min-height:36px;padding:6px 11px;gap:10px;background:#fff;border:1px solid var(--line);font-size:13px;color:#31564c;}
+.app-shell .login-reminder-toggle:hover {border-color:#a0c0b5; background:#fcfffd;}
+.task-urgent-total {font-size:12px;color:#a63c41;font-weight:600;}
+.app-shell .login-reminder-body .overview-task {border-radius:10px;min-width:0;}
+.app-shell .login-reminder-body .task-copy {overflow-wrap:anywhere;}
+.app-shell .overview-kpis {gap:clamp(12px,1.2vw,20px);}
+.app-shell .overview-kpis .overview-kpi {
+  position:relative; border:1px solid var(--line);background:#fff;box-shadow:0 1px 3px #112f2905;
+  border-radius:15px; padding:clamp(16px,1.55vw,26px);
+}
+.app-shell .overview-kpis .overview-kpi.stock {background:linear-gradient(125deg,#17594e,#226b5e); color:#fff; border-color:#195d50;}
+.app-shell .overview-kpis .stock :is(.kpi-caption,p,.kpi-number small,.kpi-open) {color:#d5eee2;}
+.app-shell .overview-kpis .stock .kpi-caption .workspace-icon {background:#ffffff13;color:#ccf3e1;}
+.app-shell .overview-kpis .stock .kpi-number {color:white;}
+.app-shell .overview-kpis .kpi-caption {font-size:14px;font-weight:550;}
+.app-shell .overview-kpis .kpi-number {font-size:clamp(26px,2.3vw,37px);line-height:1.25;overflow-wrap:anywhere;}
+.app-shell .overview-kpis .kpi-number small {color:var(--muted);}
+.app-shell .overview-kpis .overview-kpi p {padding-right:21px;line-height:1.65;}
+.kpi-open {position:absolute;bottom:14px;right:14px;display:grid;place-items:center;width:24px;height:24px;color:#50736a;background:none;border:0;}
+.kpi-open .workspace-icon {width:16px;height:16px;transform:rotate(-45deg);}
+.app-shell .overview-kpis .overview-kpi:has(.kpi-open):is(:hover,:focus-within){border-color:#90b9ae;box-shadow:0 4px 14px #184f4110;}
+.app-shell .overview-kpis .overview-kpi .kpi-open {inset:0;width:100%;height:100%;border-radius:inherit;align-items:end;justify-items:end;padding:14px;}
+.sales-site-days {margin:10px 0;color:#536b64;font-size:13px;line-height:1.9;}
+.sales-site-days summary {cursor:pointer;color:var(--ui-accent);}
+.sales-dashboard .report-actions button[aria-pressed=true]{background:#e9f5ef;border-color:#8bbdac;color:#165c4f;}
+.related-sources {margin-block:14px;}
+.related-sources summary {font-size:13px;color:#266859;}
+.related-sources .btn {width:100%;justify-content:start;white-space:normal;text-align:left;margin-top:8px;}
+.app-shell .workspace-loading:has(.lj-skeleton){display:block;}
+.app-shell .workspace-loading>.lj-skeleton {display:block;width:100%;max-width:none;}
+.app-shell .lj-skeleton>div[aria-hidden=true]{display:block;width:100%;max-width:none;}
+.app-shell .lj-skeleton .lj-skeleton-table>div {grid-template-columns:2fr 1fr 1fr;}
+@media (min-width:761px) {
+  .app-shell[data-focus-mode=true] {grid-template-columns:minmax(0,1fr);}
+  .app-shell[data-focus-mode=true]>.sidebar {display:none;}
+  .app-shell[data-focus-mode=true] .content {max-width:none;}
+  .app-shell[data-density=compact] .content :is(table th,table td,.table-wrap td,.cc-compass td,.pw-table td) {padding:7px 12px;line-height:1.5;}
+  .app-shell[data-density=compact] .content table td .btn {min-height:30px;padding:4px 9px;}
+  .app-shell[data-density=compact] .content table td small {margin-block:1px;line-height:1.45;}
+}
+@media(min-width:761px) and (max-width:1050px) {
+ .app-shell .topbar {flex-wrap:wrap;height:auto;gap:8px;padding-block:9px;}
+ .app-shell .workspace-top-actions {flex-wrap:wrap;gap:6px;}
+ .app-shell .overview-kpis{grid-template-columns:repeat(2,minmax(0,1fr));}
+}
+@media(max-width:760px){
+  .app-shell .chrome-control {display:none;}
+  .app-shell .content {padding:16px 14px calc(92px + env(safe-area-inset-bottom));}
+  .app-shell .workspace-area-bar,.app-shell .topbar {padding-inline:14px;}
+  .app-shell .workspace-mobile-nav {box-shadow:0 -2px 14px #1d363109;}
+  .app-shell .workspace-mobile-nav .nav-button {min-height:48px;}
+  .app-shell .workspace-mobile-nav .nav-task-count {font-size:10px;min-width:16px;line-height:16px;}
+  .app-shell .login-reminder-toggle {min-height:44px;max-width:100%;flex-wrap:wrap;}
+  .app-shell .overview-kpis {grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;}
+  .app-shell .overview-kpis .overview-kpi {padding:15px 13px;}
+  .app-shell .overview-kpis .kpi-caption {font-size:13px;gap:5px;}
+  .app-shell .overview-kpis .kpi-caption .workspace-icon {width:15px;height:15px;padding:4px;}
+  .app-shell .overview-kpis .kpi-number {font-size:clamp(21px,5.6vw,27px);margin-top:9px;}
+  .app-shell .overview-kpis .overview-kpi p {padding:0 0 12px;}
+  .app-shell .overview-kpis .overview-kpi .kpi-open {padding:8px;}
+  .app-shell .content .table-wrap {overscroll-behavior-inline:contain;}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .app-shell :is(.workspace-area-tabs>button,.nav-button,.chrome-control,.overview-kpi,.login-reminder-toggle) {transition:background-color .16s,border-color .16s,color .16s,box-shadow .16s;}
+  .kpi-open .workspace-icon {transition:translate .18s ease;}
+  .kpi-open:hover .workspace-icon {translate:2px -2px;}
+}

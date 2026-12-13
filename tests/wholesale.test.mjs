@@ -134,11 +134,18 @@ test("导出查询不完整时直接失败，不能静默生成缺少流水的�
   const f=fixture();await f.create();f.db.batch=async()=>[{success:true,results:[]}];await assert.rejects(loadWholesaleExportSnapshot(f.db,f.users.finance),/不完整/);
 });
 
+function addCatalogPrices(f){
+  // Include a valid quote for each newly created size in the bulk-order test.
+  f.sqlite.exec(`INSERT INTO wholesale_prices(id,sku,version,status,purchase_minor,freight_minor,tax_minor,inbound_minor,standard_markup_bp,minimum_markup_bp,rounding,standard_price,minimum_price,valid_until,cost_reference,reason,actor_id,actor_name,created_at)
+    SELECT 'test-'||sku,sku,1,'published',10000,0,0,0,0,0,1,1000,1000,'2099-01-01','TEST','TEST','admin-1','Test','2026-01-01'
+    FROM sku_settings WHERE sku NOT IN (SELECT sku FROM wholesale_prices)`);
+}
+
 test("订单上限跟随SKU档案，205个SKU完整创建、审批、发货且合计守恒",async()=>{
   const f=fixture();try{
     for(let n=0;n<203;n++){const sku=`CAT-${n}`;f.sqlite.prepare("INSERT INTO sku_settings(sku,name,updated_at) VALUES(?,?,?)").run(sku,sku,"2026-10-01");f.stock(sku,10,10);}
     const items=f.sqlite.prepare("SELECT sku FROM sku_settings ORDER BY sku").all().map(({sku})=>({sku,qty:2,unitPrice:1000}));
-    assert.equal(items.length,205);
+    assert.equal(items.length,205);addCatalogPrices(f);
     const id=await f.create({items});
     assert.equal(f.orderRow(id).total_qty,410);assert.equal(f.orderRow(id).total_amount,410000);
     assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM wholesale_order_items WHERE order_id=?").get(id).n,205);
@@ -159,6 +166,7 @@ test("SKU上限实时读取档案，空单、超限、重复和未建档均不�
     for(const [items,message] of [[[],/至少需要1/],[[item('BAG-A'),item('BAG-B'),item('UNKNOWN')],/已建档的2/],[[item('BAG-A'),item('bag-a')],/合并为一行/],[[item('UNKNOWN')],/尚未建立/]])await assert.rejects(create(items),message);
     assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM wholesale_orders").get().n,0);
     f.sqlite.prepare("INSERT INTO sku_settings(sku,name,updated_at) VALUES('NEW-SKU','新增SKU','2026-10-01')").run();
+    await assert.rejects(create(['BAG-A','BAG-B','NEW-SKU'].map(item)),/没有有效报价/);addCatalogPrices(f);
     const result=await create(['BAG-A','BAG-B','NEW-SKU'].map(item));assert.equal(f.orderRow(result.id).total_qty,3);
   }finally{f.sqlite.close();}
 });

@@ -46,6 +46,7 @@ export function localOutbound(db){
 }
 export function outboundMatches(db,{runId,readCursor,startedAt,at,persist=false}){
  const shipments=localOutbound(db),logs=db.prepare('SELECT * FROM qianyi_inventory_logs').all(),matchedIds=new Set(),changedIds=new Set(),results=[];
+ const today=qianyiDate(new Date(at),'印尼');
  const byDocuments=bucket(shipments,documentKey),byLogs=bucket(logs,l=>documentKey({site:l.site,warehouse:l.warehouse_name,bill:l.bill_number})),claims=new Map(db.prepare('SELECT * FROM qianyi_outbound_claims').all().map(c=>[c.source_key,c.shipment_key]));
  const reviews=new Map(db.prepare('SELECT * FROM qianyi_outbound_reviews').all().map(r=>[JSON.stringify([r.shipment_key,r.site,r.sku]),r]));
  const existing=new Map(db.prepare('SELECT * FROM qianyi_outbound_matches').all().map(m=>[m.shipment_key,m]));
@@ -55,9 +56,19 @@ export function outboundMatches(db,{runId,readCursor,startedAt,at,persist=false}
   const prior=existing.get(s.key),ambiguous=(byDocuments.get(documentKey(s))||[]).length>1;
   const moved=sum(s.movements.map(m=>({sku:m.sku,qty:-m.qty_delta})));
   const quantities=sum(candidates.map(l=>({sku:l.sku,qty:-l.qty_delta})));
-  const eligible=candidates.length>0&&!ambiguous&&s.movements.length>0&&s.movements.every(m=>m.cursor<=readCursor)&&JSON.stringify(moved)===JSON.stringify(s.items)&&JSON.stringify(quantities)===JSON.stringify(s.items)
-   &&(prior||candidates.every(l=>l.run_id===runId))&&candidates.every(l=>l.qty_delta<0&&l.fetched_at<=startedAt&&String(l.operated_at).slice(0,10)>=s.date&&String(l.operated_at).slice(0,10)<=qianyiDate(new Date(at),s.site)
-    &&(!claims.has(l.source_key)||claims.get(l.source_key)===s.key));
+  // Preserve all document checks. A reason explains the first blocker without
+  // suggesting an unrelated bill based on a quantity, SKU, or nearby date.
+  const issue=ambiguous?'同仓同单号重复，请核实发货单号'
+   :!s.movements.length||JSON.stringify(moved)!==JSON.stringify(s.items)?'本地出库明细与发货单不一致'
+   :s.movements.some(m=>m.cursor>readCursor)?'发货晚于本次库存读取，请刷新库存'
+   :!candidates.length?'未找到同仓同号流水'
+   :!prior&&candidates.some(l=>l.run_id!==runId)?'本次未返回对应流水，暂不采用旧流水'
+   :candidates.some(l=>l.fetched_at>startedAt)?'流水晚于库存读取，请刷新库存'
+   :candidates.some(l=>l.qty_delta>=0)?'有撤回或非出库流水，请核对原单'
+   :candidates.some(l=>l.operated_at.slice(0,10)<s.date||l.operated_at.slice(0,10)>today)?'流水日期与发货时间不符'
+   :candidates.some(l=>claims.has(l.source_key)&&claims.get(l.source_key)!==s.key)?'该流水已关联其他发货单'
+   :JSON.stringify(quantities)!==JSON.stringify(s.items)?'流水与发货单的 SKU 或数量不一致':'';
+  const eligible=!issue;
   // An existing link is never silently re-approved against a changed source.
   const changed=prior&&(prior.local_hash!==s.hash||prior.source_hash!==fingerprint||prior.state==='changed');
   const acknowledged=m=>{const review=reviews.get(JSON.stringify([s.key,m.site,m.sku]));return review?.local_hash===s.hash&&review?.source_hash===fingerprint;};
@@ -72,7 +83,12 @@ export function outboundMatches(db,{runId,readCursor,startedAt,at,persist=false}
    if(persist)for(const l of candidates)db.prepare('INSERT OR IGNORE INTO qianyi_outbound_claims VALUES(?,?)').run(l.source_key,s.key);
    for(const m of s.movements)matchedIds.add(m.id);
   }
-  results.push({shipmentKey:s.key,localHash:s.hash,sourceHash:fingerprint,shipmentNo:s.shipmentNo,bill:s.bill,warehouse:s.warehouse,status:eligible&&!changed?'matched':reviewed.length?(reviewed.length===s.movements.length?'confirmed':'partial'):changed?'changed':ambiguous?'ambiguous':'unmatched',movementIds:s.movements.map(m=>m.id)});
+  const status=eligible&&!changed?'matched':reviewed.length?(reviewed.length===s.movements.length?'confirmed':'partial'):changed?'changed':ambiguous?'ambiguous':'unmatched';
+  const reason=({matched:'已自动关联',confirmed:'已人工核对',partial:'部分 SKU 已核，请核对剩余明细',changed:'源单已变化，请核对最新凭据'})[status]||issue;
+  results.push({shipmentKey:s.key,localHash:s.hash,sourceHash:fingerprint,shipmentNo:s.shipmentNo,
+   kind:s.kind,bill:s.bill,warehouse:s.warehouse,date:s.date,site:s.site,skus:s.items.map(([sku])=>sku),
+   reason,status,movementIds:s.movements.map(m=>m.id)});
+
  }
  return {matchedIds,changedIds,rows:results};
 }

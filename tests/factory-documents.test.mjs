@@ -70,6 +70,9 @@ test('三单闭环：装箱复核后按实发转海运，不改海外库存、�
  await changeDispatch(f.db,f.users.supply,{action:'reviewPacking',noticeId:n.id,version:3,decision:'confirm',reason:'核对签字箱数实发八件'});
  svc.setActor(f.users.supply);const response=await svc.POST(new Request('http://localhost/api/system',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'createTransportBatch',noticeId:n.id,noticeVersion:4,batchNo:'TR-PACK-1',carrierName:'承运商'})}));assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
  assert.equal(f.notice(n.id).status,'linked');assert.equal(f.sqlite.prepare('SELECT total_shipped_qty FROM transport_batches').get().total_shipped_qty,8);assert.equal((await dispatchAvailability(f.db,f.order().id))[0].available,2);
+ const reminder=(await (await import('../lib/workspace-tasks.mjs')).workspaceTasks(f.db,f.users.supply)).find(t=>t.entity===f.order().id&&t.title.includes('提交发货通知'));
+ assert.match(reminder.title,/剩余可通知 2 件/);
+ assert.match(reminder.detail,/通知占用 0 件 · 已发 8 件/);
  await assert.rejects(packingTransportContext(f.db,f.users.supply,{noticeId:n.id,noticeVersion:4}),/已转海运/);
  assert.deepEqual(f.sqlite.prepare('SELECT * FROM inventory_balances').all(),before);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM inventory_movements').get().n,0);
  const view=await readFactoryDocuments(f.db,f.users.admin),wb=packingWorkbook(X,view.notices[0]);assert.equal(wb.Sheets['商品装箱清单'].F6.v,8);assert.equal(wb.Sheets['商品装箱清单'].H6.v,1);for(const col of [5,7,12])assert.ok(!wb.Sheets['商品装箱清单']['!merges'].some(m=>m.s.r<=6&&m.e.r>=6&&m.s.c<=col&&m.e.c>=col),'装箱合计不能被合并覆盖');assert.equal(wb.Sheets['商品装箱清单'].L6.v,.085956);assert.equal(noticeWorkbook(X,view.notices[0]).Sheets['发货通知单'].G7.v,10);
@@ -166,6 +169,24 @@ test('旧订单也可以使用通知流程；两个渠道分别占用，直建�
  }finally{f.sqlite.close();}
 });
 
+test('发货待办扣除待审、已批准通知，全覆盖后撤下，驳回恢复可通知数量',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());
+ const {workspaceTasks}=await import('../lib/workspace-tasks.mjs');
+ const due=async(actor=f.users.supply)=>(await workspaceTasks(f.db,actor)).filter(task=>task.entity===f.order().id&&task.title.includes('提交发货通知'));
+ const one=await f.issue(6);
+ const [task]=await due();
+ assert.match(task.title,/剩余可通知 4 件/);
+ assert.match(task.detail,/已备妥 10 件 · 通知占用 6 件 · 已发 0 件/);
+ assert.deepEqual(await due(f.users.admin),[task]);
+ assert.equal((await dispatchAvailability(f.db,f.order().id))[0].available,4);
+ await f.approve(one.id);
+ assert.match((await due())[0].title,/剩余可通知 4 件/);
+ const two=await f.issue(4,'NOTICE-2');
+ assert.deepEqual(await due(),[]);
+ assert.ok((await workspaceTasks(f.db,f.users.admin)).some(t=>t.entity===two.id&&t.title==='审核发货通知'));
+ await changeDispatch(f.db,f.users.admin,{action:'reviewNotice',noticeId:two.id,version:1,decision:'reject',reason:'更改站点需求'});
+ assert.match((await due())[0].title,/剩余可通知 4 件/);
+});
 test('发货通知先提交再独立审核：待审不可见、不可上传、驳回释放预占，批准只下发一次',async()=>{
  const f=await setup();try{
   const n=await f.issue(6);assert.equal(f.notice(n.id).approval_status,'pending');

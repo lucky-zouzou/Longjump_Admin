@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {warehouseWorklist,warehouseTarget,warehouseCaseLink,warehouseLink,reviewBlock} from '../lib/warehouse-worklist.mjs';
 import {fixture} from './fixtures.mjs';
 import {readWarehouseLedger,mutateWarehouseLedger,warehouseLedgerSources,warehouseLedgerChecks} from '../lib/warehouse-ledger.mjs';
 const call=(f,a,p)=>mutateWarehouseLedger(f.db,a,{operationId:crypto.randomUUID(),...p});
@@ -22,7 +23,15 @@ test('receipt idempotency, evidence and shipped limits protect against duplicate
 
 test('Qianyi physical source uses real warehouse and excludes projection duplicates without classifying unknown stock',async()=>{const f=fixture();try{const snap=qianyi(f);snap();const d=await warehouseLedgerSources(f.db),q=d.sources.find(s=>s.kind==='qianyi');assert.equal(q.available,8);assert.equal(q.reserved,3);assert.equal(q.unclassified,1);assert.equal(q.quarantine,0);assert.equal(q.total,12);assert.ok(!d.sources.some(s=>s.kind==='local'&&s.site==='印尼'));snap({total:99});assert.equal((await warehouseLedgerSources(f.db)).sources.filter(s=>s.kind==='qianyi').length,0);assert.match((await warehouseLedgerSources(f.db)).issues.join(''),/数量需核对/);}finally{f.sqlite.close();}});
 
-test('ERP return receipt and QC never increment Qianyi inventory; separate verifier must confirm a newer snapshot',async()=>{const f=fixture();try{const snap=qianyi(f),first=snap();erpReturn(f,first.run);const o=await owner(f),d=await readWarehouseLedger(f.db,f.users.admin),origin=d.origins.find(o=>o.kind==='erp'),before=balance(f);const r=await call(f,f.users.supply,{action:'returnReceive',sourceKey:origin.key,sourceVersion:origin.version,qty:3,ownerId:o,warehouseKey:'qianyi:1',lotCode:'QY-RETURN-LOT',reference:'REC-QY',receivedConfirmed:true,evidence:'仓库实收清点单'});await call(f,f.users.supply2,{action:'returnInspect',id:r.id,version:1,passed:3,evidence:'质检全数合格'});assert.deepEqual(balance(f),before);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,0);let current=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');const confirm={action:'returnExternalConfirm',id:r.id,version:2,externalReference:'QY-IN-001',externalRecorded:true,evidence:'千易退货入库单已逐项对账',snapshotFingerprint:current.fingerprint};await assert.rejects(call(f,f.users.admin,confirm),/同步后/);snap({available:11,total:15});current=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');await assert.rejects(call(f,f.users.supply2,{...confirm,snapshotFingerprint:current.fingerprint}),/另一位/);await call(f,f.users.admin,{...confirm,snapshotFingerprint:current.fingerprint});assert.equal(f.sqlite.prepare('SELECT status FROM warehouse_return_receipts WHERE id=?').get(r.id).status,'completed');assert.deepEqual(balance(f),before);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,0);}finally{f.sqlite.close();}});
+test('ERP return receipt and QC never increment Qianyi inventory; separate verifier must confirm a newer snapshot',async()=>{const f=fixture();try{const snap=qianyi(f),first=snap();erpReturn(f,first.run);const o=await owner(f),d=await readWarehouseLedger(f.db,f.users.admin),origin=d.origins.find(o=>o.kind==='erp'),before=balance(f);const r=await call(f,f.users.supply,{action:'returnReceive',sourceKey:origin.key,sourceVersion:origin.version,qty:3,ownerId:o,warehouseKey:'qianyi:1',lotCode:'QY-RETURN-LOT',reference:'REC-QY',receivedConfirmed:true,evidence:'仓库实收清点单'});await call(f,f.users.supply2,{action:'returnInspect',id:r.id,version:1,passed:3,evidence:'质检全数合格'});assert.deepEqual(balance(f),before);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,0);let current=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');const confirm={action:'returnExternalConfirm',id:r.id,version:2,externalReference:'QY-IN-001',externalRecorded:true,evidence:'千易退货入库单已逐项对账',snapshotFingerprint:current.fingerprint};
+ const block=async actor=>(await readWarehouseLedger(f.db,actor)).returns.find(row=>row.id===r.id).externalBlock;
+ assert.match(await block(f.users.admin),/同步后/);
+ await assert.rejects(call(f,f.users.admin,confirm),/同步后/);
+ snap({available:11,total:15});
+ assert.match(await block(f.users.supply2),/另一位/);
+ assert.match(await block(f.users.supply),/另一位/);
+ assert.equal(await block(f.users.admin),'');
+ current=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');await assert.rejects(call(f,f.users.supply2,{...confirm,snapshotFingerprint:current.fingerprint}),/另一位/);await call(f,f.users.admin,{...confirm,snapshotFingerprint:current.fingerprint});assert.equal(f.sqlite.prepare('SELECT status FROM warehouse_return_receipts WHERE id=?').get(r.id).status,'completed');assert.deepEqual(balance(f),before);assert.equal(f.sqlite.prepare('SELECT count(*) n FROM inventory_movements').get().n,0);}finally{f.sqlite.close();}});
 
 test('roles, unverified receipt, finance closure and maintenance cannot bypass ledger guards',async()=>{const f=fixture();try{warehouses(f);await assert.rejects(readWarehouseLedger(f.db,f.users.sales),/无权/);f.sqlite.prepare("INSERT INTO finance_access_modes(user_id,mode,actor_id,reason,updated_at) VALUES(?,'scoped','admin-1','TEST',?)").run(f.users.finance.id,new Date().toISOString());await assert.rejects(readWarehouseLedger(f.db,f.users.finance),/总部/);f.sqlite.exec("INSERT INTO system_maintenance(id,mode,expires_at,updated_at) VALUES('global','backup','2099-01-01T00:00:00.000Z','2026-12-01') ON CONFLICT(id) DO UPDATE SET mode='backup',expires_at=excluded.expires_at");await assert.rejects(call(f,f.users.admin,{action:'ownerCreate',code:'X',name:'X',kind:'company',evidence:'合同'}),/维护|备份|操作|guard/i);}finally{f.sqlite.close();}});
 
@@ -104,4 +113,86 @@ test('missing inventory with a pending mapping stays open before first approval'
   f.sqlite.exec("UPDATE qianyi_snapshots SET payload_json='[]',count=0 WHERE kind='inventory'");
   assert.ok((await warehouseLedgerChecks(f.db,f.users.admin)).some(c=>c.key==='warehouse-source:'+s.key&&c.sourceVersion.startsWith('missing:pending:')));
  }finally{f.sqlite.close();}
+});
+
+test('warehouse queues page all lots, distinguish identical SKUs and never broaden a missing target',()=>{
+ const sources=Array.from({length:1002},(_,i)=>({key:'QY:'+i,warehouseKey:'WH'+(i%2),state:'unmapped',sku:'SKU'+Math.floor(i/2)}));
+ const data={sources,lots:sources.map((r,i)=>({...r,id:String(i),lotCode:'Lot '+i})),owners:[],warehouses:[]};
+ const list=p=>warehouseWorklist(data,p);
+ assert.equal(list({tab:'sources',warehouse:'WH0',filter:'unmapped'}).total,501);
+ assert.equal(list({tab:'sources',warehouse:'WH1',filter:'unmapped',search:' sku500 '}).rows[0].key,'QY:1001');
+ assert.equal(list({tab:'lots',page:25}).rows[1].lotCode,'Lot 1001');
+ assert.equal(list({tab:'lots',page:30,search:'lot 1001'}).current,0);
+ const target=url=>warehouseTarget(new URL(url,'https://example.test').search);
+ assert.deepEqual(warehouseTarget('?page=warehouse-ledger&search='+encodeURIComponent('蓝&A+B #2')),{tab:'sources',entity:'',search:'蓝&A+B #2'});
+ const key='qianyi:["9","蓝&A+B #2"]';
+ assert.deepEqual(target(warehouseCaseLink('closure:warehouse-source:'+key)),{tab:'sources',entity:key});
+ assert.deepEqual(target(warehouseCaseLink('closure:warehouse-source:'+key,'missing:pending:V1')),{tab:'reviews',entity:'V1'});
+ assert.equal(warehouseCaseLink('closure:warehouse-source-issue:hash'),'');
+ assert.equal(list(target(warehouseLink('sources','missing'))).total,0);
+ assert.deepEqual(list(target(warehouseLink('sources','QY:988'))).rows,[sources[988]]);
+});
+
+test('closure links follow a warehouse source into independent review and block duplicate or out-of-date submissions',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());warehouses(f);
+ const o=await owner(f),s=await source(f),before=balance(f),read=()=>readWarehouseLedger(f.db,f.users.finance);
+ const target=async()=>{
+  const c=(await warehouseLedgerChecks(f.db,f.users.admin)).find(r=>r.key==='warehouse-source:'+s.key);
+  return c?warehouseTarget(new URL(c.sourceUrl,'https://example.test').search):null;
+ };
+ const first=warehouseWorklist(await read(),await target()).rows;
+ assert.equal(first.length,1);assert.equal(first[0].key,s.key);
+ const input={action:'mappingSubmit',sourceKey:s.key,fingerprint:s.fingerprint,mappingRevision:first[0].mappingRevision,
+  allocations:[allocation(s,o)],evidence:'核对合同及实物'};
+ const m=await call(f,f.users.admin,input);
+ assert.deepEqual(await target(),{tab:'reviews',entity:m.id});
+ await assert.rejects(call(f,f.users.supply,input),/已有待复核/);
+ const pending=await read();
+ assert.equal(warehouseWorklist(pending,{tab:'reviews',filter:'ready',search:'测试公司'}).rows[0].id,m.id);
+ assert.equal(warehouseWorklist(await readWarehouseLedger(f.db,f.users.admin),{tab:'reviews',filter:'ready'}).total,0);
+ await call(f,f.users.finance,{action:'mappingReview',id:m.id,decision:'approve',reason:'独立核验凭据'});
+ assert.equal(await target(),null);
+ await assert.rejects(call(f,f.users.supply,input),/归属版本已更新/);
+ const approved=await read();
+ assert.equal(warehouseWorklist(approved,{tab:'reviews',filter:'pending'}).total,0);
+ assert.equal(approved.lots.length,1);assert.equal(approved.sources.find(r=>r.key===s.key).mappingRevision,1);
+ assert.deepEqual(balance(f),before);
+});
+
+test('expired Qianyi mapping cannot be approved or counted ready until snapshot refresh; missing source keeps original link',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const snap=qianyi(f);snap();
+ const o=await owner(f),s=(await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='qianyi');
+ const m=await call(f,f.users.supply,{action:'mappingSubmit',sourceKey:s.key,fingerprint:s.fingerprint,
+  allocations:[{...allocation(s,o),warehouseKey:s.warehouseKey}],evidence:'仓单与合同'});
+ const read=()=>readWarehouseLedger(f.db,f.users.finance),approve=()=>call(f,f.users.finance,{action:'mappingReview',id:m.id,decision:'approve',reason:'已核验'});
+ f.sqlite.prepare('UPDATE qianyi_snapshots SET fetched_at=?').run(new Date(Date.now()-40*3600000).toISOString());
+ const d=await read();
+ assert.match(reviewBlock(d.mappings[0],d.actor),/快照已过期/);
+ assert.equal(warehouseWorklist(d,{tab:'reviews',filter:'pending'}).total,1);
+ assert.equal(warehouseWorklist(d,{tab:'reviews',filter:'ready'}).total,0);
+ await assert.rejects(approve(),/快照已过期/);
+ f.sqlite.exec("UPDATE qianyi_snapshots SET payload_json='[]',count=0 WHERE kind='inventory'");
+ const c=(await warehouseLedgerChecks(f.db,f.users.admin)).find(r=>r.key==='warehouse-source:'+s.key);
+ assert.equal(c.sourceUrl,warehouseLink('reviews',m.id));
+ assert.match(reviewBlock((await read()).mappings[0],d.actor),/未返回/);
+ await assert.rejects(approve(),/未返回/);
+ snap();
+ assert.equal(warehouseWorklist(await read(),{tab:'reviews',filter:'ready'}).total,1);
+ await approve();assert.equal((await read()).lots.length,1);
+});
+
+test('return handoff opens the exact receipt and leaves the inspection queue after QC',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());const receipt=await receiveLocal(f);
+ const c=(await warehouseLedgerChecks(f.db,f.users.admin)).find(r=>r.key==='warehouse-return:'+receipt.id);
+ assert.equal(c.sourceUrl,warehouseCaseLink('closure:'+c.key));
+ const d=await readWarehouseLedger(f.db,f.users.admin);
+ const target=warehouseTarget(new URL(c.sourceUrl,'https://example.test').search);
+ const [r]=warehouseWorklist(d,target).rows;
+ assert.equal(r.id,receipt.id);assert.equal(warehouseWorklist(d,{tab:'returns',filter:'inspection',search:'ID-TK主仓'}).total,1);
+ await call(f,f.users.admin,{action:'returnInspect',id:r.id,version:r.version,passed:r.qty,evidence:'签收验货'});
+ const after=await readWarehouseLedger(f.db,f.users.admin);
+ assert.equal(warehouseWorklist(after,target).rows[0].status,'completed');
+ assert.equal(warehouseWorklist(after,{tab:'returns',filter:'inspection'}).total,0);
+ assert.ok(!(await warehouseLedgerChecks(f.db,f.users.admin)).some(item=>item.key===c.key));
 });

@@ -14,6 +14,68 @@ export function salesDifferences(oldLines,newLines){
  }
  return [...totals.values()].filter(r=>r.before.qty!==r.after.qty||r.before.amount!==r.after.amount);
 }
+// Read-side routing only. Approval and association recheck the live source in their own transactions.
+export function dailyInbox(db,{batches,canRequest,at}){
+ const reviews=db.prepare(`SELECT p.*,u.name applicant FROM qianyi_daily_replacements p JOIN users u ON u.id=p.requested_by
+  WHERE p.status='pending' OR p.id IN (SELECT id FROM qianyi_daily_replacements WHERE status<>'pending' ORDER BY requested_at DESC LIMIT 1000)
+  ORDER BY (p.status='pending') DESC,p.requested_at DESC`).all();
+ const source=db.prepare("SELECT payload_json,fetched_at FROM qianyi_snapshots WHERE kind='daily' AND scope=?");
+ const reports=db.prepare(`SELECT id,inventory_effect,import_key,report_kind,reversed_at FROM sales_imports
+  WHERE business_date=? AND site=? AND channel=? AND (id=? OR (reversed_at IS NULL AND report_kind<>'cost'))`);
+ const through=db.prepare(`SELECT max(month) month FROM finance_period_events p WHERE status='closed'
+  AND revision=(SELECT MAX(x.revision) FROM finance_period_events x WHERE x.month=p.month)`).get().month;
+ const pending=new Map(),sources=new Map(),dates=new Set(),now=Date.parse(at);
+ const key=(date,site,channel)=>JSON.stringify([date,site,channel]);
+ function metadata({business_date:date,site,channel}){
+  // Read one snapshot per affected day. Do not parse the entire historical order archive on every visit.
+  if(!dates.has(date)){
+   dates.add(date);
+   const snap=source.get(date);
+   if(snap)for(const g of JSON.parse(snap.payload_json)){
+    if(g.date===date)sources.set(key(date,g.site,g.channel),{fingerprint:g.sourceFingerprint,lines:g.lines?.length,
+      stale:!(now-Date.parse(snap.fetched_at)<=86400000),issue:g.issues?.[0]});
+   }
+  }
+  const m=sources.get(key(date,site,channel)),out={date,site,channel,fingerprint:m?.fingerprint,lines:m?.lines};
+  if(through&&date.slice(0,7)<=through)return {...out,next:'resolve',reason:'账期已锁定，请财务核对关账记录'};
+  if(!m?.fingerprint||m.lines==null||m.stale){
+   const age=Date.parse(qianyiDate(new Date(at)))-Date.parse(date);
+   if(!(age>0&&age<=90*86400000))return {...out,next:'resolve',reason:'已超出可读取日期范围，请财务核对历史原单'};
+   return {...out,next:'refresh',reason:m?.stale?'源单已超过 24 小时':'缺完整源单'};
+  }
+  if(m.issue)return {...out,next:'resolve',reason:m.issue};
+  return out;
+ }
+ const dailyReplacements=reviews.map(({difference_json,...r})=>{
+  delete r.token;
+  const result={...r,difference:JSON.parse(difference_json)};
+  if(r.status==='pending'){
+   const m=metadata(r);
+   pending.set(key(r.business_date,r.site,r.channel),r.id);
+   if(m.next==='refresh')result.blocker=m.reason+'，请管理员重读该发货日';
+   else if(m.reason)result.blocker=m.reason;
+   else if(m.fingerprint!==r.fingerprint)result.blocker='源单已变化，请退回并由经办人重新比对';
+  }
+  return result;
+ });
+ const reviewCandidates=canRequest?batches.filter(b=>b.status==='review').map(b=>{
+  const m=metadata(b),requestId=pending.get(key(m.date,m.site,m.channel));
+  if(requestId)return {...m,requestId,next:m.next==='refresh'?'refresh':'pending'};
+  if(m.next)return m;
+  const entries=reports.all(m.date,m.site,m.channel,b.import_id??null),original=entries.find(r=>r.id===b.import_id);
+  const live=entries.filter(r=>!r.reversed_at);
+  if(live.length>1)return {...m,next:'resolve',reason:'同日有多份日报，请先核查重复来源'};
+  if(original?.inventory_effect==='external'&&original.import_key.startsWith('QIANYI:')){
+   if(live.some(r=>r.id!==original.id))return {...m,next:'resolve',reason:'同日另有有效日报，请先核查重复来源'};
+   return {...m,next:'compare'};
+  }
+  if(!live.length)return {...m,next:'resolve',reason:b.issue||'无有效日报，请核查源单'};
+  if(!['complete','zero'].includes(live[0].report_kind))return {...m,next:'resolve',reason:'请先核对已有日报的完整性'};
+  return {...m,next:'associate'};
+ }):[];
+ return {dailyReplacements,reviewCandidates};
+}
+
 export function dailyReviewService({db,settings,iso,groupHash,actor,running,audit,writeDaily}){
  function plan(p){
   const {date,site,channel}=p,s=settings(),at=iso();

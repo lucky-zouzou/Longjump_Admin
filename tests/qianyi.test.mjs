@@ -91,3 +91,17 @@ test('near-seven-day sync applies stock movements in chronological order',async(
  assert.deepEqual(f.sqlite.prepare('SELECT business_date FROM sales_imports ORDER BY rowid').all().map(r=>r.business_date),['2026-12-01','2026-12-02']);
  }finally{f.sqlite.close();}
 });
+
+test('仓库只读查询仅自动重试一次临时故障，权限拒绝和不完整分页不重试',async()=>{
+ for(const [status,attempts] of [[503,2],[429,2],[403,1],[401,1]]){
+  let n=0;
+  await assert.rejects(client(async()=>{n++;return new Response('Unavailable',{status});}).list('QUERY_INVENTORY_LOG_LIST'),e=>e.code==='HTTP_'+status);
+  assert.equal(n,attempts);
+ }
+ let attempts=0;
+ const c=client(async()=>{if(!attempts++)throw Error('timeout');return response({result:[{id:3}],total:1});});
+ assert.deepEqual(await c.list('QUERY_WAREHOUSE_LIST'),[{id:3}]);assert.equal(attempts,2);
+ attempts=0;
+ await assert.rejects(client(async()=>{attempts++;return response({result:[{}],total:2});}).list('QUERY_SIMPLE_LIST_INVENTORY_V2'),e=>e.code==='INCOMPLETE_PAGE');
+ assert.equal(attempts,1);
+});

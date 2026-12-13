@@ -20,3 +20,18 @@
 .wh-profile-legend summary { cursor:pointer; }
 .wh-portfolio table td:nth-child(n+3) { white-space:nowrap; font-variant-numeric:tabular-nums; }
 @media (max-width:950px) { .wh-profile-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+
+.wh-catalog .wh-stock-method{margin:0;color:var(--muted,#557169);font-size:13px}
+.wh-catalog .wh-stock-method summary,.wh-variants summary{cursor:pointer;width:fit-content}
+.wh-scope-tabs{display:flex;gap:clamp(14px,2vw,32px);overflow-x:auto;border-bottom:1px solid #dde5e1;margin-block-end:16px}
+.wh-scope-tabs button{appearance:none;font:inherit;cursor:pointer;white-space:nowrap;padding:10px 2px 11px;border:0;background:transparent;color:#576e68;border-bottom:2px solid transparent}
+.wh-scope-tabs button[aria-pressed=true]{border-color:currentColor;color:#196854;font-weight:650}
+.wh-scope-tabs button:hover{color:#135447}
+.wh-scope-tabs button:focus-visible{outline-offset:-2px}
+.wh-scope-tabs span{font-size:.88em;font-variant-numeric:tabular-nums;margin-inline-start:2px}
+.wh-scope-edit{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:12px 0}
+.wh-scope-edit .wh-field{flex:1 1 250px}
+.wh-variants{margin:12px 0;padding:12px 0;border-block:1px solid #dde5e1}
+.wh-variants .wh-check{padding:6px 0;flex-wrap:wrap}
+.wh-variants summary{color:#196854;font-weight:600}
+.wh-catalog .wh-stock-table{font-variant-numeric:tabular-nums}

@@ -1,0 +1,8 @@
+.st-shop-sources{margin-block:10px;font-size:12px;white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.st-shop-sources>div{margin-top:8px}
+.st-shop-sources ul{list-style:none;padding:0;margin:6px 0;max-height:22rem;overflow:auto;overscroll-behavior:contain}
+.st-shop-sources li{border-top:1px solid #e5ecea;padding:9px 4px;color:#475f65}
+.st-shop-sources li>div,.st-source-nav{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;justify-content:space-between}
+.st-shop-sources li>div:first-child{color:#667773;font-size:11px}
+.st-shop-sources li b{color:#203f3b}
+.st-shop-sources [role="alert"]{color:#aa3639}

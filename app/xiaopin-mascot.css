@@ -75,3 +75,10 @@
 @media(max-width:600px){
   .xiaopin-mascot{--figure-scale:1.04;--forward:172px;--lift:-8px;--wave-room:20px;width:86px;height:68px}
 }
+
+.reminder-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 0 14px;font-size:14px;color:#46635c}
+.reminder-filters :is(input,select,button){background:white;border:1px solid #cbd9d5;color:#29594d;border-radius:9px;padding:8px 12px;font:inherit;min-height:40px;width:auto;max-width:100%}
+.reminder-filters input{flex:1 1 210px;min-width:0}
+.reminder-filters button{cursor:pointer}
+.reminder-filters button[aria-pressed=true]{background:#276a5b;color:white}
+.reminder-filters button:hover{border-color:#39766a}

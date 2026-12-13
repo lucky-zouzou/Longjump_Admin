@@ -29,7 +29,7 @@ test('diagnosis reads do not write; owned followup is closed only by rechecking 
  await assert.rejects(readAssignedCase(f.db,f.users.supply,key),/授权/);
 });
 test('recheck only touches selected owned keys, cannot close unrelated ERP cases or hide read failure',async t=>{
- const f=setup(t);const r=await readClosureCenter(f.db,f.users.finance);assert.ok(r.items.some(c=>c.kind==='warehouse'));
+ const f=setup(t);const r=await readClosureCenter(f.db,f.users.finance,{tier:'maintenance'});assert.ok(r.items.some(c=>c.kind==='warehouse'));
  await assert.rejects(mutateClosureCenter(f.db,f.users.finance,{action:'refresh',version:r.version,keys:['source:unknown']}),/来源/);
  await assert.rejects(mutateClosureCenter(f.db,f.users.finance,{action:'refresh',version:r.version,keys:['closure:invented']}),/变化/);
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM reconciliation_cases').get().n,0);

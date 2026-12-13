@@ -295,3 +295,114 @@ test('two wholesale shipments of one SKU can be independently reviewed without E
   }
  }finally{f.sqlite.close();}
 });
+
+function stockJob(f,{logs=[remoteLog('QY-OUT-1')],inventory=[row(97)],shopError=false}={}){
+ const seen=[];
+ const client={list:async type=>{
+  seen.push(type);
+  if(type==='QUERY_WAREHOUSE_LIST')return [warehouse];
+  if(type==='QUERY_INVENTORY_LOG_LIST'){if(logs instanceof Error)throw logs;return logs;}
+  if(type==='QUERY_SIMPLE_LIST_INVENTORY_V2'){if(inventory instanceof Error)throw inventory;return inventory;}
+  if(type==='QUERY_SHOP_LIST'&&shopError)throw Object.assign(Error('shop query failed'),{code:'DENIED'});
+  throw Error('Stock-only refresh called an unrelated query');
+ }};
+ return {seen,service:createQianyiSync({db:f.sqlite,client,credentials:()=>null,now})};
+}
+test('仅刷新库存和出库，失败不丢占用，授权后重试精准匹配原单且不重复写销售',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();t.after(()=>f.sqlite.close());
+ f.stock.apply(f.users.admin);await outgoing(f);
+ const blocked=stockJob(f,{logs:Object.assign(Error('PRIVATE'),{code:'NO_PERMISSION'})});
+ await assert.rejects(blocked.service.sync(f.users.finance,{stockOnly:true}),e=>e.status===403);
+ assert.equal(blocked.seen.length,0);
+ await blocked.service.sync(f.users.admin,{stockOnly:true});
+ assert.deepEqual(blocked.seen,['QUERY_WAREHOUSE_LIST','QUERY_INVENTORY_LOG_LIST','QUERY_SIMPLE_LIST_INVENTORY_V2']);
+ const pending=blocked.service.status(f.users.admin).stock;
+ assert.equal(pending.logCode,'NO_PERMISSION');assert.doesNotMatch(pending.logError,/PRIVATE/);
+ assert.equal(pending.plan.outbound[0].status,'unmatched');
+ const pool=pending.plan.pools.find(p=>p.sku==='BAG-A');
+ assert.equal(pool.total,104);assert.equal(pool.quotaQty[0]+pool.quotaQty[1],93);
+ const {service}=stockJob(f);
+ await service.sync(f.users.admin,{stockOnly:true});await service.sync(f.users.admin,{stockOnly:true});
+ const done=service.status(f.users.admin).stock;
+ assert.equal(done.logCode,'');assert.equal(done.plan.outbound[0].status,'matched');assert.equal(done.plan.outbound[0].kind,'wholesale');
+ assert.equal(f.qty('TikTok')+f.qty('Shopee'),97);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM qianyi_outbound_claims').get().n,1);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM sales_imports').get().n,0);
+ assert.equal(f.sqlite.prepare('SELECT state FROM reconciliation_cases WHERE case_key=?').get(JSON.stringify(['stock','印尼','BAG-A'])).state,'resolved');
+});
+test('库存读取或校验失败不会单独发布新仓库、流水和游标，旧快照仍可追溯',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();t.after(()=>f.sqlite.close());
+ f.stock.apply(f.users.admin);await outgoing(f);
+ const original=f.stock.source().snapshot.run_id;
+ for(const inventory of [Object.assign(Error('disconnect'),{code:'NETWORK'}),[row(97),row(97)]]){
+  const {service}=stockJob(f,{inventory});
+  await service.sync(f.users.admin,{stockOnly:true});
+  const status=service.status(f.users.admin).stock;
+  assert.ok(status.inventoryError);
+  assert.equal(status.plan.runId,original);assert.equal(status.logRead,null);
+  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_inventory_logs').get().n,0);
+  assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_outbound_matches').get().n,0);
+  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM qianyi_stock_reads').get().n,1);
+ }
+});
+test('坏流水整批回滚但不阻止实物同步，店铺读取失败也保留库存刷新',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());f.stock.apply(f.users.admin);
+ const {service}=stockJob(f,{shopError:true,logs:[remoteLog('BILL-1'),remoteLog('BILL-2',2,{uniqueId:'LOG-2',inventoryAfter:500})]});
+ await service.sync(f.users.admin);
+ const data=service.status(f.users.admin);
+ assert.equal(data.stock.plan.pools.find(p=>p.sku==='BAG-A').total,104);
+ assert.match(data.stock.logError,/数量/);
+ assert.deepEqual(data.runs[0].summary.errors.map(e=>e.resource),['shops','inventoryLogs']);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM qianyi_inventory_logs').get().n,0);
+});
+test('未返回 SKU 只显示上次实物时间与历史量，从未读取的 SKU 不虚构历史零',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());f.stock.apply(f.users.admin);
+ const {service}=stockJob(f,{inventory:[],logs:[]});await service.sync(f.users.admin,{stockOnly:true});
+ const pending=service.status(f.users.admin).stock.plan.pools;
+ assert.deepEqual(pending.find(p=>p.sku==='BAG-A').history,{at:now().toISOString(),total:108});
+ assert.equal(pending.find(p=>p.sku==='BAG-B').history,null);
+ assert.ok(pending.every(p=>p.missing));
+});
+test('人工核单只处理选中 SKU，不代复查日报，失败读取的旧快照不能释放其他占用',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});const f=setup();t.after(()=>f.sqlite.close());
+ f.stock.apply(f.users.admin);f.move('线下发货',-3);f.move('线下发货',-4);
+ const {service}=stockJob(f,{logs:[]});await service.sync(f.users.admin,{stockOnly:true});
+ const {refreshCase}=await import('../server/erp-evidence.mjs');
+ const day='2026-12-01',key=JSON.stringify(['daily',day,'印尼','TikTok']);
+ f.sqlite.prepare("INSERT INTO qianyi_sales_batches VALUES(?,'印尼','TikTok',NULL,'fp','review','待核对',?)").run(day,now().toISOString());
+ refreshCase(f.sqlite,{key,kind:'daily',scope:{site:'印尼',channel:'TikTok',date:day},sourceVersion:'fp',issue:'待核对',at:now().toISOString()});
+ f.sqlite.prepare("UPDATE reconciliation_cases SET state='recheck' WHERE case_key=?").run(key);
+ const args=()=>{
+  const plan=service.status(f.users.admin).stock.plan;
+  const pool=plan.pools.find(p=>p.sku==='BAG-A');
+  return {token:plan.token,site:pool.site,sku:pool.sku,movementId:pool.pending[0].id,evidence:'QY-人工复核凭据'};
+ };
+ service.confirmStock(f.users.admin,args());
+ assert.equal(f.qty('TikTok')+f.qty('Shopee'),93);
+ assert.equal(f.sqlite.prepare('SELECT state FROM reconciliation_cases WHERE case_key=?').get(key).state,'recheck');
+ const {service:failed}=stockJob(f,{inventory:Error('read failure')});
+ await failed.sync(f.users.admin,{stockOnly:true});
+ assert.throws(()=>failed.confirmStock(f.users.admin,args()),/先刷新库存/);
+ assert.equal(f.qty('TikTok')+f.qty('Shopee'),93);
+});
+test('按需库存刷新只允许管理员同源发起，同步途中拒绝重复点击',async t=>{
+ const f=setup();t.after(()=>f.sqlite.close());
+ const {service}=stockJob(f);
+ const {createQianyiHandler}=await import('../server/qianyi-http.mjs');
+ const {Readable}=await import('node:stream');
+ const origin='https://test.example',handler=createQianyiHandler(service,origin);
+ async function call(actor,from=origin){
+  const req=Readable.from([JSON.stringify({action:'syncStock'})]);req.method='POST';req.headers={origin:from};
+  let code=0;await handler(req,{writeHead(s){code=s;},setHeader(){},end(){}},actor);return code;
+ }
+ assert.equal(await call(f.users.admin,'https://another.example'),403);
+ assert.equal(await call(f.users.finance),403);
+ const {promise,resolve}=Promise.withResolvers();
+ const held=createQianyiSync({db:f.sqlite,client:{list:async()=>promise},now});
+ const job=held.sync(f.users.admin,{stockOnly:true});
+ const state=await call(f.users.admin);resolve([]);await job;
+ assert.equal(state,409);
+ assert.equal(await call(f.users.admin),202);
+ while(service.status(f.users.admin).running)await new Promise(r=>setImmediate(r));
+ assert.equal(service.status(f.users.admin).runs[0].summary.stockOnly,true);
+});

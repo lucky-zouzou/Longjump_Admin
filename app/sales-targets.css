@@ -6,3 +6,26 @@
 .st-kpi>.st-bar+small{min-height:0;margin-top:8px}.st-data-note{font-size:11px;line-height:1.7;color:#7b6c50;background:#fff8ec;border:1px solid #f1e5cd;border-radius:8px;padding:10px 14px;margin:14px 0 0}.st-group-metrics b+small{margin-top:7px}
 
 .st-kpi>strong{font-size:min(31px,calc(280px / var(--st-digits,10)));white-space:nowrap;overflow-wrap:normal}@media(max-width:720px){.st-kpi>strong{font-size:min(24px,calc(215px / var(--st-digits,10)))}}
+
+.sales-targets .st-mode,.sales-targets .st-filter,.st-task-progress,.sales-targets .st-task-panel>.st-section-head{flex-wrap:wrap}
+.sales-targets .st-mode{margin:0 0 18px;gap:12px}
+.st-mode small{font-size:12px}
+.sales-targets .st-filter{align-items:flex-end;gap:10px}
+.st-filter .btn[aria-pressed=true]{background:#e7f4ef;border-color:#699889;color:#225d51}
+.sales-targets .st-scopes{font-size:12px;margin:5px 0;color:#5b726d}
+.st-scopes summary{cursor:pointer;white-space:nowrap}
+.st-scopes small{overflow-wrap:anywhere}
+.st-contribution .pc-order-link{font-size:12px;line-height:1.7;text-decoration:none}
+.st-contribution .pc-order-link:hover{text-decoration:underline}
+.st-task .st-tag{flex-shrink:0}
+.st-task h4,.personal-compass .pc-heading h3{overflow-wrap:anywhere}
+.sales-targets .st-contribution .st-table-wrap td{padding:14px 10px}
+.sales-targets .st-contribution .st-table-wrap th{padding:12px 10px}
+.st-table-wrap .st-quality{min-width:76px}
+.sales-targets .pc-heading label{min-width:0;max-width:100%}
+.sales-targets .pc-heading select{min-width:0;max-width:min(360px,100%)}
+.sales-targets .personal-compass .st-table-wrap table{min-width:680px}
+.sales-targets .st-editor select:disabled{opacity:1;background:#f2f6f4;color:#31564d}
+@media(max-width:720px){.sales-targets .st-filter label{min-width:calc(50% - 6px)}.st-task-progress{gap:8px}.st-mode .btn{width:100%}}
+.sales-targets .st-allocation{display:grid;gap:5px;margin:12px 0;font-size:12px;color:#4a6359}
+.sales-targets .st-allocation small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;font:inherit}

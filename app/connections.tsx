@@ -7,7 +7,7 @@ const names:Row={shop:'TikTok Shop',ads:'TikTok 广告'};
 const states:Row={connected:'已授权',expired:'需重新授权',error:'读取未完成',disconnected:'已断开',reconnect:'需重新授权',configuration:'配置待检查'};
 const regions:Row={MY:'马来西亚',ID:'印尼',TH:'泰国',VN:'越南',PH:'菲律宾'};
 const time=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'尚未读取';
-export default function Connections(){
+export default function Connections({initialBatchId='',stockSite=''}:{initialBatchId?:string;stockSite?:string}){
  const [data,setData]=useState<Row|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(''),[notice,setNotice]=useState(''),[detail,setDetail]=useState<Row|null>(null),[disconnect,setDisconnect]=useState<Row|null>(null),[setup,setSetup]=useState(false);
  useEffect(()=>{if(setup)document.querySelector('.cn-setup')?.scrollIntoView({behavior:'smooth',block:'start'});},[setup]);
  async function load(){const r=await fetch('/api/connections',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setData(d);}
@@ -24,7 +24,7 @@ export default function Connections(){
  async function showDetail(a:Row){setBusy(a.id);setError('');try{const r=await fetch('/api/connections?account='+encodeURIComponent(a.id),{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error(d.error);setDetail({...d,account:a});}catch(e){setError((e as Error).message);}finally{setBusy('');}}
  async function refresh(){setBusy('refresh');setError('');try{await load();}catch(e){setError((e as Error).message);}finally{setBusy('');}}
  return <div className="connections"><header className="cn-head"><div><h1>连接与授权</h1></div><button className="btn" disabled={!!busy} onClick={()=>void refresh()}>刷新状态</button></header>
-  <QianyiConnection manage/>
+  <QianyiConnection manage initialBatchId={!stockSite&&initialBatchId.startsWith("QIANYI:")?initialBatchId:""} stockSite={stockSite} stockSku={stockSite?initialBatchId:""}/>
   {error&&<p className="cn-alert" role="alert">{error}</p>}{notice&&<p className="cn-note" role="status">{notice}</p>}
   {!data?<p role="status">{error?'请检查服务后刷新重试。':'正在检查连接状态…'}</p>:<>
    <div className="cn-cards">{data.configuration.map((c:Row)=>{
