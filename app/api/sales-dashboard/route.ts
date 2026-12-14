@@ -10,7 +10,7 @@ export async function GET(request:Request){
     const report=await readSalesDashboard(database(),actor,params);
     if(actor.role==='工厂')return Response.json(report,{headers:{'Cache-Control':'no-store'}});
     const cny=params.fxMode==='financial'?await financialSalesSummary(database(),actor,report):convertSalesSummary(report,await loadSalesFx(database()));
-    return Response.json({...report,cny},{headers:{'Cache-Control':'no-store'}});
+    return Response.json({...report,amountTrace:undefined,cny},{headers:{'Cache-Control':'no-store'}});
   }catch(error){
     if(error instanceof HttpError||error instanceof SalesReportError)return Response.json({error:error.message},{status:error.status});
     if((error as {status?:number}).status)return Response.json({error:(error as Error).message},{status:(error as {status:number}).status});

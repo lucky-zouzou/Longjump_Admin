@@ -9,7 +9,7 @@ import SkuLabel from './sku-label';
 
 import {useEffect,useMemo,useState} from 'react';
 import {SalesTrend,RankingBars} from './sales-charts';
-import SalesCnySummary from './sales-cny-summary';
+import SalesCnySummary,{amountExportRows,amountExportSummary,type AmountRecord,type AmountSummary} from './sales-cny-summary';
 import {salesWindow,last7Filters,salesPeriodLabel} from '../lib/sales-window.mjs';
 import {SITE_CURRENCIES} from '../lib/sales-data.mjs';
 type Row={
@@ -19,12 +19,15 @@ type Row={
   rank?:number; sku?:string; name?:string; siteCount?:number; share?:number|null; records?:number;
   cnyRate?:number|null; revenueCny?:number|null; adCostCny?:number|null;
 };
-type Report={
+export type Report={
   filters:{from:string;to:string;site:string;channel:string;windows?:{site:string;start:string;end:string}[]};
   generatedAt:string;totalQty:number;skuCount:number;currencies:Row[];scopes:Row[];daily:Row[];skuRanking:Row[];
   quality?:{zeroRevenue:number;foreign:Row[];repeatedCosts:Row[]};
-  cny?:{mode:string;total:Row&{revenueComplete:boolean;costComplete:boolean};method:string;
-    fx:{effectiveAt:string;status:string;source:string;rates:Record<string,number>};scopes:Row[];rateVersions:object[]};
+  cny?:{mode:string;total:AmountSummary;method:string;
+    amountIssues?:AmountRecord[];recoveries?:AmountRecord[];
+    fx:{effectiveAt:string;status:string;source:string;rates:Record<string,number>};scopes:Row[];
+    sites:(AmountSummary&{site:string;rows:Row[]})[];closedMonths:string[];
+    rateVersions:{month:string;currency:string;id:string;rate:number;revision:number;frozen:boolean}[]};
 };
 const number=(n:unknown)=>Number(n||0).toLocaleString('zh-CN',{maximumFractionDigits:2});
 const money=(n:unknown)=>n==null?'未填报':number(n);
@@ -38,7 +41,7 @@ function ReportTable({rows,columns,empty='所选范围暂无数据'}:{rows:Row[]
   const [page,setPage]=useState(0);const pages=Math.max(1,Math.ceil(rows.length/10)),current=Math.min(page,pages-1);
   return <><div className="table-wrap"><table><thead><tr>{columns.map(c=><th key={c.label} className={c.numeric?'num':''}>{c.label}</th>)}</tr></thead><tbody>{rows.slice(current*10,current*10+10).map((r,i)=><tr key={i}>{columns.map(c=><td key={c.label} className={c.numeric?'num':''}>{c.render(r)}</td>)}</tr>)}{!rows.length&&<tr><td colSpan={columns.length}><div className="empty">{empty}</div></td></tr>}</tbody></table></div>{rows.length>10&&<div className="report-pagination"><span>共 {number(rows.length)} 条 · 第 {current+1}/{pages} 页</span><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>上一页</button><button className="btn" disabled={current===pages-1} onClick={()=>setPage(current+1)}>下一页</button></div>}</>;
 }
-export default function SalesDashboard({actor,refreshToken,initialMonth='',initialFxMode='financial',initialLast7=false}:{actor:Record<string,string>;refreshToken:unknown;initialMonth?:string;initialFxMode?:string;initialLast7?:boolean}){
+export default function SalesDashboard({actor,refreshToken,initialMonth='',initialFxMode=actor.role==='运营'?'reference':'financial',initialLast7=false}:{actor:Record<string,string>;refreshToken:unknown;initialMonth?:string;initialFxMode?:string;initialLast7?:boolean}){
   const validMonth=/^20\d{2}-(0[1-9]|1[0-2])$/.test(initialMonth),monthEnd=validMonth?new Date(Date.UTC(Number(initialMonth.slice(0,4)),Number(initialMonth.slice(5)),0)).toISOString().slice(0,10):today(),end=salesWindow(actor.site||'马来西亚').end;
   const [filters,setFilters]=useState(()=>{
     const site=actor.role==='运营'?actor.site:'';
@@ -83,7 +86,16 @@ export default function SalesDashboard({actor,refreshToken,initialMonth='',initi
     }else{
     add('统计口径',[{起始日期:report.filters.from,截止日期:report.filters.to,站点:report.filters.site||'全部可见站点',渠道:report.filters.channel||'全部可见渠道',总销量:report.totalQty,说明:'销量按SKU统计；广告费用按日期、站点、渠道归集，不推算SKU广告投入或投产比。原币分别统计，人民币汇总采用所选汇率口径；金额仅含已填报部分；旧估算价格不计销售额。渠道日总费用优先于同日SKU成本，不重复相加。'}]);
     add('全站SKU销量',report.skuRanking.map((r:Row)=>({排名:r.rank,SKU:r.sku,商品:r.name,销售总数量:r.qty,站点数:r.siteCount,销量占比:r.share})));
-    if(report.cny){const c=report.cny;add('人民币汇总',[{开始日期:report.filters.from,结束日期:report.filters.to,销量:c.total.qty,销售额CNY:c.total.revenueCny,销售额完整:c.total.revenueComplete?'是':'仅已知部分',广告费CNY:c.total.adCostCny,广告费完整:c.total.costComplete?'是':'仅已知部分',汇率更新时间:c.fx.effectiveAt||'不可用',汇率状态:c.fx.status,来源:c.fx.source,折算口径:c.method}]);add('人民币折算明细',c.scopes.map((r:Row)=>({站点:r.site,渠道:r.channel,原币:r.currency,销量:r.qty,原币销售额:r.revenue,原币广告费:r.adCost,人民币兑换率:r.cnyRate,销售额CNY:r.revenueCny,广告费CNY:r.adCostCny,缺销售额记录:r.revenueMissing,缺成本记录:r.costMissing})));if(c.mode==='financial')add('核定汇率',c.rateVersions);else add('参考汇率',report.currencies.map((r:Row)=>({币种:r.currency,一原币折合人民币:c.fx.rates[r.currency]?1/c.fx.rates[r.currency]:null,更新时间:c.fx.effectiveAt||'',来源:c.fx.source,状态:c.fx.status})));}
+    if(report.cny){
+      const c=report.cny;
+      const coverage=c.mode==='financial'?{}:amountExportSummary(c.total);
+      add('人民币汇总',[{开始日期:report.filters.from,结束日期:report.filters.to,销量:c.total.qty,销售额CNY:c.total.revenueCny,销售额完整:c.total.revenueComplete?'是':'仅已知部分',...coverage,广告费CNY:c.total.adCostCny,广告费完整:c.total.costComplete?'是':'仅已知部分',汇率更新时间:c.fx.effectiveAt||'不可用',汇率状态:c.fx.status,来源:c.fx.source,折算口径:c.method}]);
+      if(c.mode!=='financial'){
+        if(c.amountIssues?.length)add('销售金额待核',amountExportRows(c.amountIssues,false));
+        if(c.recoveries?.length)add('销售金额自动补齐',amountExportRows(c.recoveries,true));
+      }
+      add('人民币折算明细',c.scopes.map((r:Row)=>({站点:r.site,渠道:r.channel,原币:r.currency,销量:r.qty,原币销售额:r.revenue,原币广告费:r.adCost,人民币兑换率:r.cnyRate,销售额CNY:r.revenueCny,广告费CNY:r.adCostCny,缺销售额记录:r.revenueMissing,缺成本记录:r.costMissing})));if(c.mode==='financial')add('核定汇率',c.rateVersions);else add('参考汇率',report.currencies.map((r:Row)=>({币种:r.currency,一原币折合人民币:c.fx.rates[r.currency]?1/c.fx.rates[r.currency]:null,更新时间:c.fx.effectiveAt||'',来源:c.fx.source,状态:c.fx.status})));
+    }
     add('币种汇总',financialRows(report.currencies));add('站点渠道',financialRows(report.scopes));add('每日明细',financialRows(report.daily));
     }
     XLSX.writeFile(book,`销售看板_${report.filters.from}_${report.filters.to}.xlsx`);
@@ -111,7 +123,7 @@ export default function SalesDashboard({actor,refreshToken,initialMonth='',initi
         <Card label={`原币销量 · ${selected}`} value={`${number(financial?.qty)} 件`} note="仅当前原币记录，与下方金额范围一致"/>
         <Card label={`销售额 · ${selected==='UNKNOWN'?'币种未标':selected}`} value={money(financial?.revenue)} note={financial?.revenueMissing?`有 ${number(financial.revenueMissing)} 条未填报；这里只计已填报金额`:'按实际成交金额统计'}/>
         <Card label={`投放成本 · ${selected==='UNKNOWN'?'币种未标':selected}`} value={money(financial?.adCost)} note={financial?.costMissing?`有 ${number(financial.costMissing)} 条未填报；这里只计已填报成本`:financial?.crossCurrencyCostDays?'含跨币种店铺广告费，此处仅列当前币种金额':financial?.channelCostDays?`已使用 ${number(financial.channelCostDays)} 个渠道日的总费用`:'明确填写0才视为无投放'}/>
-        <Card label="成交均价" value={financial?.averagePrice!=null?`${money(financial.averagePrice)} ${selected}`:'资料不完整'} note="该币种销售额 ÷ 该币种销量"/>
+        <Card label="成交均价" value={financial?.averagePrice!=null?`${money(financial.averagePrice)} ${selected}`:financial?.revenueMissing?'金额待核':'—'} note={financial?.revenueMissing?`${number(financial.revenueMissing)} 条记录缺有效销售额`:'该币种销售额 ÷ 该币种销量'}/>
       </div>
       {financial&&(Boolean(financial.revenueMissing)||Boolean(financial.costMissing))&&<p className="notice warn">当前金额只包含已填报部分。广告总费用可按日期、站点和平台统一登记，不要求拆到每个SKU；未填费用不当作0。</p>}
       <div className="sales-visual-grid">
