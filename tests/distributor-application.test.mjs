@@ -96,3 +96,36 @@ test('hourly intake ceiling blocks new applications atomically and preserves con
   assert.equal((await post(f.db)).status,303);
  }finally{f.sqlite.close();}
 });
+
+test('partner application preserves shop choice and consent after an error, then acknowledges a pending lead without exposing details',async()=>{
+  const f=fixture();
+  try {
+    const page=await handleDistributorApplication(new Request(url),f.db);
+    assert.equal(page.status,200);
+    assert.match(page.headers.get('content-security-policy'),/form-action 'self'/);
+    const html=await page.text();
+    assert.match(html,/<form method="post" action="\/distributor\/apply"/);
+    assert.match(html,/href="\/distributor"/);
+    assert.match(html,/name="address"[^>]*required/);
+    assert.match(html,/value="Lainnya">Toko fisik \/ lainnya/);
+    const shop={...sample,channel:'Lainnya',account:'Toko Contoh',address:'Jl. Contoh 7'};
+    const invalid=await post(f.db,{...shop,phone:'zzz'});
+    assert.equal(invalid.status,400);
+    const retry=await invalid.text();
+    assert.match(retry,/role="alert"/);
+    assert.match(retry,/value="Lainnya" selected/);
+    assert.match(retry,/name="consent"[^>]*checked/);
+    assert.match(retry,/value="Jl\. Contoh 7"/);
+    assert.equal(count(f,'website_leads'),0);
+    const confirmation=await post(f.db,shop);
+    assert.equal(confirmation.status,303);
+    const lead=leadOf(f);
+    assert.equal(JSON.parse(lead.profile_json).address,shop.address);
+    assert.equal(lead.status,'new');
+    const destination=new URL(confirmation.headers.get('location'),origin);
+    const message=await (await handleDistributorApplication(new Request(destination),f.db)).text();
+    assert.match(message,/Pendaftaran diterima/);
+    assert.match(message,/Setelah disetujui/);
+    assert.doesNotMatch(message,/<form|Toko Contoh|081234567890|Jl\. Contoh/);
+  } finally {f.sqlite.close();}
+});
