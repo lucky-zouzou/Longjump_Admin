@@ -33,12 +33,30 @@ test("中印尼Excel所有数值逐格一致，客户姓名SKU备注不被词典
 
 // Render the actual TSX components with the real locale context, without a browser or server.
 function compileComponent(file,extra="",overrides={}){
-  const url=new URL(file,import.meta.url),require=createRequire(url),module={exports:{}};
+  const url=new URL(file,import.meta.url),require=createRequire(url),compiledModule={exports:{}};
   const source=readFileSync(url,"utf8")+extra;
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
-  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),module,module.exports);
-  return module.exports;
+  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
+  return compiledModule.exports;
 }
+test("网站询盘按负责人和角色打开对应操作，分销申请沿用独立入口",()=>{
+ const locale=compileComponent("../app/wholesale-language.tsx");
+ const ui=compileComponent("../app/website-leads.tsx","\nexport {LeadDetail};",{"./wholesale-language":locale});
+ const detail={id:"lead",source:"loongjump-website",external_id:"LJ-01",status:"new",business_kind:"wholesale",country:"印尼",
+  profile:{name:"Kirana",phone:"0810000000"},sourceData:{details:{items:[{name:"Tas",quantity:3}]},assignee:{}}};
+ const render=(role,language,patch,sourceMode="website")=>renderToStaticMarkup(
+  React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language,setLanguage:()=>{}}},
+   React.createElement(patch?ui.LeadDetail:ui.default,{actor:{role},sourceMode,data:{detail:{...detail,...patch},events:[],users:[],related:[],orders:[],customers:[]}})));
+ const pool=render("管理员","zh",{owner_id:"old",owner_active:0});
+ assert.match(pool,/保存负责人/);assert.match(pool,/Tas × 3/);assert.doesNotMatch(pool,/保存跟进/);
+ const staff=render("销售","id",{owner_id:"alice",owner_name:"Alice",owner_active:1});
+ assert.match(staff,/Simpan tindak lanjut/);assert.doesNotMatch(staff,/Penugasan|Simpan penanggung jawab/);
+ assert.match(render("管理员","zh",{customer_id:"c1",status:"converted"}),/创建线下出库申请/);
+ const list=render("销售","zh");assert.match(list,/到期跟进/);assert.doesNotMatch(list,/待分配|从左侧选择|分销申请/);
+ assert.match(render("管理员","zh"),/待分配/);
+ const app=render("管理员","id",null,"applications");
+ assert.match(app,/Salin tautan pendaftaran/);assert.match(app,/Menunggu tinjauan/);
+});
 test("所有线下表单和对账组件使用印尼语渲染，选项值保持业务编码",()=>{
   const locale=compileComponent("../app/wholesale-language.tsx"),ui=compileComponent("../app/wholesale.tsx","\nexport {CustomerForm,CreateOrder,OrderDetail,PendingOrderRevision,ShipmentForm,FinanceForm,ReturnForm,FinanceReconciliation,Dashboard,ConsignmentPanel};",{"./wholesale-language":locale});
   const o=order();o.financial=orderFinancials(o);const data={actor:{id:"admin1",role:"管理员"},customers:[{...o.customer,id:"c1",sales_user_id:"sales1"}],users:[{id:"supply1",role:"供应链",name:"Budi"}],skus:[{sku:"BAG-01",name:"Tote"}],stock:[]};
@@ -53,7 +71,7 @@ test("所有线下表单和对账组件使用印尼语渲染，选项值保持�
 });
 
 test("所有显式界面翻译键都有印尼语文案",()=>{
-  for(const file of ["../app/distributor-link.tsx","../app/wholesale-catalog.tsx","../app/wholesale-receipts.tsx","../app/wholesale.tsx","../app/control-tower.tsx","../app/wholesale-management-ui.tsx"]){const source=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  for(const file of ["../app/wholesale-transfer.tsx","../app/outbound-fields.tsx","../app/distributor-link.tsx","../app/wholesale-catalog.tsx","../app/wholesale-receipts.tsx","../app/wholesale.tsx","../app/control-tower.tsx","../app/wholesale-management-ui.tsx"]){const source=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     const walk=node=>{if(ts.isCallExpression(node)&&["t","shellT"].includes(node.expression.getText(source))&&node.arguments[0]&&ts.isStringLiteral(node.arguments[0]))assert.ok(Object.hasOwn(WHOLESALE_ID,node.arguments[0].text),node.arguments[0].text);ts.forEachChild(node,walk);};walk(source);
   }
 });
@@ -108,4 +126,79 @@ test('退回重提表单不继承已使用的特批编号，并明确重新核�
  const props={order:o,data:{actor:{id:'sales1',role:'销售'},users:[],skus:[{sku:'BAG-01'}]},busy:false,mutate:async()=>true,refresh:async()=>{},notice:()=>{}};
  const html=renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'zh',setLanguage:()=>{}}},React.createElement(ui.default,props)));
  assert.equal(initializedItems[0].priceRequestId,'');assert.equal(initializedItems[0].unitPrice,'100000');assert.equal(o.items[0].price_request_id,'used-special-price');assert.ok(html.includes('重提按当前报价重新审核'));
+});
+test('批发核定仓库选择提供印尼语与手动补录出库编号',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ const {ShipmentForm}=compileComponent('../app/wholesale.tsx','\nexport {ShipmentForm};',{'./wholesale-language':locale});
+ const outboundDirectory={enabled:true,warehouses:[{id:'1',name:'Jakarta Utara'}],aliases:[]};
+ const html=renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'id'}},React.createElement(ShipmentForm,{order:order(),data:{outboundDirectory},busy:false})));
+ assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+ assert.match(html,/<datalist[^>]*><option value="Jakarta Utara"/);assert.match(html,/Pilih gudang di Indonesia/);assert.match(html,/<option value="Jakarta Utara">Jakarta Utara/);
+ assert.match(html,/Nomor keluar Qianyi/);
+});
+
+test('直转审核限定其他客户同 SKU 余量，余量变化会阻止提交；台账显示订单去向',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ const {transferChoices,splitRemaining,OffsiteLedger,OffsiteReceipt}=compileComponent('../app/wholesale-transfer.tsx','',{'./wholesale-language':locale});
+ const o=order(),lot={returnId:'r1',customerId:'other',orderNo:'ORIGIN',sku:'BAG-01',qty:8,date:'2026-08-05',available:5,reserved:1,shipped:1,received:1,custodian:'Budi',location:'Jakarta',destinations:[{orderNo:'TARGET',shipped:1,remaining:1}]};
+ const lots=[lot,{...lot,returnId:'r2',customerId:o.customer_id},{...lot,returnId:'r3',sku:'OTHER'},{...lot,returnId:'r4',available:0}];
+ const selected={i1:{returnId:'r1',qty:'5'}};
+ const full=transferChoices(o.items,o.customer_id,lots,selected);
+ assert.deepEqual(full.rows[0].options,[lot]);assert.equal(full.needsStock,false);
+ assert.deepEqual(full.sources,[{itemId:'i1',returnId:'r1',qty:5}]);
+ assert.equal(transferChoices(o.items,o.customer_id,[{...lot,available:3}],selected).invalid,true);
+ const partial=transferChoices(o.items,o.customer_id,lots,{i1:{returnId:'r1',qty:'2'}});
+ assert.equal(partial.needsStock,true);assert.equal(partial.sources[0].qty,2);
+ const split=splitRemaining(o.items,[{itemId:'i1',remaining:2}]);
+ assert.equal(split.rows[0].warehouse,1);assert.equal(split.rows[0].direct,2);
+ const render=(Component,props)=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'id'}},React.createElement(Component,props)));
+ const ledger=render(OffsiteLedger,{lots:[lot]});assert.match(ledger,/ORIGIN/);assert.match(ledger,/TARGET/);assert.doesNotMatch(ledger,/[\u3400-\u9fff]/);
+ const receipt=render(OffsiteReceipt,{info:{...lot,canReceive:true}});assert.match(receipt,/max="5"/);assert.doesNotMatch(receipt,/[\u3400-\u9fff]/);
+ assert.doesNotMatch(render(OffsiteReceipt,{info:{...lot,canReceive:false}}),/<form/);
+ assert.doesNotMatch(render(OffsiteReceipt,{info:{...lot,available:0,canReceive:true}}),/<form/);
+});
+
+test('仓外退货与分批直转表单提交真实来源标记，不带仓库实收、千易单号与仓库',async()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ // Render the actual controls, drive their change handlers, then inspect the submitted payload.
+ const jsx=createRequire(import.meta.url)('react/jsx-runtime');
+ let controls=[],values=[],cursor=0;
+ const observe=fn=>(tag,props,...rest)=>{if(typeof tag==='string')controls.push({tag,...props});return fn(tag,props,...rest);};
+ const overrides={'./wholesale-language':locale,
+  'react/jsx-runtime':{...jsx,jsx:observe(jsx.jsx),jsxs:observe(jsx.jsxs)},
+  react:{...React,useState:initial=>{
+   const index=cursor++;
+   if(!(index in values))values[index]=typeof initial==='function'?initial():initial;
+   return [values[index],v=>{values[index]=typeof v==='function'?v(values[index]):v;}];
+  }}};
+ const ui=compileComponent('../app/wholesale.tsx','\nexport {ReturnForm,ShipmentForm};',overrides);
+ const o=order(),requests=[],props={order:o,data:{},busy:false,mutate:async(a,p)=>{requests.push({a,p});return true;}};
+ function render(component,language='zh'){
+  cursor=0;controls=[];
+  return renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language}},React.createElement(component,props)));
+ }
+ const get=(tag,text)=>controls.find(c=>c.tag===tag&&(!text||c.children===text));
+ const edit=(field,value)=>field.onChange({target:{value,checked:value}});
+ render(ui.ReturnForm);
+ get('button','仓外退货 · 待直转').onClick();
+ const id=render(ui.ReturnForm,'id');assert.doesNotMatch(id,/[\u3400-\u9fff]/);
+ assert.doesNotMatch(render(ui.ReturnForm),/仓库已经实际收回|确认退货入库/);
+ const inputs=()=>controls.filter(c=>c.tag==='input'&&!c.type);
+ edit(inputs()[0],'Jakarta');edit(inputs()[1],'Budi');edit(get('select'),'i1');
+ render(ui.ReturnForm);edit(inputs()[2],'TEST-PROOF');render(ui.ReturnForm);edit(inputs()[3],'TEST-RETURN');
+ edit(controls.find(c=>c.type==='checkbox'),true);
+ render(ui.ReturnForm);assert.equal(get('button','确认仓外退货').disabled,false);await get('form').onSubmit({preventDefault(){}});
+ const {a,p}=requests[0];assert.equal(a,'orderReturn');assert.equal(p.offsite,true);assert.equal(p.receivedConfirmed,false);
+ assert.equal(p.resellable,true);assert.equal(p.checked,true);assert.equal(p.custodian,'Budi');assert.equal(p.location,'Jakarta');assert.equal(p.proofRef,'TEST-PROOF');
+ values=[];o.workflow={warehouse:'Gudang'};o.transfers=[{itemId:'i1',remaining:2}];
+ const wh=render(ui.ShipmentForm);assert.match(wh,/实际发货仓库/);assert.match(wh,/剩余 1 件/);
+ get('button','仓外退货直转').onClick();values.length=1;
+ const direct=render(ui.ShipmentForm);assert.doesNotMatch(direct,/千易|实际发货仓库|扣库存/);assert.match(direct,/剩余 2 件/);
+ edit(inputs()[0],'Courier');render(ui.ShipmentForm);edit(inputs()[1],'TRACKING');render(ui.ShipmentForm);
+ edit(controls.find(c=>c.type==='checkbox'),true);
+ assert.doesNotMatch(render(ui.ShipmentForm,'id'),/[\u3400-\u9fff]/);
+ await get('form').onSubmit({preventDefault(){}});
+ const last=requests.at(-1);assert.equal(last.a,'orderShip');assert.equal(last.p.transfer,true);
+ assert.deepEqual(last.p.items,[{itemId:'i1',qty:2}]);assert.equal(last.p.trackingNo,'TRACKING');
+ assert.ok(!('warehouse' in last.p||'erpBillNumber' in last.p||'erpWarehouse' in last.p));
 });

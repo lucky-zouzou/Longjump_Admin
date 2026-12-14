@@ -1,7 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {classifyQianyiStock,qianyiSkuMatcher} from '../lib/qianyi-matching.mjs';
 import {qianyiDate} from '../lib/qianyi-model.mjs';
-import {outboundMatches} from './qianyi-outbound.mjs';
+import {adminDirectory,pinOutboundAlias} from './qianyi-outbound-refs.mjs';
+import {localOutbound,outboundMatches} from './qianyi-outbound.mjs';
 import {qianyiError} from './qianyi-client.mjs';
 export const qianyiCountries={ID:'印尼',MY:'马来西亚',TH:'泰国',VN:'越南',PH:'菲律宾'};
 const channels=['TikTok','Shopee'];
@@ -49,10 +50,13 @@ export function createQianyiStock({db,now=()=>new Date()}){
  function preview({readCursor,rules,allowStale=false,persistMatches=false}={}){
   const s=source({allowStale}),setting=one('SELECT * FROM qianyi_settings WHERE id=1'),catalog=all('SELECT sku,name FROM sku_settings');
   readCursor??=s.readCursor;
-  const matching=outboundMatches(db,{runId:s.snapshot.run_id,readCursor,startedAt:s.startedAt,at:now().toISOString(),persist:persistMatches});
   rules=rules||JSON.parse(setting.warehouse_rules_json);
   const excluded=new Set(JSON.parse(setting.excluded_skus_json)),included=s.inventory.filter(r=>!excluded.has(r.sku));
   const grouped=aggregateQianyiStock(s.warehouses,included,rules,catalog),old=all('SELECT * FROM qianyi_stock_pools'),map=new Map(old.map(p=>[key(p.site,p.sku),p]));
+  const canonical=qianyiSkuMatcher(catalog),seen=new Set(included.map(r=>key(String(r.warehouseId),canonical(r.sku).sku))),incomplete=new Set();
+  for(const r of all('SELECT * FROM qianyi_warehouse_stock_seen'))if(!seen.has(key(r.warehouse_id,r.sku))&&!excluded.has(r.sku))incomplete.add(key(r.site,r.sku));
+  const matching=outboundMatches(db,{runId:s.snapshot.run_id,readCursor,startedAt:s.startedAt,at:now().toISOString(),persist:persistMatches,
+   current:(warehouseId,site,sku)=>seen.has(key(warehouseId,sku))&&!incomplete.has(key(site,sku))});
   const balances=all("SELECT * FROM inventory_balances WHERE channel IN ('TikTok','Shopee')"),byBalance=new Map(balances.map(b=>[key(b.site,b.sku)+b.channel,b]));
   const moves=all('SELECT rowid cursor,* FROM inventory_movements ORDER BY rowid'),recent=new Date(now().getTime()-7*86400000).toISOString();
   const byShipment=new Map(matching.rows.flatMap(s=>s.movementIds.map(id=>[id,s])));
@@ -64,8 +68,6 @@ export function createQianyiStock({db,now=()=>new Date()}){
   }
   const byMoves=new Map();for(const m of moves){const k=key(m.site,m.sku);if(!byMoves.has(k))byMoves.set(k,[]);byMoves.get(k).push(m);}
   const periodStatus=new Map(all('SELECT month,status FROM finance_period_events ORDER BY revision').map(r=>[r.month,r.status]));
-  const canonical=qianyiSkuMatcher(catalog),seen=new Set(included.map(r=>key(String(r.warehouseId),canonical(r.sku).sku))),incomplete=new Set();
-  for(const r of all('SELECT * FROM qianyi_warehouse_stock_seen'))if(!seen.has(key(r.warehouse_id,r.sku))&&!excluded.has(r.sku))incomplete.add(key(r.site,r.sku));
   const pools=grouped.pools.filter(p=>!incomplete.has(key(p.site,p.sku))).map(p=>{
    const previous=map.get(key(p.site,p.sku)),local=channels.map(ch=>byBalance.get(key(p.site,p.sku)+ch)||{qty:0,reserved_qty:0,pending_shelf_qty:0,quarantine_qty:0}),relevant=(byMoves.get(key(p.site,p.sku))||[]).filter(m=>channels.includes(m.channel)),issues=[];
    if(periodStatus.get(qianyiDate(now(),p.site).slice(0,7))==='closed')issues.push('当前月份已关账，库存待财务复核');
@@ -117,6 +119,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
     const movement=only.movementId?pool.pending.find(m=>m.id===only.movementId):choices.size===1?pool.pending[0]:null;
     if(!movement||!token)throw qianyiError(409,'请刷新并选择一笔待核对的出入库单据');
     const match=docs.get(movement.id);
+    if(match)pinOutboundAlias(db,localOutbound(db).find(s=>s.key===match.shipmentKey));
     const confirmationId=randomUUID();
     db.prepare('INSERT INTO qianyi_stock_confirmations VALUES(?,?,?,?,?,?,?,?)').run(confirmationId,only.site,only.sku,p.runId,readCursor,evidence.trim().slice(0,1000),actor.id,at);
     db.prepare('INSERT INTO qianyi_outbound_reviews VALUES(?,?,?,?,?,?) ON CONFLICT(shipment_key,site,sku) DO UPDATE SET local_hash=excluded.local_hash,source_hash=excluded.source_hash,confirmation_id=excluded.confirmation_id')
@@ -155,7 +158,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const setting=one('SELECT * FROM qianyi_settings WHERE id=1'),warehouses=JSON.parse(one("SELECT payload_json FROM qianyi_snapshots WHERE kind='warehouses' AND scope='all'")?.payload_json||'[]').map(w=>({...w,site:qianyiCountries[w.country]||''}));
   const pools=all('SELECT * FROM qianyi_stock_pools ORDER BY status DESC,site,sku');
   let plan=null,error='';if(setting.stock_source==='qianyi')try{plan=preview({allowStale:true});}catch(e){error=e.status?e.message:'库存核对暂不可用';}
-  return {source:setting.stock_source,warehouses,rules:JSON.parse(setting.warehouse_rules_json),pools,plan,error};
+  return {source:setting.stock_source,directory:adminDirectory(db),warehouses,rules:JSON.parse(setting.warehouse_rules_json),pools,plan,error};
  }
  return {cursor,preview,apply,status,source};
 }

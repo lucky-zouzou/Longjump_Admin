@@ -8,7 +8,7 @@ import {useMediaQuery} from './interaction-feedback';
 
 type Task = {title:string;tab:string;detail?:string;level?:string;view?:string;month?:string;entity?:string};
 type Props = {areas:Record<string,unknown>[];actor:Record<string,unknown>;scope:string;visit:string;name:string;allowed:string[];tasks:Record<string,unknown>[];
-  ready:boolean;failed:boolean;go:(page:string,task:Task)=>boolean};
+  ready:boolean;failed:boolean;startCollapsed?:boolean;go:(page:string,task:Task)=>boolean};
 
 // The little carry handle and satchel match Xiaopin's existing mint-green face.
 function XiaopinMascot() {
@@ -27,7 +27,7 @@ function XiaopinMascot() {
   </span>;
 }
 
-export default function LoginTaskReminder({areas,actor,scope,visit,name,allowed,tasks,ready,failed,go}:Props) {
+export default function LoginTaskReminder({areas,actor,scope,visit,name,allowed,tasks,ready,failed,go,startCollapsed=false}:Props) {
   const mobile=useMediaQuery('(max-width:760px)'),[preview,setPreview]=useState<Task|null>(null);
   const [phase,setPhase]=useState<"closed"|"open"|"leaving">("closed");
   const reopenButton=useRef<HTMLButtonElement>(null);
@@ -36,7 +36,7 @@ export default function LoginTaskReminder({areas,actor,scope,visit,name,allowed,
   const focusOnOpen=useRef(false);
   const [showAll,setShowAll]=useState(false);
   useEffect(()=>{
-    if(!ready)return;
+    if(!ready||startCollapsed)return;
     let active=true;
     const offer=()=>{
       if(active && document.visibilityState==="visible" && claimReminder(scope,visit))setPhase("open");
@@ -49,7 +49,7 @@ export default function LoginTaskReminder({areas,actor,scope,visit,name,allowed,
     onVisible();
     document.addEventListener("visibilitychange",onVisible);
     return ()=>{active=false;document.removeEventListener("visibilitychange",onVisible);};
-  },[scope,visit,ready]);
+  },[scope,visit,ready,startCollapsed]);
 
   useEffect(()=>{
     if(phase==="open" && focusOnOpen.current){
