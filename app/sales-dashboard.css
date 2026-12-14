@@ -6,3 +6,28 @@
 }
 @media(min-width:541px) and (max-width:1100px){.sales-dashboard .cny-metrics .metric:last-child{grid-column:1 / -1}}
 @media(min-width:1500px){.sales-dashboard .sales-currency-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}}
+
+.sales-dashboard .cny-average { position:relative; }
+.sales-dashboard .cny-average.is-clickable:hover { border-color:var(--accent,#377e6b); }
+.sales-dashboard .cny-price-row,.sales-dashboard .cny-average .foot,.cny-trace-tools {
+ display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 14px;
+}
+.sales-dashboard .cny-price-row .value small { font-size:14px; color:var(--muted); font-weight:500; letter-spacing:0; }
+.sales-dashboard .cny-coverage { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.sales-dashboard .cny-coverage strong { color:#20685b; font-size:16px; margin-left:4px; }
+.sales-dashboard .cny-coverage div { margin-top:5px; border-radius:6px; height:5px; overflow:hidden; background:#f6dfbc; }
+.sales-dashboard .cny-coverage i { display:block; height:100%; background:#378370; }
+.sales-dashboard .cny-average button {
+ padding:0; background:none; border:0; font:inherit; font-weight:600; color:#20685b; cursor:pointer;
+}
+.sales-dashboard .cny-average button::after { content:""; position:absolute; inset:0; border-radius:16px; }
+.sales-dashboard .cny-average button:focus-visible::after { outline:2px solid #20685b; outline-offset:3px; }
+.sales-dashboard .cny-notes { display:flex; gap:6px 18px; flex-wrap:wrap; font-size:13px; color:#8d5518; }
+.sales-dashboard .cny-notes .cny-ad-note { color:var(--muted); }
+.sales-dashboard .cny-summary { grid-template-columns:minmax(0,1fr); }
+.sales-dashboard .cny-trace-tools { margin-bottom:14px; }
+.sales-dashboard .cny-trace-tools input { width:min(280px,100%); }
+.sales-dashboard .cny-trace-tools .chart-mode,.sales-dashboard .cny-trace-tools h4 { margin:0; }
+.sales-dashboard .cny-trace table { min-width:720px; }
+.sales-dashboard .cny-trace td:first-child { white-space:nowrap; }
+.sales-dashboard .cny-trace td:last-child,.sales-dashboard .cny-trace td:nth-child(2) { white-space:normal; overflow-wrap:anywhere; min-width:140px; }

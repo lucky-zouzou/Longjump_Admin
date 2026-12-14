@@ -1,3 +1,5 @@
+import {amountHistory} from './qianyi-amount-history.mjs';
+import {traceSalesAmounts} from './qianyi-sales-amounts.mjs';
 import {dailyInbox,dailyReviewService} from './qianyi-daily-review.mjs';
 import {persistDayEvidence,persistFinancialEvidence,refreshCase,evidenceHash} from './erp-evidence.mjs';
 import {createHash,randomUUID} from 'node:crypto';
@@ -102,6 +104,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    if(!shops.some(x=>x.active))throw qianyiError(409,'未找到五国在用 TikTok / Shopee 店铺','NO_SHOPS');
    db.exec('BEGIN IMMEDIATE');try{db.prepare('UPDATE qianyi_shops SET active=0').run();for(const x of shops)db.prepare('INSERT INTO qianyi_shops VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,site=excluded.site,channel=excluded.channel,currency=excluded.currency,active=excluded.active,auth_status=excluded.auth_status,seen_at=excluded.seen_at').run(x.id,x.name,x.site,x.channel,x.currency,x.active,x.auth_status,iso());db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
    const active=shops.filter(x=>x.active),ids=active.map(x=>Number(x.id));summary.counts.shops=active.length;
+   let amountWindow;
    await step('orders',async()=>{
     // Wide query avoids assuming the ERP server's string-date timezone. Filter actual epoch times per site below.
     const count=days===7?7:1,fromDay=shift(date,1-count);
@@ -122,6 +125,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
      const b=db.prepare('SELECT * FROM qianyi_sales_batches WHERE business_date=? AND site=? AND channel=?').get(g.date,g.site,g.channel);
      refreshCase(db,{key:JSON.stringify(['daily',g.date,g.site,g.channel]),kind:'daily',scope:{date:g.date,site:g.site,channel:g.channel},sourceVersion:groupHash(g),issue:b.status==='review'?b.issue:'',at:iso()});
     }
+    amountWindow={orders:rows,groups,match,fromDay};
    });
    const from=shift(date,-29),to=date;
    for(const channel of ['TikTok','Shopee'])await step(channel+'Settlement',async()=>{
@@ -131,6 +135,32 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     const rows=raw.map(sanitizeQianyiSettlement);db.exec('BEGIN IMMEDIATE');try{save('settlement',channel,from,to,rows,runId);persistFinancialEvidence(db,'settlement',rows,selected,runId,iso());db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}summary.counts[channel+'Settlement']=rows.length;
    });
    await step('returns',async()=>{const rows=(await c.list('QUERY_RETURN_ORDER_LIST',{shopIdList:ids,updateTimeFrom:from,updateTimeTo:to,withoutType:true})).map(sanitizeQianyiReturn);db.exec('BEGIN IMMEDIATE');try{save('returns','all',from,to,rows,runId);persistFinancialEvidence(db,'return',rows,active,runId,iso());db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}summary.counts.returns=rows.length;});
+   // This projection never invokes writeDaily. Re-read a single older day
+   // per scheduled sync, and only use complete order/return/transaction reads.
+   if(amountWindow&&s.import_enabled&&!summary.errors.some(e=>['orders','returns'].includes(e.resource))){
+    // A failed feed cannot supply evidence for its own platform, and must
+    // not prevent an independent shop on the other platform being checked.
+    const available=row=>!summary.errors.some(e=>e.resource===row.channel+'Settlement');
+    const amountShops=shops.filter(available);
+    amountWindow.groups=amountWindow.groups.filter(available);
+    const {match,fromDay}=amountWindow;
+    let history=null;
+    if(days===7)await step('amountHistory',async()=>{
+     history=await amountHistory({db,c,shops:amountShops,settings:s,fromDay,today:now(),match});
+    });
+    await step('salesAmounts',async()=>{
+     actor(u,true);
+     if(settings().version!==s.version)throw qianyiError(409,'同步配置已变更，金额核对已暂停');
+     db.exec('BEGIN IMMEDIATE');
+     try{
+      const result=traceSalesAmounts(db,{windows:history?[amountWindow,history]:[amountWindow],shops,match,runId,fromDay:s.start_date});
+      if(history)save('amount_scan',history.date,history.date,history.date,[],runId);
+      db.exec('COMMIT');
+      summary.counts.amountCheckedQty=result.qty;
+      summary.counts.amountRecoveredQty=result.recovered;
+     }catch(e){db.exec('ROLLBACK');throw e;}
+    });
+   }
    await step('products',async()=>{const rows=(await c.list('QUERY_SIMPLE_LIST_SKU')).map(x=>pick(x,['sku','title','type','enable','purchaseCost','purchaseCostUnit','price','priceUnit']));save('products','all',date,date,rows,runId);summary.counts.products=rows.length;});
    });
    await step('inventory',async()=>{
@@ -235,7 +265,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     rows:lines.map(l=>pick(l,['sku','currency','qty','amount','shopId'])),issues:g.issues.length?['源单待复核']:[]};
   }
   const daily=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all().map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(dailyScope).filter(g=>!managed||g.shopIds.length)}));
-  const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
+  const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\',\'amount_scan\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];
   const config=settings();
   const matching=admin?qianyiMatchingReport(db.prepare('SELECT sku FROM sku_settings').all(),JSON.parse(db.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='products' AND scope='all'").get()?.payload_json||'[]').filter(p=>!JSON.parse(config.excluded_skus_json).includes(p.sku)),daily):null;
