@@ -4,6 +4,7 @@ import {fixture,historicalWholesaleOrder} from './fixtures.mjs';
 import {manageStore,authenticateDistributor,distributorSession} from '../lib/distributor-accounts.mjs';
 import {readDistribution,mutateDistribution,distributionTasks} from '../lib/distribution-management.mjs';
 import {handleDistributor} from '../lib/distributor-http.mjs';
+import {handleDistributorApplication} from '../lib/distributor-application.mjs';
 import {manageDistributorLink,submitDistributorOrder} from '../lib/distributor-ordering.mjs';
 import {submitDistributorPayment,distributorPayments} from '../lib/distributor-payments.mjs';
 import {indonesiaDate} from '../lib/wholesale.mjs';
@@ -179,4 +180,22 @@ test('公开登录页可直接展示表单，有会话的商家仍由接口核�
  const token='a'.repeat(64),guest=await get('lj_session=internal'),present=await get('lj_distributor='+token);
  assert.match(await guest.text(),/data-guest="true"/);
  const html=await present.text();assert.match(html,/data-guest="false"/);assert.ok(!html.includes(token));assert.match(present.headers.get('cache-control'),/no-store/);
+});
+
+test('登录和申请使用同一套品牌资源，登录保留密码自动填充和独立的操作按钮',async()=>{
+ const response=await handleDistributor(new Request(root+'/distributor'),null);
+ const login=await response.text();
+ const application=await (await handleDistributorApplication(new Request(root+'/distributor/apply'),null)).text();
+ for(const path of ['/loong-jump-logo-black.png','/distributor-assets/mitra-720.webp','/distributor-assets/mitra-1248.webp','/distributor-assets/application.css']){
+  assert.ok(login.includes(path)&&application.includes(path),path);
+ }
+ assert.match(login,/href="\/distributor\/apply"/);
+ assert.match(application,/href="\/distributor"/);
+ assert.match(response.headers.get('content-security-policy'),/form-action 'none'/);
+ const form=login.match(/<form id="store-login"[^>]*>[\s\S]*?<\/form>/)[0];
+ assert.match(form,/name="username"[^>]*autocomplete="username"/);
+ assert.match(form,/name="password"[^>]*type="password"[^>]*autocomplete="current-password"/);
+ assert.equal(form.match(/type="submit"/g)?.length,1);
+ assert.match(form,/id="password-toggle" type="button"[^>]*aria-controls="store-password"/);
+ assert.match(form,/id="password-help" type="button"[^>]*aria-controls="activation-note"/);
 });
