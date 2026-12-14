@@ -8,24 +8,54 @@
   const store=new URLSearchParams(location.search).get('store');
   let initialWorkspace=null;
   const endpoint='/api/distributor'+(store?'?store='+encodeURIComponent(store):'');
+  byId('login-progress').hidden=false;
   function loginView(){
     document.body.className='portal-guest';byId('portal-access').hidden=false;byId('logout').hidden=true;byId('floating-sales').hidden=true;
     const activation=new URLSearchParams(location.hash.slice(1)),form=byId('store-login');
+    const submit=form.querySelector('button[type="submit"]'),password=form.elements.password;
+    const toggle=byId('password-toggle'),help=byId('password-help'),note=byId('activation-note');
+    byId('login-progress').hidden=true;
+    byId('materials-library').hidden=true;
+    form.hidden=false;
+    toggle.onclick=()=>{
+      const reveal=password.type==='password';
+      password.type=reveal?'text':'password';
+      toggle.setAttribute('aria-pressed',String(reveal));
+    };
+    help.onclick=()=>{
+      note.hidden=!note.hidden;
+      help.setAttribute('aria-expanded',String(!note.hidden));
+    };
     if(activation.has('activate')){
       form.elements.username.value=activation.get('username')||'';
-      form.elements.password.autocomplete='new-password';
-      byId('activation-note').textContent='Aktifkan akun dengan membuat kata sandi 12–128 karakter. Tautan ini hanya berlaku sekali selama 48 jam.';
-      form.querySelector('button').textContent='Aktifkan akun';byId('portal-access').querySelector('h2').textContent='Selamat bergabung!';
+      password.autocomplete='new-password';
+      password.placeholder='Buat kata sandi baru';
+      password.setAttribute('aria-describedby','activation-note');
+      byId('login-title').textContent='Aktifkan akun toko';
+      byId('login-intro').textContent='Buat kata sandi untuk masuk ke ruang mitra. Tautan ini hanya bisa digunakan sekali dalam 48 jam.';
+      byId('password-label').textContent='Kata sandi baru';
+      byId('login-action').textContent='Aktifkan akun';
+      help.hidden=byId('join-note').hidden=true;
+      note.textContent='Gunakan 12–128 karakter.';
+      note.hidden=false;
     }
     form.onsubmit=async event=>{
-      event.preventDefault();form.querySelector('button').disabled=true;
+      event.preventDefault();
+      if(submit.disabled)return;
+      submit.disabled=true;
+      notice('');
+      const action=byId('login-action'),label=action.textContent;
+      action.textContent='Memproses…';
       try{const r=await fetch('/api/distributor?auth=login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.elements.username.value,password:form.elements.password.value,activation:activation.get('activate')||''})});
-        const d=await r.json();if(!r.ok)throw Error(d.error);location.replace('/distributor?store='+encodeURIComponent(d.store));
-      }catch(e){notice(e.message);}finally{form.querySelector('button').disabled=false;}
+        const d=await r.json();
+        if(!r.ok){notice(d.error||'Silakan coba lagi.');return;}
+        location.replace('/distributor?store='+encodeURIComponent(d.store));
+      }catch{notice('Koneksi terputus. Silakan coba kembali.');}
+      finally{submit.disabled=false;action.textContent=label;}
     };
   }
   if(!validToken(token)){
-    if(location.hash.startsWith('#activate=')){notice('Selamat datang. Buat kata sandi untuk mengaktifkan toko Anda.');loginView();return;}
+    if(location.hash.startsWith('#activate=')){loginView();return;}
     if(document.body.dataset.guest==='true'){loginView();return;}
     const session=await fetch(endpoint,{credentials:'same-origin',cache:'no-store'}).catch(()=>null);
     if(session?.ok)initialWorkspace=await session.json();
@@ -236,7 +266,7 @@
     draw();
   }
   function showError(error){
-    if(error.status===401){
+    if(error.status===401||document.body.classList.contains('portal-guest')){
       byId('workspace').hidden=true;loginView();
       if(byId('product-dialog').open)byId('product-dialog').close();
       thumbnails.disconnect();listLife.abort();
