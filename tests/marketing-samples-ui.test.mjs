@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
-function compile(file,extra='',overrides={}){const url=new URL(file,import.meta.url),require=createRequire(url),m={exports:{}};const js=ts.transpileModule(readFileSync(url,'utf8')+extra,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;new Function('require','module','exports',js)(n=>n.endsWith('.css')?{}:overrides[n]??(['./interaction-feedback','./context-help','./distribution-order-progress','./distribution-flow-summary','./marketing-sample-preparation','./marketing-sample-mcn','./marketing-sample-items-import','./channel-stock-transfers','./table-import','./sku-label'].includes(n)?compile('../app/'+n.slice(2)+'.tsx','',overrides):require(n)),m,m.exports);return m.exports;}
+function compile(file,extra='',overrides={}){const url=new URL(file,import.meta.url),require=createRequire(url),m={exports:{}};const js=ts.transpileModule(readFileSync(url,'utf8')+extra,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;new Function('require','module','exports',js)(n=>n.endsWith('.css')?{}:overrides[n]??(['./outbound-fields','./interaction-feedback','./context-help','./distribution-order-progress','./distribution-flow-summary','./marketing-sample-preparation','./marketing-sample-mcn','./marketing-sample-items-import','./channel-stock-transfers','./table-import','./sku-label'].includes(n)?compile('../app/'+n.slice(2)+'.tsx','',overrides):require(n)),m,m.exports);return m.exports;}
 const locale=compile('../app/wholesale-language.tsx'),ui=compile('../app/marketing-samples.tsx','\nexport {SampleCreate,SampleDetail,SampleAction};',{'./wholesale-language':locale,'./workspace-hooks':{useDirtyGuard:()=>()=>true}});
 const render=(Component,props,language='id')=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language,setLanguage:()=>{}}},React.createElement(Component,props)));
 const actor={id:'bd',role:'达人BD',name:'Sari'},o={id:'s1',version:1,order_no:'ID-ABC123',roundNo:'BD-R1',creatorName:'Sari',shop:'Jakarta',status:'assigned',agreement_ref:'AGREEMENT-1',signed_on:'2026-11-24',recipient:{name:'Sari',phone:'0812',city:'Jakarta',address:'Jalan Mawar 1'},items:[{id:'i1',sku:'BAG-A',qty:4,shipped_qty:0,released_qty:0}],shipments:[],capabilities:{review:true,assign:true,ship:true,cancel:true,cost:true},events:[]};
@@ -51,4 +51,14 @@ const allocationUi=compile('../app/marketing-sample-allocation.tsx','',{'./whole
 test('finance allocation shows evidence, unknown costs, read-only admin/closed states and bilingual edit form',()=>{
  const value={month:'2026-11',revision:1,cutoff:'2026-11-27',throughDate:'2026-11-27',status:'partial',pendingCostCount:1,issues:[],rows:[{scopeId:'s1',shop:'TEST SHOP',operatorName:'TEST OPS',revenueMinor:30000,revenueCnyMinor:30000,currency:'CNY',share:1,sampleCnyMinor:500,freightCnyMinor:null,totalCnyMinor:null,evidence:'TEST REPORT'}],lines:[]},props={summary:{allocations:{months:[value]}},month:'2026-11',actor:{id:'f1',role:'财务'},closed:false,onSaved:async()=>{}};
  const zh=render(allocationUi.default,props,'zh');assert.match(zh,/核对店铺月销售额/);assert.match(zh,/待核/);assert.match(zh,/TEST REPORT/);assert.doesNotMatch(render(allocationUi.default,{...props,actor:{role:'管理员'}},'zh'),/核对店铺月销售额/);assert.doesNotMatch(render(allocationUi.default,{...props,closed:true},'zh'),/核对店铺月销售额/);assert.doesNotMatch(render(allocationUi.default,props),/[\u3400-\u9fff]/);assert.doesNotMatch(render(allocationUi.RevenueBasisEditor,{value,onSaved:async()=>{},close:()=>{}}),/[\u3400-\u9fff]/);
+});
+test('寄样登记自动选中千易仓库，切换语言保持真实仓名和仓库编号',()=>{
+ const outboundDirectory={enabled:true,warehouses:[{id:'7',name:'Jakarta Utara'}],aliases:[{warehouseId:'7',warehouse:'Jakarta Utara',alias:'Jakarta TikTok'}]};
+ const props={o:{...o,warehouse_id:'wh1'},data:{...data,outboundDirectory},mode:'ship',busy:false,act:async()=>true,close:()=>{}};
+ const html=render(ui.SampleAction,props);
+ assert.match(html,/Gudang Qianyi · Sudah sesuai/);
+ assert.match(html,/<option value="Jakarta Utara" selected="">Jakarta Utara/);
+ assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+ assert.match(render(ui.SampleAction,props,'zh'),/千易仓库 · 已匹配/);
+ assert.deepEqual(compile('../app/outbound-fields.tsx','',{'./wholesale-language':locale}).shipmentWarehouse(outboundDirectory,'Jakarta TikTok',''),{erpWarehouse:'Jakarta Utara',erpWarehouseId:'7'});
 });

@@ -70,6 +70,94 @@ test('sales isolation prevents guessing another lead, assignment, OEM confirmati
   await assert.rejects(change(f,f.users.sales2,leadId,'follow',{}),e=>e.status===404);
  }finally{f.sqlite.close();}
 });
+
+test('due follows the Jakarta calendar and excludes unscheduled, closed and converted leads',async t=>{
+ const f=fixture();try{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-13T17:01:00Z'));
+  const schedule=async (externalId,status,nextFollowUp,owner=f.users.sales)=>{
+   const {leadId}=await receiveWebsiteInquiry(f.db,sample({externalId}));
+   await assign(f,leadId,{ownerId:owner.id});
+   await change(f,owner,leadId,'follow',{profile:JSON.parse(row(f,leadId).profile_json),status,nextFollowUp,note:'核实跟进日期'});
+   return leadId;
+  };
+  const today=await schedule('TODAY','quoted','2026-12-14');
+  const late=await schedule('LATE','following','2026-12-12');
+  await schedule('TOMORROW','quoted','2026-12-15');
+  await schedule('CLOSED','closed','2026-12-10');
+  await schedule('NONE','following','');
+  await schedule('OTHER','following','2026-12-11',f.users.indonesia);
+  const converted=await schedule('CONVERTED','following','2026-12-01');
+  await complete(f,converted);await convert(f,converted);
+  const result=await readWebsiteLeads(f.db,f.users.sales,{queue:'due',id:today});
+  assert.equal(result.today,'2026-12-14');
+  assert.deepEqual(result.records.map(r=>r.id),[late,today]);
+  assert.equal(result.dueCount,2);assert.equal(result.total,2);
+  assert.equal('poolCount' in result,false);
+  assert.equal(result.detail.owner_active,1);assert.equal(result.detail.owner_name,f.users.sales.name);
+  const list=await readWebsiteLeads(f.db,f.users.admin,{listOnly:'1'});
+  assert.ok(list.records.length);assert.deepEqual(list.customers,[]);assert.deepEqual(list.users,[]);
+  const opened=await readWebsiteLeads(f.db,f.users.admin,{listOnly:'1',id:today});
+  assert.ok(opened.users.length&&opened.customers.length);
+  assert.equal('source_hash' in result.detail,false);
+  const ops=await readWebsiteLeads(f.db,f.users.indonesia,{queue:'due'});
+  assert.equal(ops.total,1);assert.equal(ops.records[0].external_id,'OTHER');
+  assert.equal((await readWebsiteLeads(f.db,f.users.admin,{queue:'due'})).total,3);
+  await assert.rejects(readWebsiteLeads(f.db,f.users.sales,{queue:'pool',status:'new'}),e=>e.status===403);
+  await assert.rejects(readWebsiteLeads(f.db,f.users.admin,{queue:'unknown'}),e=>e.status===400);
+ }finally{f.sqlite.close();}
+});
+
+test('status and work queues respect search, business, source and inactive owners across filters',async()=>{
+ const f=fixture();try{
+  const application='distributor-application',today=indonesiaDate();
+  const seed=async(externalId,status,owner=null,date=today,topic='Grosir',source='loongjump-website')=>{
+   const {leadId}=await receiveWebsiteInquiry(f.db,sample({externalId,source,details:{...sample().details,topic}}),source);
+   f.sqlite.prepare('UPDATE website_leads SET status=?,owner_id=?,next_follow_up=? WHERE id=?').run(status,owner,date,leadId);
+   return leadId;
+  };
+  const inactive=await seed('A-1','following',f.users.sales2.id);
+  await seed('A-2','following',f.users.sales.id);
+  await seed('A-3','following',null,null);
+  await seed('A-4','new');
+  await seed('B-1','following');
+  await seed('A-5','following',null,today,'OEM & Custom');
+  await seed('A-6','quoted',null,today,'Grosir',application);
+  f.sqlite.prepare('UPDATE users SET active=0 WHERE id=?').run(f.users.sales2.id);
+  const read=params=>readWebsiteLeads(f.db,f.users.admin,{source:'website',search:'A-',kind:'wholesale',...params});
+  const pool=await read({queue:'pool',status:'following'});
+  assert.deepEqual(pool.records.map(r=>r.external_id).sort(),['A-1','A-3']);
+  assert.deepEqual(pool.counts,[{status:'following',n:2},{status:'new',n:1}]);
+  assert.equal(pool.poolCount,2);assert.equal(pool.dueCount,2);
+  const due=await read({queue:'due',status:'following'});
+  assert.deepEqual(due.records.map(r=>r.external_id).sort(),['A-1','A-2']);
+  assert.equal(due.poolCount,2);assert.equal(due.dueCount,2);
+  const filtered=await read({queue:'pool',status:'new',id:inactive});
+  assert.equal(filtered.total,1);assert.equal(filtered.poolCount,1);assert.equal(filtered.dueCount,1);
+  assert.equal(filtered.detail.owner_active,0);assert.equal(filtered.detail.owner_name,f.users.sales2.name);
+  assert.equal((await read({status:'pool'})).total,3);
+  const applications=await read({source:application,queue:'due'});
+  assert.deepEqual(applications.counts,[{status:'quoted',n:1}]);assert.equal(applications.dueCount,1);assert.equal(applications.poolCount,1);
+  const empty=await read({queue:'due',status:'closed'});
+  assert.equal(empty.total,0);assert.equal(empty.pages,1);assert.equal(empty.dueCount,0);assert.equal(empty.poolCount,0);
+  assert.deepEqual(empty.counts,due.counts);
+ }finally{f.sqlite.close();}
+});
+
+test('queue counts cover the full result set and ordered pages do not overlap',async()=>{
+ const f=fixture();try{
+  for(let i=0;i<32;i++){
+   const {leadId}=await receiveWebsiteInquiry(f.db,sample({externalId:'PAGE-'+i}));
+   f.sqlite.prepare('UPDATE website_leads SET next_follow_up=? WHERE id=?').run(i<2?'2001-01-02':'2001-01-01',leadId);
+  }
+  const first=await readWebsiteLeads(f.db,f.users.admin,{queue:'due',page:1});
+  const last=await readWebsiteLeads(f.db,f.users.admin,{queue:'due',page:99});
+  assert.equal(first.records.length,30);assert.equal(last.records.length,2);
+  assert.equal(last.page,2);assert.equal(last.pages,2);assert.equal(last.total,32);
+  assert.deepEqual(last.counts,[{status:'new',n:32}]);assert.equal(last.dueCount,32);assert.equal(last.poolCount,32);
+  assert.deepEqual(last.records.map(r=>r.external_id).sort(),['PAGE-0','PAGE-1']);
+  assert.equal(new Set([...first.records,...last.records].map(r=>r.id)).size,32);
+ }finally{f.sqlite.close();}
+});
 test('incomplete contact data stays a lead; website updates preserve manually verified data and ownership',async()=>{
  const f=fixture();try{
   const {leadId}=await receiveWebsiteInquiry(f.db,sample());await assign(f,leadId);

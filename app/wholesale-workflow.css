@@ -1,1 +1,15 @@
 .wh-flow{margin:24px 0;padding:24px;border:1px solid #d6e3e4;border-radius:18px;background:#fafcfb}.wh-flow-heading{display:flex;gap:16px;align-items:center;color:#255b50}.wh-flow-heading strong{font-size:20px}.wh-flow-steps{list-style:none;display:flex;gap:20px;flex-wrap:wrap;margin:24px 0;padding:0}.wh-flow-steps li{display:flex;gap:8px;align-items:center;color:#526c70;font-size:14px}.wh-flow-steps li span{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#e5f0ed;color:#255b50}.wh-flow .wh-action-box{background:white}.wh-flow .wh-field textarea{min-height:76px}.wh-flow .wh-field input,.wh-flow .wh-field select{width:100%;min-width:0}.wh-flow .wh-grid{align-items:end}.wh-flow .wh-warning{color:#a13232}.wh-flow p{overflow-wrap:anywhere}.wh-flow summary{cursor:pointer;padding:8px 0}@media(max-width:640px){.wh-flow{padding:16px}.wh-flow-heading{display:block}.wh-flow-heading strong{display:block;margin-top:8px}.wh-flow-steps{gap:10px}}
+
+.wh-direct,.wh-offsite-ledger{margin:16px 0;padding:16px;background:#f0f7f4;border-radius:12px;color:#234c44;overflow-wrap:anywhere}
+.wh-direct-line{display:grid;grid-template-columns:minmax(0,1fr) minmax(7rem,9rem) auto;gap:12px;align-items:end;margin:10px 0}
+.wh-direct-line .wh-field{min-width:0}
+.wh-direct-line strong,.wh-direct-label,.wh-offsite-ledger strong{color:#176b57}
+.wh-direct-line strong{padding:10px 0;font-size:14px}
+.wh-dispatch-split{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.wh-dispatch-split .btn[aria-pressed=true]{background:#23675a;border-color:#23675a;color:white}
+.wh-offsite-ledger summary,.wh-direct-receipt summary{cursor:pointer;line-height:1.6}
+.wh-direct-receipt summary{color:#176b57;font-weight:600;margin-top:8px}
+.wh-direct-receipt form{display:grid;gap:10px;min-width:230px;white-space:normal;padding:10px 0}
+.wh-offsite-ledger input[type=search]{margin:12px 0;max-width:100%;width:350px}
+.wh-offsite-ledger .table-wrap{max-height:360px;overflow:auto}
+@media(max-width:700px){.wh-direct-line{grid-template-columns:minmax(0,1fr) auto}.wh-direct-line .wh-field:first-child{grid-column:1/-1}}
