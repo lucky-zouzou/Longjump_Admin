@@ -172,6 +172,64 @@ test('库存目录、核价、特批表单使用真实印尼语渲染，销售�
  for(const [C,props] of [[ui.PriceEditor,{product:{...product,costBasis:{unitCny:8,referenceUnitIdr:17250,basis:'purchase_freight'},variants:[{...product,sku:'TEST-B'}]},history:[]}],[ui.PriceRequestForm,{sku:'TEST-A'}],[ui.PriceDecision,{product,request:{id:'r',sku:'TEST-A',customer_name:'TEST',qty:2,requested_price:90000,requested_reason:'TEST'}}]])assert.ok(!/[\u3400-\u9fff]/.test(render(C,{...common,...props})));
 });
 
+test('中印尼销售目录只展示有效批发价，未发布、过期、停用和跨日失效仍可申请特批',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ const {default:Catalog}=compileComponent('../app/wholesale-catalog.tsx','',{'./wholesale-language':locale});
+ const valid={version:2,status:'published',standardPrice:149900,minimumPrice:137000,validUntil:'2099-12-31'};
+ const cases=[
+   ['TEST-VALID',valid],
+   ['TEST-LONG',{...valid,longTerm:true,validUntil:null}],
+   ['TEST-NEW',{version:0,status:'unpriced',standardPrice:null,minimumPrice:null,validUntil:null},'尚未发布批发价','Harga grosir belum diterbitkan'],
+   ['TEST-EXPIRED',{...valid,status:'expired',validUntil:'2020-01-01'},'报价已过期','Harga kedaluwarsa'],
+   ['TEST-WITHDRAWN',{...valid,status:'withdrawn'},'报价已停用','Harga dinonaktifkan'],
+   ['TEST-STALE',{...valid,validUntil:'2020-01-01'},'报价已过期','Harga kedaluwarsa']
+ ];
+ const products=cases.map(([sku,price])=>({sku,price,name:'Bag',active:true,onHand:1,reserved:0,available:1,pending:0,quarantine:0,stockStatus:'ready'}));
+ const data={actor:{id:'s',role:'销售'},catalog:{products,totals:{available:5,stocked:5,unverified:0,priced:1},requests:[],canManage:false,asOf:'2026-12-15T00:00:00Z'}};
+ for(const language of ['zh','id']){
+   const html=renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language}},React.createElement(Catalog,{data,busy:false})));
+   assert.ok(/<option\b[^>]*value="priced"/.test(html),'仅看有效报价');
+   assert.ok(html.includes(translateWholesale(language,'请联系财务核价')));
+   assert.ok(html.includes(translateWholesale(language,'有效至 {0}',[valid.validUntil])));
+   if(language==='id')assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+   const rows=html.match(/<tr\b[^>]*>.*?<\/tr>/gs)??[];
+   for(const [sku,,zh,id] of cases){
+     const row=rows.find(r=>r.includes(sku)),blocked=!['TEST-VALID','TEST-LONG'].includes(sku);
+     assert.ok(row,sku);
+     if(sku==='TEST-LONG')assert.ok(row.includes(translateWholesale(language,'长期有效')));
+     if(blocked){
+       assert.ok(row.includes(language==='id'?id:zh),sku);
+       assert.doesNotMatch(row,/IDR\s*[\d.,]+/,sku);
+     }else{
+       for(const amount of [valid.standardPrice,valid.minimumPrice])assert.ok(row.includes(wholesaleMoney(language,amount)),sku);
+     }
+     const checkbox=row.match(/<input\b[^>]*type="checkbox"[^>]*>/)?.[0];
+     assert.ok(checkbox,sku);
+     assert.equal(checkbox.includes('disabled'),blocked,sku);
+     for(const action of ['按报价申请出库','申请特批价格']){
+       const button=(row.match(/<button\b[^>]*>.*?<\/button>/gs)??[]).find(b=>b.includes(translateWholesale(language,action)));
+       assert.ok(button,sku+' '+action);
+       assert.equal(button.includes('disabled'),blocked&&action==='按报价申请出库',sku+' '+action);
+     }
+   }
+ }
+});
+
+test('有货无有效报价入口仅向核价人汇总可接单库存，覆盖目录外商品，不把缺库存或正常报价算入',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ const {default:Catalog}=compileComponent('../app/wholesale-catalog.tsx','',{'./wholesale-language':locale});
+ const unpriced={version:0,status:'unpriced'},expired={version:1,status:'expired',validUntil:'2020-01-01'};
+ const current={version:1,status:'published',standardPrice:149900,minimumPrice:137000,longTerm:true};
+ const products=[[1,unpriced],[2,expired],[null,unpriced],[0,expired],[4,current]].map(([available,price],i)=>({
+   sku:'TEST-'+i,price,active:i===4,name:'Bag',available,stockStatus:available===null?'unknown':'ready'
+ }));
+ const render=canManage=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'id'}},
+   React.createElement(Catalog,{data:{actor:{id:'u',role:canManage?'财务':'销售'},catalog:{products,totals:{},requests:[],canManage}}})));
+ const link=translateWholesale('id','有货无有效报价')+' · 2 SKU';
+ assert.ok(render(true).includes(link));
+ assert.ok(!render(false).includes(link));
+});
+
 test("新版印尼流程各岗位操作完整双语，正式指令与付款确认单分开",()=>{
  const locale=compileComponent("../app/wholesale-language.tsx"),ui=compileComponent("../app/wholesale-workflow.tsx","",{"./wholesale-language":locale});
  const o=order();o.approved_at="2026-08-01T00:00:00Z";o.workflow={mode:"credit",phase:"supply_review",contractReference:"TEST-CONTRACT",releaseReason:"",releaseInstruction:{no:"ID-123456-OUT-01"}};o.capabilities={review:true,customerConfirm:true,release:true,assignWarehouse:true,pack:true,returnToSales:true,resubmit:true};

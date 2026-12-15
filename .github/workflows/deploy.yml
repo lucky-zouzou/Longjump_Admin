@@ -180,6 +180,21 @@ jobs:
           cat "$RUNNER_TEMP/business-readiness.json" >> "$GITHUB_STEP_SUMMARY"
           printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
 
+      # Only the requested Dec 15 release from the verified baseline, never a routine deploy.
+      - name: Renew December 6 wholesale prices at their original amounts
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event.before == '65dc544b9fb8530085fe0da36229bfbd18b8929e' &&
+          contains(github.event.head_commit.message, 'renew-wholesale-20261215')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for mode in preview apply; do
+            ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+              "docker exec loong-jump-v17-app-1 node scripts/renew-wholesale-20261215.mjs --$mode ${{ github.sha }} ${{ github.run_attempt }}" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
       - name: Clean up old release images
         run: |
           ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \

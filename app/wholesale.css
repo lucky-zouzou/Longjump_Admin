@@ -50,8 +50,13 @@
 .wh-quote-product .sku-label{min-width:180px;line-height:1.4}
 .wh-quote-product .sku-photo,.wh-quote-product .sku-photo img{width:54px;height:54px}
 .wh-quote-product .sku-photo{flex-basis:54px}
+.wh-catalog .wh-price-link{justify-self:start;max-width:100%;border:0;background:none;padding:6px 0;cursor:pointer;font:inherit;font-size:14px;color:#166453;text-align:start;text-decoration:underline;text-underline-offset:4px}
+.wh-price-mobile{display:none}
+.wh-stock-table .wh-price-reason{color:#91470a;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.wh-price-values small span{white-space:nowrap}
 @media(min-width:761px){
-  .wh-catalog .wh-stock-table td:nth-child(5) strong,.wh-catalog .wh-stock-table td:nth-child(6){white-space:nowrap}
+  .wh-catalog .wh-price-values strong,.wh-catalog .wh-stock-table td.wh-catalog-validity{white-space:nowrap}
+  .wh-stock-table .wh-catalog-price{min-width:145px}
 }
 @media(max-width:760px){
   .wh-quote-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:8px}
@@ -59,4 +64,18 @@
   .wh-catalog .wh-stock-table .wh-quote-selected{background:#eef8f4;border-color:#74ab9e}
   .wh-quote-product .sku-label{min-width:0}
   .wh-quote-product>strong{min-width:0}
+  .wh-catalog-tools select{max-width:100%}
+  .wh-catalog .wh-stock-table td.wh-catalog-price{grid-area:2 / 1 / 3 / -1;padding:12px 14px;background:#f0f7f4;border-radius:9px;line-height:1.4}
+  .wh-catalog .wh-stock-table td.wh-catalog-price:has(.wh-price-reason){background:#fff7e9}
+  .wh-catalog .wh-stock-table td.wh-catalog-validity{display:none}
+  .wh-price-values{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 12px}
+  .wh-price-values>div,.wh-price-values small{min-width:0}
+  .wh-stock-table .wh-price-mobile,.wh-catalog .wh-price-values small{display:block;color:#526960;font-size:12px;margin:0}
+  .wh-price-values strong,.wh-price-values small span{display:block;white-space:normal;margin-top:3px}
+  .wh-price-values strong{color:#104f43;font-size:clamp(19px,5vw,23px);line-height:1.25}
+  .wh-price-values small span{font-size:15px;font-weight:600;color:#344e46}
+  .wh-stock-table .wh-price-date{margin-top:6px}
+  .wh-catalog .wh-stock-table td.wh-catalog-available{grid-area:3 / 1 / 4 / -1;display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .wh-catalog .wh-stock-table td.wh-catalog-available:before{margin:0;font-size:13px}
+  .wh-catalog-row-actions .btn{white-space:normal;overflow-wrap:anywhere;min-width:0}
 }
