@@ -5,7 +5,7 @@ import {answerEmployee,assistantHome,employeeModel,reserveAssistantCall} from '.
 import {employeeActionCounts} from '../lib/business-actions.mjs';
 import {wakeQuestion} from '../lib/employee-wake.mjs';
 import {guidesFor} from '../lib/employee-guides.mjs';
-import {NAVIGATION_BY_ROLE} from '../lib/permissions.mjs';
+import {NAVIGATION_BY_ROLE,navigationForActor} from '../lib/permissions.mjs';
 
 const actor=(role='运营',site='印尼',channel='TikTok')=>({id:role+'-fixture',role,site,channel});
 const requestFor=choice=>async()=>Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(choice)}]}]});
@@ -16,8 +16,9 @@ test('小品同学 only wakes on the leading name, accepts Chinese punctuation a
   for(const query of ['库存','哪里找到小品同学','小品',''])assert.equal(wakeQuestion(query),null);
 });
 test('every staff role has an accessible starter and only navigable workspaces',()=>{
-  for(const [role,nav] of Object.entries(NAVIGATION_BY_ROLE)) {
+  for(const role of Object.keys(NAVIGATION_BY_ROLE)) {
     const a=actor(role);
+    const nav=navigationForActor(a);
     assert.ok(assistantHome(a).guides.length);
     for(const g of guidesFor(a))assert.ok(nav.includes(g.page));
   }
@@ -77,7 +78,8 @@ test('model uses Responses and only sees the allowed handbook; selected step is 
     assert.equal(url,'https://api.openai.com/v1/responses');
     assert.equal(init.headers.authorization,'Bearer fixture-only');
     const body=JSON.parse(init.body);
-    assert.equal(body.model,'gpt-5.4-mini');assert.equal(body.store,false);
+    assert.equal(body.model,'gpt-6.2-sol');assert.equal(body.store,false);
+    assert.equal(body.reasoning.effort,'low');assert.ok(body.max_output_tokens>=1024);
     assert.equal(body.text.format.strict,true);assert.equal(body.tools,undefined);
     assert.ok(!init.body.includes(a.email)&&!init.body.includes('finance-day'));
     const context=JSON.parse(body.input);
@@ -85,7 +87,7 @@ test('model uses Responses and only sees the allowed handbook; selected step is 
     return requestFor({id:'studio',intent:'step',step:2})();
   };
   const result=await answerEmployee(a,{question:'怎么交片？',page:'cost-profit',previous:'finance-day'},{apiKey:'fixture-only',request});
-  assert.equal(result.source,'openai');assert.equal(result.answer,result.guide.steps[1]);assert.equal(employeeModel,'gpt-5.4-mini');
+  assert.equal(result.source,'openai');assert.equal(result.answer,result.guide.steps[1]);assert.equal(employeeModel,'gpt-6.2-sol');
 });
 test('model failures, invalid guide or nonexistent step fall back to verified role instructions',async()=>{
   for(const request of [requestFor({id:'finance-day',intent:'steps',step:0}),requestFor({id:'studio',intent:'step',step:4}),async()=>new Response('',{status:429}),async()=>Response.json({status:'incomplete'})]){

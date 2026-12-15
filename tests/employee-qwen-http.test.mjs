@@ -50,6 +50,13 @@ test('千问HTTP：读取服务端配置，忽略客户端模型和密钥，缺�
     assert.match(about.answer,/先用本地岗位手册/);assert.match(about.answer,/千问/);assert.doesNotMatch(about.answer,/GPT|untrusted|fixture/);
     const daily=await post({question:'昨天销售怎么样？',mode:'internal'});
     assert.equal(daily.source,'ledger');assert.match(daily.answer,/没有收到销售数据/);
+    const step=await post({question:'上一步',previous:'finance-closure',previousStep:5,mode:'internal'});
+    assert.equal(step.step,4);
+    for(const invalid of [{wholesaleSku:'BAG-A\nBAG-B'},{previousStep:-1},{previousStep:999}]){
+      const r=await fetch(origin+'/api/employee-assistant',{method:'POST',headers:{origin,cookie,'content-type':'application/json'},
+        body:JSON.stringify({question:'有效期呢',...invalid})});
+      assert.equal(r.status,400);
+    }
   }finally{
     if(child.exitCode===null){const stopped=once(child,'exit');child.kill();await stopped;}
     rmSync(root,{recursive:true,force:true});

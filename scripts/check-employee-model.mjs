@@ -27,7 +27,7 @@ async function main(){
 }
 main().catch(error=>{
   // Allow only our known error codes; upstream bodies and environment never appear here.
-  const safe=['invalid_arguments','invalid_model_provider','invalid_model','invalid_qwen_model','invalid_qwen_endpoint','model_not_configured','project_quota','model_unavailable','incomplete','unexpected_selection','public_search_unverified'];
+  const safe=['invalid_arguments','invalid_model_provider','invalid_model','invalid_qwen_model','invalid_qwen_endpoint','model_not_configured','project_quota','model_access','model_unavailable','incomplete','unexpected_selection','public_search_unverified'];
   console.error('未通过：'+(safe.includes(error.message)?error.message:'request_or_response_failed'));
   process.exitCode=1;
 });

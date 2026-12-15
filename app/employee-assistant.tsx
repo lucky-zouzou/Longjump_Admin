@@ -14,13 +14,80 @@ type DecisionContext={month:string;channel:string;site:string;metric:string;orde
 type SalesContext={range:string;sites:string[];channel:string;compare:string;from?:string;to?:string};
 type PlanContext={site:string;channel:string;month:string};
 type ProductionContext={site:string;channel:string;sku:string};
-type Answer={salesContext?:SalesContext;learnable?:boolean;personalMatch?:boolean;planContext?:PlanContext;brief?:{period:string;details:string[]};productionContext?:ProductionContext;decisionContext?:DecisionContext;ledger?:{page:string;label:string;view?:string;month?:string;entity?:string}|null;questions?:string[];topic?:Topic;saved?:boolean;verifiedAt?:string;citations?:Citation[];choices?:Entry[];step?:number;answer:string;notice:string;source:string;intent:string;guide:(Entry & {steps:string[];next:string;page:string;view?:string})|null};
+type Answer={wholesaleSku?:string;salesContext?:SalesContext;learnable?:boolean;personalMatch?:boolean;planContext?:PlanContext;brief?:{period:string;details:string[]};productionContext?:ProductionContext;decisionContext?:DecisionContext;ledger?:{page:string;label:string;view?:string;month?:string;entity?:string}|null;questions?:string[];topic?:Topic;saved?:boolean;verifiedAt?:string;citations?:Citation[];choices?:Entry[];step?:number;answer:string;notice:string;source:string;intent:string;guide:(Entry & {steps:string[];next:string;page:string;view?:string;bahasaSummary?:string})|null};
 type Turn={id:string;question:string;reply:Answer;encouragement:string};
-type AskOptions={salesContext?:SalesContext;planContext?:PlanContext;productionContext?:ProductionContext;decisionContext?:DecisionContext;previous?:string;previousStep?:number;guideId?:string;mode?:Mode;knowledgeId?:string};
+type AskOptions={wholesaleSku?:string;salesContext?:SalesContext;planContext?:PlanContext;productionContext?:ProductionContext;decisionContext?:DecisionContext;previous?:string;previousStep?:number;guideId?:string;mode?:Mode;knowledgeId?:string};
 const sources:Record<string,string>={'learned-guide':'学过的问法 · 岗位手册','ledger':'业务台账','conversation':'小品同学','unavailable':'小品同学','knowledge':'公司知识库','openai':'模型匹配 · 岗位手册','qwen':'千问匹配 · 岗位手册','public-data':'公开数据源','public-web':'公开网页检索','public-unavailable':'外部资料查询'};
 function currentStep(reply?:Answer){
   if(reply?.intent!=='step'||!reply.guide)return 0;
   return reply.step??reply.guide.steps.indexOf(reply.answer)+1;
+}
+
+type Starter={question:string;icon:string;guideId?:string};
+function starters(home:Home,page:string) {
+  const {role,guides}=home;
+  const can=(id:string)=>guides.some(g=>g.id===id);
+  const items:Starter[]=[];
+  function add(question:string,icon:string,guideId?:string) {
+    if(!items.some(q=>q.question===question||guideId&&q.guideId===guideId))items.push({question,icon,guideId});
+  }
+  const finance=role==='财务'&&can('finance-close');
+  const sales=finance||['管理员','运营主管','运营'].includes(role);
+  const plan=['管理员','供应链','运营','运营主管'].includes(role);
+  const planningPage=['monthly','fulfillment','approval','suggestions','production-tracking','batches'].includes(page);
+  const progress=()=>add('本月备货计划到哪一步了？','monthly');
+  const yesterday=()=>add('昨天销售怎么样？','sales');
+  const balance=()=>add('这个月离目标还差多少？','sales-targets');
+  const unpriced=()=>add('有哪些有货但未核价的商品？','wholesale');
+  if(page==='wholesale'&&can('id-price-guide')){
+    unpriced();
+    if(can('id-quote-export'))add('客户报价怎么带上商品主图？',page,'id-quote-export');
+    if(can('id-office-return'))add('办公室退货怎么转给另一位客户？',page,'id-office-return');
+    add('手机上看不到批发价怎么办？',page,'id-price-guide');
+  }
+  if(planningPage&&plan)progress();
+  if(page==='sales-targets'&&sales)balance();
+  if(page==='sales'&&sales)yesterday();
+  const financePage=['finance-sales','finance-workbench','cost-profit'].includes(page);
+  if((finance&&page==='overview')||(finance||role==='管理员')&&financePage){
+    add('本月到账多少？','finance-sales');
+    add('下周到期应付有哪些？','cost-profit');
+  }
+  // Page guides are permission-filtered by the server. Keep diagnostics and daily routines in the library.
+  if(page!=='overview')for(const g of home.suggestions||[]){
+    if(can(g.id)&&g.id!=='performance-diagnosis'&&g.id!==home.dailyGuide)add(guideQuestion(g.title),page,g.id);
+  }
+  if(role==='销售'&&can('id-price-guide'))unpriced();
+  if(role==='供应链')progress();
+  if(sales)yesterday();
+  if(can('action-review')&&!items.some(q=>q.guideId==='action-review'))add('今天经营最该盯哪件事？','business-actions');
+  if(sales)balance();
+  if(sales&&role!=='运营')add('本月哪个站点的销售贡献小，广告投入占比却高？','sales');
+  if(items.length<2){
+    const first=guides.find(g=>g.id!=='performance-diagnosis'&&g.id!==home.dailyGuide);
+    if(first)add(guideQuestion(first.title),'reviews',first.id);
+  }
+  items.splice(4);
+  add('我有哪些待办？','business-actions');
+  return items;
+}
+
+function followOptions(reply:Answer|undefined,mode:Mode,sku?:string):AskOptions {
+  if(mode==='public')return {mode};
+  return {mode,salesContext:reply?.salesContext,planContext:reply?.planContext,decisionContext:reply?.decisionContext,
+    productionContext:reply?.productionContext,previous:reply?.guide?.id||(reply?.ledger?.page==='suggestions'?'production-basis':undefined),
+    previousStep:currentStep(reply),wholesaleSku:sku&&sku===reply?.wholesaleSku?sku:undefined};
+}
+
+function followQuestions(reply:Answer,question:string) {
+  const normalize=(q:string)=>q.replace(/[\s，。？！、,.?!]+/gu,'').toLowerCase();
+  const periods:Record<string,[string,string]>={'昨天销售总结':['yesterday','昨天呢？'],'近7天销售总结':['last7','近7天呢？'],'今天销售怎么样':['today','今天呢？']};
+  return [...new Set((reply.questions||[]).map(q=>{
+    // Ask only for the new period so the reader keeps the site and channel of the preceding brief.
+    if(!reply.salesContext||!Object.hasOwn(periods,q))return q;
+    const [range,follow]=periods[q];
+    return range===reply.salesContext.range?'':follow;
+  }).filter(q=>q&&normalize(q)!==normalize(question)))];
 }
 
 function CitedAnswer({reply}:{reply:Answer}){
@@ -106,6 +173,7 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
   const pending=useRef<AbortController|null>(null);
   const [home,setHome]=useState<Home|null>(null),[turns,setTurns]=useState<Turn[]>([]);
   const [mode,setMode]=useState<Mode>('auto');
+  const [linkedSku,setLinkedSku]=useState('');
   const [draft,setDraft]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const [homeAttempt,setHomeAttempt]=useState(0);
   const [guideSearch,setGuideSearch]=useState('');
@@ -115,6 +183,7 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
     const ctl=new AbortController();
     pending.current=ctl;setBusy(true);setError('');
     const addTurn=(reply:Answer)=>{
+      setLinkedSku(reply.wholesaleSku||'');
       const variation=Math.random(),id=crypto.randomUUID();
       setTurns(old=>{
         const encouragement=encouragementFor(reply,old.map(t=>t.encouragement).reverse(),variation);
@@ -168,23 +237,24 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
       if(file.size>256000)throw new Error('这份手册超过了 256 KB，换个小一点的文件吧。');
       const r=await fetch('/api/employee-assistant?handbook=1',{method:'POST',headers:{'Content-Type':'application/json','X-Handbook-Revision':home.revision||''},body:file,signal:AbortSignal.timeout(30000)});
       const result=await r.json();if(!r.ok)throw new Error(result.error||'这份手册没导进去，再检查一下文件吧。');
-      setReceipt('新手册收到了！'+result.edition+' 版已生效，里面有 '+result.count+' 项补充指引。');setTurns([]);setFile(null);setHomeAttempt(n=>n+1);
+      setReceipt('新手册收到了！'+result.edition+' 版已生效，里面有 '+result.count+' 项补充指引。');setTurns([]);setLinkedSku('');setFile(null);setHomeAttempt(n=>n+1);
     } catch(e){setError(e instanceof Error?e.message:'手册没导进去，检查一下文件再试吧。');}finally{setUploading(false);}
   }
   function ask() {
     const q=(wakeQuestion(draft)??draft).trim()||(wakeQuestion(draft)===''?'在吗？':'');
-    void submit(q,{salesContext:last?.salesContext,planContext:last?.planContext,decisionContext:last?.decisionContext,productionContext:last?.productionContext,previous:last?.guide?.id||(last?.ledger?.page==='suggestions'?'production-basis':undefined),previousStep:currentStep(last),mode});
+    void submit(q,followOptions(last,mode,linkedSku));
   }
-  const suggestions=home?.suggestions?.length?home.suggestions:home?.guides.slice(0,2)||[];
+  const suggestions=home?starters(home,page):[];
   const query=guideSearch.trim().toLocaleLowerCase();
   const matches=home?.guides.filter(g=>g.title.toLocaleLowerCase().includes(query))||[];
   const openGuide=(g:Entry)=>void submit(guideQuestion(g.title),{guideId:g.id,mode:'internal'});
-  const follow=(question:string)=>void submit(question,{salesContext:last?.salesContext,planContext:last?.planContext,decisionContext:last?.decisionContext,productionContext:last?.productionContext,previous:last?.guide?.id||(last?.ledger?.page==='suggestions'?'production-basis':undefined),previousStep:currentStep(last),mode:'internal'});
+  const start=({question,guideId}:Starter)=>void submit(question,{guideId,mode:'internal'});
+  const follow=(question:string,reply=last)=>void submit(question,followOptions(reply,'internal',reply===last?linkedSku:undefined));
 
   return <dialog className="employee-dialog" ref={dialog} aria-labelledby="employee-title" onCancel={e=>{e.preventDefault();close();}}>
     <header className="employee-bar">
       <span className="employee-avatar" aria-hidden="true"><i><b/></i></span>
-      <div><h2 id="employee-title">{assistantName}</h2><p>有我让你工作更加从容</p></div>
+      <div><h2 id="employee-title">{assistantName}</h2><p>按你的权限查台账、找流程</p></div>
       <button className="employee-close" type="button" aria-label="关闭小品同学" onClick={close}><WorkspaceIcon name="close"/></button>
     </header>
     <div className="employee-transcript" ref={transcript}>
@@ -194,23 +264,21 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
           <span className="employee-breeze" aria-hidden="true"><i/><i/><i/></span>
         </div>
         <section className="employee-start">
-          <h3>{home.suggestions?.length&&pageTitle?'聊聊'+pageTitle:'想先忙哪件事？'}</h3>
-          <div className="employee-shortcuts">{suggestions.map(g=><button key={g.id} disabled={busy} onClick={()=>openGuide(g)}>
-            <WorkspaceIcon name={home.suggestions?.length?page:'reviews'}/><span>{guideQuestion(g.title)}</span><WorkspaceIcon name="chevron"/>
+          <h3>{pageTitle||'常用问题'} · {home.role}</h3>
+          <div className="employee-shortcuts">{suggestions.slice(0,2).map(item=><button key={item.question} disabled={busy} onClick={()=>start(item)}>
+            <WorkspaceIcon name={item.icon}/><span>{item.question}</span><WorkspaceIcon name="chevron"/>
           </button>)}</div>
           <div className="employee-picks">
-            <button disabled={busy} onClick={()=>void submit('我刚来，从哪儿上手？',{mode:'internal'})}>我刚来，从哪儿上手？</button>
-            {['管理员','财务','运营主管','运营'].includes(home.role)&&<button disabled={busy} onClick={()=>void submit('昨天销售怎么样？帮我总结一下，有什么需要跟进？',{mode:'internal'})}>昨天卖得怎么样？</button>}
-            {['管理员','财务','运营主管','运营'].includes(home.role)&&<button disabled={busy} onClick={()=>void submit(home.role==='运营'?'本站本月的销售额和广告投入是多少？':'本月哪个站点的销售贡献小，广告投入占比却高？',{mode:'internal'})}>{home.role==='运营'?'本站的销售和投放怎么样？':'哪站投入多、贡献少？'}</button>}
-            {['管理员','财务','运营主管'].includes(home.role)&&<button disabled={busy} onClick={()=>void submit('今天最该盯哪件事？',{mode:'internal'})}>今天最该盯哪件事？</button>}
-            {['monthly','fulfillment','suggestions'].includes(page)&&['管理员','供应链','运营','运营主管'].includes(home.role)&&<button disabled={busy} onClick={()=>void submit('本月备货计划到哪一步了？',{mode:'internal'})}>本月备货到哪了？</button>}
-            <button disabled={busy} onClick={()=>void submit('我有哪些待办？',{mode:'internal'})}>我有哪些待办？</button>
-            {home.dailyGuide&&<button disabled={busy} onClick={()=>void submit('我每天先忙啥？',{guideId:home.dailyGuide,mode:'internal'})}>我每天先忙啥？</button>}
+            {suggestions.slice(2).map(item=><button key={item.question} disabled={busy} onClick={()=>start(item)}>{item.question}</button>)}
           </div>
         </section>
         <div className="employee-library">
           <details><summary><WorkspaceIcon name="reviews"/>翻翻岗位手册 <small>{home.guides.length}</small><WorkspaceIcon name="chevron"/></summary>
             <div className="employee-library-body">
+              <div className="employee-picks">
+                <button disabled={busy} onClick={()=>void submit('我刚来，从哪儿上手？',{mode:'internal'})}>我刚来，从哪儿上手？</button>
+                {home.dailyGuide&&<button disabled={busy} onClick={()=>void submit('我每天先忙啥？',{guideId:home.dailyGuide,mode:'internal'})}>我每天先忙啥？</button>}
+              </div>
               <input type="search" aria-label="搜索岗位指引" placeholder="搜个名字，比如「备货」" value={guideSearch} onChange={e=>setGuideSearch(e.target.value)}/>
               <div className="employee-picks">{matches.map(g=><button key={g.id} disabled={busy} onClick={()=>openGuide(g)}>{g.title}</button>)}</div>
               {!matches.length&&<p role="status">没翻到这个名字。试试短一点的词，比如「日报」。</p>}
@@ -231,17 +299,21 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
         <small>{sources[reply.source]||'岗位手册'}{reply.saved?' · 已存入知识库':''}{reply.verifiedAt?' · '+new Date(reply.verifiedAt).toLocaleDateString('zh-CN'):''}</small>
         {reply.notice&&<p className="employee-note">{reply.notice}</p>}
         {reply.guide&&<h4>{reply.guide.title}{reply.intent==='step'&&currentStep(reply)>0&&<small>第 {currentStep(reply)} / {reply.guide.steps.length} 步</small>}{reply.intent==='handoff'&&<small>接下来谁接手</small>}</h4>}
+        {reply.guide?.bahasaSummary&&reply.intent==='steps'&&<details lang="id" className="employee-brief" open={!/\p{Script=Han}/u.test(question)}>
+          <summary>Bahasa Indonesia</summary><p>{reply.guide.bahasaSummary}</p>
+        </details>}
         <CitedAnswer reply={reply}/>
         {reply.ledger&&<button className="employee-link" onClick={()=>go(reply.ledger!.page,reply.ledger!.view,reply.ledger!.month,reply.ledger!.entity)}>{reply.ledger.label} →</button>}
-        {!!reply.questions?.length&&<div className="employee-picks">{reply.questions.map(q=><button key={q} disabled={busy} onClick={()=>void submit(q,{mode:'internal',planContext:reply.planContext,decisionContext:reply.decisionContext})}>{q}</button>)}</div>}
+        {!!reply.questions?.length&&<div className="employee-picks">{followQuestions(reply,question).map(q=><button key={q} disabled={busy} onClick={()=>follow(q,reply)}>{q}</button>)}</div>}
         {!!reply.choices?.length&&<div className="employee-picks">{reply.choices.map(g=><button key={g.id} disabled={busy} onClick={()=>openGuide(g)}>{guideQuestion(g.title)}</button>)}</div>}
         {reply.guide&&<>
           {reply.intent!=='step'&&reply.intent!=='handoff'&&<><ol>{reply.guide.steps.map((s,n)=><li key={n}>{s}</li>)}</ol>
-            <p className="employee-handoff"><b>接下来谁接手</b>　{reply.guide.next}</p></>}
+            <p className="employee-handoff"><b>接下来谁接手</b> {reply.guide.next}</p></>}
           {reply.guide.id==='action-review'&&<ActionCounts/>}
           <div className="employee-turn-actions">
             <button className="employee-link" onClick={()=>go(reply.guide!.page,reply.guide!.view)}>带我去工作区 <WorkspaceIcon name="arrow"/></button>
             {reply===last&&reply.intent!=='handoff'&&<div className="employee-picks">
+              {currentStep(reply)>1&&<button disabled={busy} onClick={()=>follow('上一步')}>上一步</button>}
               {currentStep(reply)<reply.guide.steps.length&&<button disabled={busy} onClick={()=>follow('下一步怎么做？')}>{currentStep(reply)?'接着往下看':'带我从头走一遍'}</button>}
               <button disabled={busy} onClick={()=>follow('谁来接手？')}>谁来接手？</button>
             </div>}
@@ -255,11 +327,14 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
     </div>
     <form className="employee-composer" onSubmit={e=>{e.preventDefault();ask();}}>
       <div className="employee-compose-head"><label htmlFor="employee-question">{mode==='public'?'想查什么公开资料？':'想问点什么？'}</label>
-        <label className="employee-scope">去哪儿找 <select aria-label="去哪儿找（查询范围）" value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
+        <label className="employee-scope">去哪儿找 <select aria-label="去哪儿找（查询范围）" value={mode} disabled={busy} onChange={e=>{setLinkedSku('');setMode(e.target.value as Mode);}}>
           <option value="auto">让小品选</option><option value="internal">内部业务与操作</option><option value="public">外部公开资料</option></select></label>
       </div>
+      {linkedSku&&mode!=='public'&&<button type="button" className="employee-linked-sku" disabled={busy} aria-label={'取消追问 '+linkedSku} onClick={()=>setLinkedSku('')}>
+        <span>接着问 {linkedSku}</span><WorkspaceIcon name="close"/>
+      </button>}
       <div className="employee-input"><textarea ref={input} id="employee-question" maxLength={600} rows={1}
-        placeholder={mode==='public'?'说个公开的话题就行，客户、订单和内部数据记得留在公司里。':'比如：'+(last?.guide?'下一步怎么做？':'我在这页先做什么？')} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)}
+        placeholder={mode==='public'?'仅查询公开资料，请勿填写客户或订单信息':linkedSku?'这款多少钱？':last?.guide?'下一步怎么做？':page==='wholesale'?'输入完整 SKU 和“批发价”':'输入问题，或点上方提问'} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&e.nativeEvent.keyCode!==229){e.preventDefault();if(home&&!busy)ask();}}}/>
         <button className="employee-send" disabled={!home||busy||!draft.trim()}>问小品<WorkspaceIcon name="arrow"/></button>
       </div>

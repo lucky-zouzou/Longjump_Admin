@@ -39,8 +39,10 @@
 .employee-shortcuts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
 .employee-shortcuts button { display: flex; align-items: center; gap: 8px; min-width: 0; text-align: left; padding: 10px 12px; border-radius: 9px; border: 1px solid #d6e3e0; background: #f7fbfa; color: #255852; font-size: .86rem; line-height: 1.45; }
 .employee-shortcuts button .workspace-icon:last-child { margin-left: auto; width: 12px; }
+.employee-shortcuts button span, .employee-picks button { min-width: 0; overflow-wrap: anywhere; }
 .employee-picks { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
-.employee-picks button { color: #3c5968; background: #f3f6f8; border: 0; border-radius: 8px; padding: 5px 9px; text-align: left; font-size: .8rem; }
+.employee-picks button { color: #3c5968; background: #f3f6f8; border: 0; border-radius: 8px; padding: 6px 10px; text-align: left; font-size: .8rem; line-height: 1.5; }
+.employee-picks:empty { display: none; }
 .employee-dialog button:enabled:hover, .employee-library summary:hover { background-color: #e7f2ee; }
 .employee-dialog button:disabled { cursor: default; opacity: .63; }
 .employee-library { border-top: 1px solid var(--line); }
@@ -78,7 +80,10 @@
 .employee-turn-actions .employee-picks { margin: 0; }
 .employee-link { padding: 5px 0; border: 0; background: transparent; font-size: .85rem; font-weight: 650; }
 .employee-composer { flex: none; padding: 12px 24px 16px; background: #f9fbfa; border-top: 1px solid var(--line); }
-.employee-compose-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+.employee-compose-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-bottom: 7px; }
+.employee-dialog .employee-linked-sku { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 0 8px; padding: 5px 9px; font-size: .8rem; line-height: 1.45; color: var(--teal); background: #eaf4f0; border: none; border-radius: 7px; text-align: left; }
+.employee-linked-sku span { min-width: 0; overflow-wrap: anywhere; }
+.employee-linked-sku .workspace-icon { width: 14px; }
 .employee-compose-head > label:first-child { color: var(--ink); font-size: .86rem; font-weight: 650; }
 .employee-scope { color: var(--muted); font-size: .74rem; }
 .employee-scope select { width: auto; margin-left: 3px; padding: 3px; color: var(--ink); border: 0; background: transparent; font-weight: 600; }
@@ -99,6 +104,8 @@
   .employee-hello { padding: 16px; }
   .employee-hello p { max-width: 16em; }
   .employee-shortcuts { grid-template-columns: 1fr; gap: 5px; }
+  .employee-dialog .employee-picks button, .employee-dialog .employee-linked-sku { min-height: 36px; }
+  .employee-dialog .employee-input textarea { font-size: 16px; }
   .employee-composer { padding: 10px 16px max(12px,env(safe-area-inset-bottom)); }
 }
 
