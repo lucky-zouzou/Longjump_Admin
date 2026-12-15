@@ -36,7 +36,7 @@ function compileComponent(file,extra="",overrides={}){
   const url=new URL(file,import.meta.url),require=createRequire(url),compiledModule={exports:{}};
   const source=readFileSync(url,"utf8")+extra;
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
-  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
+  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./wholesale-quote","./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
   return compiledModule.exports;
 }
 test("询盘入口独立读取，不轮询批发全量，打开原单时复核可见范围",async t=>{
@@ -116,7 +116,7 @@ test("所有线下表单和对账组件使用印尼语渲染，选项值保持�
 });
 
 test("所有显式界面翻译键都有印尼语文案",()=>{
-  for(const file of ["../app/wholesale-transfer.tsx","../app/outbound-fields.tsx","../app/distributor-link.tsx","../app/wholesale-catalog.tsx","../app/wholesale-receipts.tsx","../app/wholesale.tsx","../app/control-tower.tsx","../app/wholesale-management-ui.tsx"]){const source=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
+  for(const file of ["../app/wholesale-quote.tsx","../app/wholesale-transfer.tsx","../app/outbound-fields.tsx","../app/distributor-link.tsx","../app/wholesale-catalog.tsx","../app/wholesale-receipts.tsx","../app/wholesale.tsx","../app/control-tower.tsx","../app/wholesale-management-ui.tsx"]){const source=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     const walk=node=>{if(ts.isCallExpression(node)&&["t","shellT"].includes(node.expression.getText(source))&&node.arguments[0]&&ts.isStringLiteral(node.arguments[0]))assert.ok(Object.hasOwn(WHOLESALE_ID,node.arguments[0].text),node.arguments[0].text);ts.forEachChild(node,walk);};walk(source);
   }
 });
@@ -164,6 +164,11 @@ test('库存目录、核价、特批表单使用真实印尼语渲染，销售�
  const render=(C,props)=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language:'id',setLanguage:()=>{}}},React.createElement(C,props)));
  const common={data,busy:false,mutate:async()=>true,close:()=>{},startOrder:()=>{}};
  const html=render(ui.default,common);assert.ok(!html.includes('Kelola harga'));assert.ok(html.includes('17'));assert.ok(!/[\u3400-\u9fff]/.test(html));
+ assert.match(html,/Pilih TEST-A untuk penawaran pelanggan/);
+ assert.match(html,/Excel dengan foto/);
+ assert.match(html,/Penawaran JPG/);
+ assert.match(html,/Ekspor penawaran \(0\)/);
+ assert.doesNotMatch(render(ui.default,{...common,data:{...data,actor:{id:'supply',role:'供应链'}}}),/Ekspor penawaran/);
  for(const [C,props] of [[ui.PriceEditor,{product:{...product,costBasis:{unitCny:8,referenceUnitIdr:17250,basis:'purchase_freight'},variants:[{...product,sku:'TEST-B'}]},history:[]}],[ui.PriceRequestForm,{sku:'TEST-A'}],[ui.PriceDecision,{product,request:{id:'r',sku:'TEST-A',customer_name:'TEST',qty:2,requested_price:90000,requested_reason:'TEST'}}]])assert.ok(!/[\u3400-\u9fff]/.test(render(C,{...common,...props})));
 });
 

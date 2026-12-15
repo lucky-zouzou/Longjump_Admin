@@ -125,7 +125,8 @@ test('商品图片鉴权、文件签名及幂等校验', async () => {
     assert.equal((await uploadProductImage(f.db, bucket, f.users.supply, { sku: 'BAG-A', file })).duplicate, true);
     assert.equal(store.size, 1);
     assert.equal((await readProductImage(f.db, f.users.finance, result.id)).sku, 'BAG-A');
-    await assert.rejects(readProductImage(f.db, f.users.sales, result.id), e => e.status === 403);
+    assert.equal((await readProductImage(f.db, f.users.sales, result.id)).name, 'product.png');
+    await assert.rejects(uploadProductImage(f.db, bucket, f.users.sales, { sku: 'BAG-A', file }), e => e.status === 403);
     await assert.rejects(uploadProductImage(f.db, bucket, f.users.supply, { sku: 'BAG-A', file: new File(['fake'], 'x.png', { type: 'image/png' }) }), /内容/);
 });
 test('商品资料和图片进入全量备份并可完整恢复', async () => {

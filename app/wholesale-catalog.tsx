@@ -1,5 +1,7 @@
 "use client";
 import SkuLabel from './sku-label';
+import QuoteTools from './wholesale-quote';
+import {canQuote, changeQuoteSelection} from '../lib/wholesale-quote.mjs';
 
 import {useEffect,useRef,useState} from 'react';
 import {useWholesaleLanguage} from './wholesale-language';
@@ -20,23 +22,60 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const [search,setSearch]=useState(task?'':initialSku),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),
  [scope,setScope]=useState(task?'needs':initialSku||!c?.products.some((p:Row)=>p.active)?'all':'active'),[editor,setEditor]=useState<Row|null>(null),[requestSku,setRequestSku]=useState(''),[review,setReview]=useState<Row|null>(null);
  const leave=useDirtyGuard(false),target=useRef<HTMLDivElement>(null);
+ const [selected,setSelected]=useState(()=>new Map<string,number>()),[exporting,setExporting]=useState(false);
  useEffect(()=>{if(editor||requestSku||review)target.current?.scrollIntoView({block:'start',behavior:'smooth'});},[editor,requestSku,review]);
  if(!c)return null;
  const canCreate=hasPermission(data.actor.role,'wholesale.create');
+ const date=today();
+ const updateQuote=(next:Map<string,number>)=>{
+   setSelected(next);
+   if(!next.size&&scope==='selected'){setScope('active');setPage(0);setSearch('');setFilter('all');}
+ };
+ const changeSelection=(rows:Row[],checked:boolean)=>updateQuote(changeQuoteSelection(selected,rows,checked,date));
  const activeCount=c.products.filter((p:Row)=>p.active).length,needsCount=c.products.filter((p:Row)=>p.needsPricing).length;
  const segments:[string,string,number][]=[['active','批发目录',activeCount],['all','全部商品',c.products.length]];
  if(c.canManage)segments.splice(1,0,['needs','需要核价',needsCount],['inactive','目录外',c.products.length-activeCount]);
- const matches=c.products.filter((p:Row)=>(scope==='all'||(scope==='active'?p.active:scope==='needs'?p.needsPricing:!p.active))&&(initialSku&&search===initialSku?p.sku===initialSku:(`${p.sku} ${p.name}`).toLowerCase().includes(search.trim().toLowerCase()))&&(filter==='all'||(filter==='stock'?p.available>0:filter==='unverified'?p.stockStatus!=='ready':p.price.status!=='published')));
+ if(canCreate)segments.push(['selected','已选商品',selected.size]);
+ const matches=c.products.filter((p:Row)=>(scope==='all'||(scope==='selected'?selected.has(p.sku):scope==='active'?p.active:scope==='needs'?p.needsPricing:!p.active))&&(initialSku&&search===initialSku?p.sku===initialSku:(`${p.sku} ${p.name}`).toLowerCase().includes(search.trim().toLowerCase()))&&(filter==='all'||(filter==='stock'?p.available>0:filter==='unverified'?p.stockStatus!=='ready':p.price.status!=='published')));
  const pages=Math.max(1,Math.ceil(matches.length/40)),current=Math.min(page,pages-1),products=matches.slice(current*40,current*40+40);
+ const eligible=products.filter((p:Row)=>canQuote(p,date));
  const select=(kind:string,row:Row)=>{if(!leave())return;setEditor(kind==='edit'?{...row,variants:row.variantKey?c.products.filter((r:Row)=>r.variantKey===row.variantKey&&r.sku!==row.sku):[]}:null);setRequestSku(kind==='request'?row.sku:'');setReview(kind==='review'?row:null);};
  return <section className="wh-catalog">
   <div className="wh-catalog-intro"><div><h4>{t('库存与批发报价')}</h4></div><small>{t('最近成功读取')} · {stamp(c.asOf)}</small></div>
   <div className="wh-catalog-metrics">{[['可接单库存',c.totals.available],['有货 SKU',c.totals.stocked],['有效报价 SKU',c.totals.priced],['库存待核实 SKU',c.totals.unverified]].map(([label,value])=><article key={label}><span>{t(label)}</span><strong>{fmt(value)}</strong></article>)}</div>
   <details className="wh-stock-method"><summary>{t('库存计算方式')}</summary><p>{t('印尼总库存合并 TikTok 与 Shopee 独立份额；可接单库存已扣预留，不含待上架、隔离和在途。缺失或异常库存显示待核实。')}</p></details>
   <div className="panel wh-catalog-panel">
-   <div className="wh-scope-tabs">{segments.map(([value,label,count])=><button type="button" key={value} aria-pressed={scope===value} onClick={()=>{setScope(value);setPage(0);setFilter('all');}}>{t(label)} <span>{fmt(count)}</span></button>)}</div>
+   <div className="wh-scope-tabs">{segments.map(([value,label,count])=><button type="button" key={value} aria-pressed={scope===value} onClick={()=>{setScope(value);setPage(0);setFilter('all');if(value==='selected')setSearch('');}}>{t(label)} <span>{fmt(count)}</span></button>)}</div>
    <div className="wh-catalog-tools"><input aria-label={t('搜索 SKU / 商品')} placeholder={t('搜索 SKU / 商品')} type="search" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/><select aria-label={t('筛选')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>{[['all','全部状态'],['stock','仅看有货'],['unpriced','待核价或失效'],['unverified','库存待核实']].map(([v,l])=><option key={v} value={v}>{t(l)}</option>)}</select><small>{t('商品数量')} · {matches.length}</small></div>
-   <div key={[scope,current,search,filter].join(":")} className="table-wrap wh-stock-wrap"><table className="wh-stock-table"><thead><tr>{['SKU / 商品','账面 / 预留','可接单库存','待上架 / 隔离','标准 / 最低报价','报价有效期','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead><tbody>{products.map((p:Row)=><tr key={p.sku}><td data-label={t("SKU / 商品")}><strong><SkuLabel sku={p.sku}/></strong><small>{p.name}</small>{p.demand&&p.needsPricing&&<small className="wh-warning">{t('有订单或特批申请')}</small>}</td><td data-label={t("账面 / 预留")}>{p.onHand===null?'—':fmt(p.onHand)} / {p.reserved===null?'—':fmt(p.reserved)}</td><td data-label={t("可接单库存")}><strong className={p.stockStatus==='ready'?'wh-catalog-stock':'wh-warning'}>{p.available===null?t('待核实'):fmt(p.available)}</strong></td><td data-label={t("待上架 / 隔离")}>{p.pending===null?'—':fmt(p.pending)} / {p.quarantine===null?'—':fmt(p.quarantine)}</td><td data-label={t("标准 / 最低报价")}>{p.price.status==='published'?<><strong>{money(p.price.standardPrice)}</strong><small>{t('最低报价')} · {money(p.price.minimumPrice)}</small></>:<span className="wh-badge wait">{t(statusNames[p.price.status])}</span>}</td><td data-label={t("报价有效期")}>{p.price.longTerm?t('长期有效'):p.price.validUntil||'—'}{p.price.version>0&&<small>v{p.price.version}</small>}</td><td><div className="wh-catalog-row-actions">{canCreate&&<><button className="btn" disabled={busy||p.price.status!=='published'} onClick={()=>startOrder({sku:p.sku,unitPrice:p.price.standardPrice,qty:1})}>{t('按报价申请出库')}</button><button className="btn" disabled={busy} onClick={()=>select('request',p)}>{t('申请特批价格')}</button></>}{c.canManage&&<button className="btn" disabled={busy} onClick={()=>select('edit',p)}>{t('维护报价')}</button>}</div></td></tr>)}</tbody></table></div>{!products.length&&<p className="wh-empty">{t('没有符合条件的商品')}</p>}
+   {canCreate&&<QuoteTools actorId={data.actor.id} selected={selected} busy={busy} exporting={exporting} setExporting={setExporting}
+    pageCount={eligible.length} checkedCount={eligible.filter((p:Row)=>selected.has(p.sku)).length}
+    togglePage={checked=>changeSelection(eligible,checked)} clear={()=>updateQuote(new Map())}/>}
+   <div key={[scope,current,search,filter].join(":")} className="table-wrap wh-stock-wrap">
+    <table className="wh-stock-table">
+     <thead><tr>{['SKU / 商品','账面 / 预留','可接单库存','待上架 / 隔离','标准 / 最低报价','报价有效期','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead>
+     <tbody>{products.map((p:Row)=>{
+      const picked=canCreate&&selected.has(p.sku),valid=canQuote(p,date);
+      return <tr key={p.sku} className={picked?'wh-quote-selected':''}>
+       <td data-label={t("SKU / 商品")}>
+        <div className="wh-quote-product">
+         {canCreate&&<input type="checkbox" aria-label={t('选择 {0} 加入客户报价',[p.sku])} checked={picked}
+          disabled={busy||exporting||(!picked&&!valid)} onChange={e=>changeSelection([p],e.target.checked)}/>}
+         <strong><SkuLabel sku={p.sku} description={p.name}/></strong>
+        </div>
+        {picked&&(!valid||selected.get(p.sku)!==p.price.version)&&<small className="wh-warning">{t('报价已变更，请重新勾选')}</small>}
+        {p.demand&&p.needsPricing&&<small className="wh-warning">{t('有订单或特批申请')}</small>}
+       </td>
+       <td data-label={t("账面 / 预留")}>{p.onHand===null?'—':fmt(p.onHand)} / {p.reserved===null?'—':fmt(p.reserved)}</td>
+       <td data-label={t("可接单库存")}><strong className={p.stockStatus==='ready'?'wh-catalog-stock':'wh-warning'}>{p.available===null?t('待核实'):fmt(p.available)}</strong></td>
+       <td data-label={t("待上架 / 隔离")}>{p.pending===null?'—':fmt(p.pending)} / {p.quarantine===null?'—':fmt(p.quarantine)}</td>
+       <td data-label={t("标准 / 最低报价")}>{p.price.status==='published'?<><strong>{money(p.price.standardPrice)}</strong><small>{t('最低报价')} · {money(p.price.minimumPrice)}</small></>:<span className="wh-badge wait">{t(statusNames[p.price.status])}</span>}</td>
+       <td data-label={t("报价有效期")}>{p.price.longTerm?t('长期有效'):p.price.validUntil||'—'}{p.price.version>0&&<small>v{p.price.version}</small>}</td>
+       <td><div className="wh-catalog-row-actions">{canCreate&&<><button className="btn" disabled={busy||p.price.status!=='published'} onClick={()=>startOrder({sku:p.sku,unitPrice:p.price.standardPrice,qty:1})}>{t('按报价申请出库')}</button><button className="btn" disabled={busy} onClick={()=>select('request',p)}>{t('申请特批价格')}</button></>}{c.canManage&&<button className="btn" disabled={busy} onClick={()=>select('edit',p)}>{t('维护报价')}</button>}</div></td>
+      </tr>;
+     })}</tbody>
+    </table>
+   </div>
+   {!products.length&&<p className="wh-empty">{scope==='selected'&&!selected.size?t('在批发目录中勾选商品，即可在这里核对报价。'):t('没有符合条件的商品')}</p>}
    {pages>1&&<div className="report-pagination"><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>{t('上一页')}</button><span>{current+1} / {pages}</span><button className="btn" disabled={current+1>=pages} onClick={()=>setPage(current+1)}>{t('下一页')}</button></div>}
   </div>
   <div ref={target} className="wh-catalog-editor">{editor&&<PriceEditor key={editor.sku+':'+editor.price.version} product={{...editor,costBasis:c.costBases?.[editor.sku]}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
