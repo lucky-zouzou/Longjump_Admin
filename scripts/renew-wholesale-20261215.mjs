@@ -6,7 +6,8 @@ import {openDatabase} from '../server/storage.mjs';
 import {quoteCostBasis,quoteCostSources} from '../lib/wholesale-catalog.mjs';
 import {indonesiaDate} from '../lib/wholesale.mjs';
 
-const sourceDate='2026-12-06';
+// Same long-term sentinel as publicPrice. There is no scheduled extension.
+const sourceDate='2026-12-06', until='9999-12-31';
 const actor='system:wholesale-renew:20261215', name='系统 · 原价续期';
 const keep=['purchase_minor','freight_minor','tax_minor','inbound_minor','standard_markup_bp',
  'minimum_markup_bp','rounding','standard_price','minimum_price','cost_reference','cost_basis_json'];
@@ -16,9 +17,8 @@ const candidates=`SELECT p.*, (SELECT c.listed FROM wholesale_catalog_scope c WH
  AND p.version=(SELECT MAX(q.version) FROM wholesale_prices q WHERE q.sku=p.sku)
  ORDER BY p.sku`;
 
-export async function renewExpiredPrices(db,{today,until,release,expected,apply=false}){
- if(!/^\d{4}-\d{2}-\d{2}$/.test(until)||new Date(until).toISOString().slice(0,10)!==until||
-    today<=sourceDate||today>until||!Number.isSafeInteger(expected)||expected<1||!/^[0-9a-f]{40}$/.test(release))
+export async function renewExpiredPrices(db,{today,release,expected,apply=false}){
+ if(!['2026-12-15','2026-12-16'].includes(today)||!Number.isSafeInteger(expected)||expected<1||!/^[0-9a-f]{40}$/.test(release))
   throw Error('Invalid renewal parameters');
  const sql=db.sqlite;
  sql.exec(apply?'BEGIN IMMEDIATE':'BEGIN');
@@ -49,7 +49,7 @@ export async function renewExpiredPrices(db,{today,until,release,expected,apply=
   const log=sql.prepare(`INSERT INTO audit_logs(id,action,entity_type,entity_id,detail_json,actor_id,actor_name,created_at)
    VALUES (?,'priceRenew','印尼线下批发',?,?,?,?,?)`);
   const now=new Date().toISOString();
-  const reason='按原价续期，沿用 '+sourceDate+' 到期版本的价格及原成本依据，未重新核定成本';
+  const reason='按原价转为长期有效，直至调价或停用。沿用 '+sourceDate+' 到期版本的价格及成本依据，未重新核定成本';
   for(const p of eligible){
    const id='whprice_'+crypto.randomUUID(), operationId='renew_'+crypto.randomUUID();
    const detail=JSON.stringify({operationId,release,sku:p.sku,previousId:p.id,previousVersion:p.version,sourceDate,until});
@@ -73,16 +73,15 @@ export async function renewExpiredPrices(db,{today,until,release,expected,apply=
 
 if(import.meta.main){
  const [mode,release,attempt]=process.argv.slice(2);
- const today=indonesiaDate(), until='2027-01-14';
+ const today=indonesiaDate();
  if(!['--preview','--apply'].includes(mode)||!/^[0-9a-f]{40}$/.test(release)||!/^\d+$/.test(attempt)||
-    process.env.LOONGJUMP_RELEASE!==release||process.env.LOONGJUMP_DATA_DIR!=='/data'||
-    !['2026-12-15','2026-12-16'].includes(today))throw Error('Wrong release or renewal window');
+    process.env.LOONGJUMP_RELEASE!==release||process.env.LOONGJUMP_DATA_DIR!=='/data')throw Error('Wrong release');
  const file=resolve('/data','business.sqlite');
  const backup=resolve('/backups','pre-'+release+'-'+attempt+'.tar');
  if(!existsSync(file)||!statSync(backup).size)throw Error('Missing current database or release backup');
  const db=openDatabase(file,{migrations:false});
  try{
-  const summary=await renewExpiredPrices(db,{today,until,release,expected:197,apply:mode==='--apply'});
+  const summary=await renewExpiredPrices(db,{today,release,expected:197,apply:mode==='--apply'});
   console.log(JSON.stringify({mode,release,...summary}));
  }finally{db.sqlite.close();}
 }

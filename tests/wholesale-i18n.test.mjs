@@ -178,6 +178,7 @@ test('中印尼销售目录只展示有效批发价，未发布、过期、停�
  const valid={version:2,status:'published',standardPrice:149900,minimumPrice:137000,validUntil:'2099-12-31'};
  const cases=[
    ['TEST-VALID',valid],
+   ['TEST-LONG',{...valid,longTerm:true,validUntil:null}],
    ['TEST-NEW',{version:0,status:'unpriced',standardPrice:null,minimumPrice:null,validUntil:null},'尚未发布批发价','Harga grosir belum diterbitkan'],
    ['TEST-EXPIRED',{...valid,status:'expired',validUntil:'2020-01-01'},'报价已过期','Harga kedaluwarsa'],
    ['TEST-WITHDRAWN',{...valid,status:'withdrawn'},'报价已停用','Harga dinonaktifkan'],
@@ -193,8 +194,9 @@ test('中印尼销售目录只展示有效批发价，未发布、过期、停�
    if(language==='id')assert.doesNotMatch(html,/[\u3400-\u9fff]/);
    const rows=html.match(/<tr\b[^>]*>.*?<\/tr>/gs)??[];
    for(const [sku,,zh,id] of cases){
-     const row=rows.find(r=>r.includes(sku)),blocked=sku!=='TEST-VALID';
+     const row=rows.find(r=>r.includes(sku)),blocked=!['TEST-VALID','TEST-LONG'].includes(sku);
      assert.ok(row,sku);
+     if(sku==='TEST-LONG')assert.ok(row.includes(translateWholesale(language,'长期有效')));
      if(blocked){
        assert.ok(row.includes(language==='id'?id:zh),sku);
        assert.doesNotMatch(row,/IDR\s*[\d.,]+/,sku);

@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
+import {publicPrice} from '../lib/wholesale-catalog.mjs';
+import {readWholesaleQuote} from '../lib/wholesale.mjs';
 import {renewExpiredPrices} from '../scripts/renew-wholesale-20261215.mjs';
 
 function setup(t){
@@ -8,7 +10,7 @@ function setup(t){
   t.after(()=>sql.close());
   const db={...f.db,sqlite:sql};
   const run=(options={})=>renewExpiredPrices(db,{
-    today:'2026-12-15',until:'2027-01-14',release:'a'.repeat(40),expected:2,apply:true,...options
+    today:'2026-12-15',release:'a'.repeat(40),expected:2,apply:true,...options
   });
   const insert=sql.prepare(`INSERT INTO wholesale_prices
     (id,sku,version,status,purchase_minor,freight_minor,tax_minor,inbound_minor,
@@ -23,11 +25,11 @@ function setup(t){
     sql.prepare(`SELECT count(*) AS n FROM ${table} WHERE action='priceRenew'`).get().n);
   price('BAG-A');
   price('BAG-B');
-  return {sql,price,prices,counts,run};
+  return {sql,price,prices,counts,run,db,sales:f.users.sales};
 }
 
 test('原价续期只追加指定批次的最新报价，保留成本凭据，预演及重试不重复写入',async t=>{
-  const {sql,price,prices,counts,run}=setup(t);
+  const {sql,price,prices,counts,run,db,sales}=setup(t);
   for(const sku of ['WITHDRAWN','REPLACED','OTHER','UNPRICED'])
     sql.prepare('INSERT INTO sku_settings(sku,name,updated_at) VALUES(?,?,?)').run(sku,sku,'2026-11-01');
   price('WITHDRAWN');
@@ -45,7 +47,12 @@ test('原价续期只追加指定批次的最新报价，保留成本凭据，�
 
   assert.equal((await run()).renewed,1);
   const after=prices(),next=after.find(p=>p.sku==='BAG-A'&&p.version===2);
-  assert.equal(next.valid_until,'2027-01-14');
+  assert.equal(publicPrice(next,'2099-12-31').longTerm,true);
+  assert.equal(publicPrice(next).validUntil,null);
+  const customerQuote=(await readWholesaleQuote(db,sales)).products.find(p=>p.sku==='BAG-A');
+  assert.equal(customerQuote.validUntil,null);
+  assert.equal(customerQuote.standardPrice,149900);
+  assert.ok(!('minimumPrice' in customerQuote));
   assert.deepEqual(after.filter(p=>p!==next),before);
   const source=before.find(p=>p.sku==='BAG-A');
   for(const key of ['status','purchase_minor','freight_minor','tax_minor','inbound_minor','standard_markup_bp',
