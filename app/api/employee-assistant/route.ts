@@ -9,7 +9,8 @@ import {env} from 'cloudflare:workers';
 import {requireActor,HttpError} from '../../../lib/auth';
 import {saveGuideFeedback} from '../../../lib/employee-learning.mjs';
 import {recentKnowledge} from '../../../lib/employee-knowledge.mjs';
-import {answerWithKnowledge,assistantHome} from '../../../lib/employee-assistant.mjs';
+import {answerWithKnowledge,assistantHome,maxGuideSteps} from '../../../lib/employee-assistant.mjs';
+import {validWholesaleSku} from '../../../lib/employee-wholesale.mjs';
 
 import {currentHandbook,importHandbook} from '../../../lib/employee-handbook-store.mjs';
 
@@ -83,7 +84,8 @@ export async function POST(request:Request) {
       (input.planContext!==undefined&&!validPlanContext(input.planContext))||
       (input.decisionContext!==undefined&&!validDecisionContext(input.decisionContext))||
       (input.productionContext!==undefined&&!validProductionContext(input.productionContext))||
-      (input.previousStep!==undefined&&(!Number.isInteger(input.previousStep)||input.previousStep<0||input.previousStep>4))||
+      (input.wholesaleSku!==undefined&&!validWholesaleSku(input.wholesaleSku))||
+      (input.previousStep!==undefined&&(!Number.isInteger(input.previousStep)||input.previousStep<0||input.previousStep>maxGuideSteps))||
       (input.mode!==undefined&&!['auto','internal','public'].includes(input.mode))||
       (input.knowledgeId!==undefined&&(typeof input.knowledgeId!=='string'||!/^[0-9a-f]{64}$/.test(input.knowledgeId))))throw new HttpError(400,'无效的知识查询');
     const response=await answerWithKnowledge(database(),actor,input,{...modelOptions(),signal:request.signal});

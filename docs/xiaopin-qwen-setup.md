@@ -46,7 +46,7 @@ node --env-file=secrets/qwen.env scripts/check-employee-model.mjs --search
 
 2026-12-06 按用户确认将适配代码纳入发布，现有 OpenAI 模型保持不变；本批不配置千问生产密钥、不切换提供方。以后切换前须通过上述两类真实调用及岗位回归，再配置生产加密 Secret、服务只读密钥文件和对应环境变量，部署后验证实际运行版本与浏览器。现有发布通道仅配置 OpenAI Secret，不能只修改模型名称就声称千问已上线。
 
-回退时选择 `EMPLOYEE_AI_PROVIDER=openai`，并清除千问模型覆盖或设回 `EMPLOYEE_AI_MODEL=gpt-5.4-mini`，恢复对应 OpenAI 私密文件和配置。默认不设置提供方时保持原 OpenAI 行为。
+回退时选择 `EMPLOYEE_AI_PROVIDER=openai`，清除千问模型覆盖并恢复对应 OpenAI 私密文件和配置。OpenAI 默认使用 `gpt-6.2-sol`。如需沿用旧模型，可显式设置 `EMPLOYEE_AI_MODEL=gpt-5.4-mini`。切换后用 `node scripts/check-employee-model.mjs` 验证实际调用。
 
 ## 官方依据
 
