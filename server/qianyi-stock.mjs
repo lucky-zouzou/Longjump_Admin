@@ -68,9 +68,14 @@ export function createQianyiStock({db,now=()=>new Date()}){
   }
   const byMoves=new Map();for(const m of moves){const k=key(m.site,m.sku);if(!byMoves.has(k))byMoves.set(k,[]);byMoves.get(k).push(m);}
   const periodStatus=new Map(all('SELECT month,status FROM finance_period_events ORDER BY revision').map(r=>[r.month,r.status]));
+  // All pools in this preview use one instant, with each country's own month boundary.
+  const asOf=now(),closedSites=new Set();
+  for(const site of new Set(rules.map(r=>r.site))){
+   if(periodStatus.get(qianyiDate(asOf,site).slice(0,7))==='closed')closedSites.add(site);
+  }
   const pools=grouped.pools.filter(p=>!incomplete.has(key(p.site,p.sku))).map(p=>{
    const previous=map.get(key(p.site,p.sku)),local=channels.map(ch=>byBalance.get(key(p.site,p.sku)+ch)||{qty:0,reserved_qty:0,pending_shelf_qty:0,quarantine_qty:0}),relevant=(byMoves.get(key(p.site,p.sku))||[]).filter(m=>channels.includes(m.channel)),issues=[];
-   if(periodStatus.get(qianyiDate(now(),p.site).slice(0,7))==='closed')issues.push('当前月份已关账，库存待财务复核');
+   if(closedSites.has(p.site))issues.push('当前月份已关账，库存待财务复核');
    const transfers=relevant.filter(m=>m.reference_type==='渠道库存调拨');
    const offset=transfers.filter(m=>m.channel==='TikTok').reduce((n,m)=>n+m.qty_delta,0);
    if(transfers.reduce((n,m)=>n+m.qty_delta,0)!==0)issues.push('渠道调拨记录不平衡');
@@ -86,7 +91,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
    if(local.some(b=>b.pending_shelf_qty||b.quarantine_qty))issues.push('本地待上架或隔离流程待关联；不叠加到千易实物数');
    const pendingQty=channels.map(ch=>pending.filter(m=>m.channel===ch&&m.qty_delta<0).reduce((n,m)=>n-m.qty_delta,0));
    if(local.some((b,i)=>b.reserved_qty<0||b.reserved_qty>Math.max(0,[tk,sh][i]-pendingQty[i])))issues.push('渠道份额不足以覆盖已锁订单；实物数仍取千易');
-   const result={...p,quotaBlocked:periodStatus.get(qianyiDate(now(),p.site).slice(0,7))==='closed',tiktokQty:tk,shopeeQty:sh,pendingQty,quotaQty:[Math.max(0,tk-pendingQty[0]),Math.max(0,sh-pendingQty[1])],matchedCount:new Set(relevant.map(m=>byShipment.get(m.id)).filter(s=>s?.status==='matched')).size,local:local.map((b,i)=>({channel:channels[i],qty:b.qty,reserved:b.reserved_qty})),raced:raced.length>0,pending:pending.map(m=>({id:m.id,channel:m.channel,shipmentNo:byShipment.get(m.id)?.shipmentNo,bill:byShipment.get(m.id)?.bill,warehouse:byShipment.get(m.id)?.warehouse,type:m.movement_type,reference:m.reference_id,qty:m.qty_delta,at:m.created_at})),issue:issues.join('；'),status:issues.length?'review':'ready',cursor:readCursor,baselineCursor:minimum};
+   const result={...p,quotaBlocked:closedSites.has(p.site),tiktokQty:tk,shopeeQty:sh,pendingQty,quotaQty:[Math.max(0,tk-pendingQty[0]),Math.max(0,sh-pendingQty[1])],matchedCount:new Set(relevant.map(m=>byShipment.get(m.id)).filter(s=>s?.status==='matched')).size,local:local.map((b,i)=>({channel:channels[i],qty:b.qty,reserved:b.reserved_qty})),raced:raced.length>0,pending:pending.map(m=>({id:m.id,channel:m.channel,shipmentNo:byShipment.get(m.id)?.shipmentNo,bill:byShipment.get(m.id)?.bill,warehouse:byShipment.get(m.id)?.warehouse,type:m.movement_type,reference:m.reference_id,qty:m.qty_delta,at:m.created_at})),issue:issues.join('；'),status:issues.length?'review':'ready',cursor:readCursor,baselineCursor:minimum};
    return result;
   });
   const keys=new Set(pools.map(p=>key(p.site,p.sku)));
@@ -127,7 +132,12 @@ export function createQianyiStock({db,now=()=>new Date()}){
     p=preview({readCursor});
    }
    const src=source(),canonical=qianyiSkuMatcher(all('SELECT sku FROM sku_settings'));
-   for(const raw of src.inventory){const sku=canonical(raw.sku).sku,rule=JSON.parse(one('SELECT warehouse_rules_json FROM qianyi_settings WHERE id=1').warehouse_rules_json).find(w=>String(w.id)===String(raw.warehouseId));if(sku&&rule)db.prepare('INSERT INTO qianyi_warehouse_stock_seen VALUES(?,?,?,?) ON CONFLICT(warehouse_id,sku) DO UPDATE SET last_seen_run=excluded.last_seen_run').run(String(raw.warehouseId),rule.site,sku,p.runId);}
+   const rulesById=new Map(JSON.parse(one('SELECT warehouse_rules_json FROM qianyi_settings WHERE id=1').warehouse_rules_json).map(w=>[String(w.id),w]));
+   const markSeen=db.prepare('INSERT INTO qianyi_warehouse_stock_seen VALUES(?,?,?,?) ON CONFLICT(warehouse_id,sku) DO UPDATE SET last_seen_run=excluded.last_seen_run');
+   for(const raw of src.inventory){
+    const sku=canonical(raw.sku).sku,rule=rulesById.get(String(raw.warehouseId));
+    if(sku&&rule)markSeen.run(String(raw.warehouseId),rule.site,sku,p.runId);
+   }
 
    for(const r of p.pools){
     if(only&&(r.site!==only.site||r.sku!==only.sku))continue;

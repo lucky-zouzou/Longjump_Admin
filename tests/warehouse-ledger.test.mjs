@@ -7,6 +7,22 @@ const call=(f,a,p)=>mutateWarehouseLedger(f.db,a,{operationId:crypto.randomUUID(
 function warehouses(f){for(const [code,site,channel] of [['ID-TK','印尼','TikTok'],['ID-SP','印尼','Shopee']])f.sqlite.prepare('INSERT INTO warehouses(id,code,site,channel,name,active,created_at,updated_at) VALUES(?,?,?,?,?,1,?,?)').run(code,code,site,channel,code+'主仓','2026-01-01','2026-01-01');}
 async function owner(f){return (await call(f,f.users.finance,{action:'ownerCreate',code:'LJ',name:'测试公司',kind:'company',evidence:'测试货权合同'})).id;}
 const balance=(f,channel='TikTok')=>f.sqlite.prepare("SELECT * FROM inventory_balances WHERE site='印尼' AND channel=? AND sku='BAG-A'").get(channel);
+test('同一批发明细不能把已在办公室登记的退货凭证再提交到仓库台账',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());warehouses(f);
+ const ownerId=await owner(f),order=await f.create({qty:6});
+ await f.approve(order);await f.ship(order,6);
+ const itemId=f.sqlite.prepare('SELECT id FROM wholesale_order_items WHERE order_id=?').get(order).id;
+ await f.change(f.users.admin,order,'orderReturn',{itemId,qty:1,reason:'TEST office',proofRef:'LJ-011',businessDate:new Date(Date.now()+7*3600000).toISOString().slice(0,10),
+   offsite:true,checked:true,resellable:true,location:'TEST office',custodian:'TEST'});
+ const source=(await readWarehouseLedger(f.db,f.users.admin)).origins.find(o=>o.kind==='wholesale'&&o.channel==='TikTok');
+ const payload={action:'returnReceive',sourceKey:source.key,sourceVersion:source.version,ownerId,warehouseKey:'local:ID-TK',lotCode:'RETURN-23',qty:1,evidence:'实收清点签收单',receivedConfirmed:true};
+ const prior=balance(f);
+ await assert.rejects(call(f,f.users.supply,{...payload,reference:'ｌｊ - 011'}),/已登记退货/);
+ assert.deepEqual(balance(f),prior);
+ await call(f,f.users.supply,{...payload,reference:'LJ-012'});
+ await assert.rejects(call(f,f.users.supply,{...payload,reference:'lj- 012'}),/已登记退货/);
+ assert.equal(balance(f).quarantine_qty,prior.quarantine_qty+1);
+});
 async function source(f){return (await warehouseLedgerSources(f.db)).sources.find(s=>s.kind==='local'&&s.site==='印尼'&&s.channel==='TikTok'&&s.sku==='BAG-A');}
 const allocation=(s,o)=>({ownerId:o,warehouseKey:'local:ID-TK',lotCode:'LOT-001',available:s.available,reserved:s.reserved,pending:s.pending,quarantine:s.quarantine,unclassified:s.unclassified});
 async function receiveLocal(f,n=2){warehouses(f);const oid=await owner(f),order=await f.create({qty:5});await f.approve(order);await f.ship(order,5);const data=await readWarehouseLedger(f.db,f.users.admin),origin=data.origins.find(o=>o.kind==='wholesale'&&o.channel==='TikTok');const payload={action:'returnReceive',sourceKey:origin.key,sourceVersion:origin.version,ownerId:oid,warehouseKey:'local:ID-TK',lotCode:'RETURN-01',qty:n,reference:'RECEIPT-01',evidence:'实收清点签收单',receivedConfirmed:true};const before=balance(f);const result=await call(f,f.users.supply,payload);return {id:result.id,payload,origin,before,order};}

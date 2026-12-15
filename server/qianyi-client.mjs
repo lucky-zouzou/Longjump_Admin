@@ -42,6 +42,7 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
  }
  async function list(serviceType,params={},maxPages=500){
   let rows=[],total=null;const pageHashes=new Set();
+  const logIds=serviceType==='QUERY_INVENTORY_LOG_LIST'?new Set():null;
   for(let page=1;page<=maxPages;page++){
    const request={...params,page,pageSize:200};
    let d;
@@ -49,7 +50,7 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    catch(error){
     // Retry an interrupted read once, never credentials, business failures or
     // partial lists. Pagination integrity checks still apply to the whole list.
-    if(!['QUERY_WAREHOUSE_LIST','QUERY_SIMPLE_LIST_INVENTORY_V2','QUERY_INVENTORY_LOG_LIST'].includes(serviceType)
+    if(!['QUERY_WAREHOUSE_LIST','QUERY_SIMPLE_LIST_INVENTORY_V2','QUERY_INVENTORY_LOG_LIST','QUERY_RETURN_ORDER_LIST'].includes(serviceType)
      ||error.status!==503||!['NETWORK','HTTP_408','HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504'].includes(error.code))throw error;
     await pause(error.code==='HTTP_429'?5000:1200);
     d=await query(serviceType,request);
@@ -59,8 +60,17 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    if(d.result.length){const h=createHash('sha256').update(JSON.stringify(d.result)).digest('hex');if(pageHashes.has(h))throw qianyiError(502,'千易重复返回同一页，已停止同步','REPEATED_PAGE');pageHashes.add(h);}
    rows.push(...d.result);
    if(total!==null&&rows.length>total)throw qianyiError(502,'千易分页数量不一致','INCOMPLETE_PAGE');
-   if(total!==null&&rows.length===total)return rows;
-   if(d.result.length<200){if(total!==null&&rows.length!==total)throw qianyiError(502,'千易数据未完整返回，保留上次结果','INCOMPLETE_PAGE');return rows;}
+   if(d.result.length<200&&total!==null&&rows.length!==total)throw qianyiError(502,'千易数据未完整返回，保留上次结果','INCOMPLETE_PAGE');
+   // A shifted page can repeat just one log and conceal a missing shipment line
+   // even when the reported total and every whole-page hash look correct.
+   if(logIds)for(const row of d.result){
+    const id=String(row?.uniqueId??'').trim();
+    if(!id)continue; // The persistence layer validates missing and unsafe IDs.
+    const key=params.warehouseName?id:JSON.stringify([String(row.warehouseId??row.warehouseName??''),id]);
+    if(logIds.has(key))throw qianyiError(409,'千易同仓库存流水编号重复，本次流水未用于核对，请重新同步','DUPLICATE_LOG_ID');
+    logIds.add(key);
+   }
+   if(rows.length===total||d.result.length<200)return rows;
   }
   throw qianyiError(502,'千易查询超过单次处理范围，请缩短日期范围','PAGE_LIMIT');
  }

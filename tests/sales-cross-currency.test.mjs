@@ -25,6 +25,30 @@ function spend(f,more={}){
 }
 const read=(f,filters=range,actor=f.users.admin)=>readSalesDashboard(f.db,actor,filters,today);
 
+test('四种销售汇总只读一次渠道广告费，合计前不取整，保留空值、维度和顺序',async t=>{
+ const f=setup(t),next='2026-11-09';
+ for(const d of [next,date]){
+  sale(f,{date:d,revenue:10.004,adCost:1.004});
+  sale(f,{date:d,channel:'Shopee',currency:'USD',revenue:null,kind:'partial'});
+ }
+ const batch=f.db.batch;
+ let spendQueries=0;
+ f.db.batch=statements=>{
+  spendQueries+=statements.filter(s=>/FROM sales_ad_spend\b/i.test(s.sql)).length;
+  return batch(statements);
+ };
+ const report=await read(f,{from:date,to:next});
+ assert.equal(spendQueries,1);
+ const amounts=rows=>rows.map(r=>[r.currency,r.revenue,r.adCost,r.revenueMissing,r.costMissing]);
+ assert.deepEqual(amounts(report.currencies),[['CNY',20.01,2.01,0,0],['USD',null,null,2,2]]);
+ assert.deepEqual(amounts(report.scopes),[['USD',null,null,2,2],['CNY',20.01,2.01,0,0]]);
+ assert.deepEqual(amounts(report.daily),[date,next].flatMap(()=>[['CNY',10,1,0,0],['USD',null,null,1,1]]));
+ assert.deepEqual(report.dayScopes.map(r=>[r.date,r.channel]),[date,next].flatMap(d=>[[d,'Shopee'],[d,'TikTok']]));
+ for(const [rows,keys] of [[report.currencies,[]],[report.scopes,['site','channel']],[report.daily,['date']],[report.dayScopes,['date','site','channel']]]){
+  for(const row of rows)assert.deepEqual(Object.keys(row).filter(k=>['kind','date','site','channel'].includes(k)),keys);
+ }
+});
+
 test('泰国两天人民币销售匹配美元广告费：59条误报消除，原币金额仅计一次',async t=>{
  const f=setup(t);
  for(const [d,n,amount] of [['2026-10-27',26,236.81],[date,33,231.24]]){

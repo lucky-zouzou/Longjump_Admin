@@ -85,6 +85,26 @@ test('known new products stay observing, cannot auto-propose clearance and do no
  assert.equal((await f.item()).status,'zero');assert.equal((await zeroSalesNotifications(f.db,f.users.finance,now))[0].alert.confirmed,1);
 });
 
+test('零动销列表与完整流水在销售、冲销、漏记扣库后给出相同结论',async t=>{
+ const f=setup(t);f.zero();
+ const check=async(matched,net)=>{
+  const detail=await f.read(f.users.indonesia,now,{site:'印尼',channel:'TikTok',sku:'BAG-A'});
+  const list=(await f.item()).channels.find(c=>c.channel==='TikTok');
+  assert.equal(list.stockMatched,matched);
+  assert.equal(list.netDeductedQty,net);
+  assert.equal(list.stockMatched,detail.progress.stockMatched);
+  assert.equal(list.netDeductedQty,detail.progress.netDeductedQty);
+  assert.equal(list.canApply,detail.canApply);
+ };
+ const batch=await (await svc.salesImport(f.users.indonesia,sale())).json();
+ await check(true,3);
+ await svc.reverseSalesImport(f.users.indonesia,{importId:batch.importId,reason:'核对后冲销错误批次'});
+ await check(true,0);
+ f.sqlite.exec('CREATE TRIGGER skip_sale_move BEFORE INSERT ON inventory_movements BEGIN SELECT RAISE(IGNORE); END');
+ await svc.salesImport(f.users.indonesia,sale());
+ await check(false,0);
+});
+
 test('legacy sales without import headers remain unmatched evidence and cannot break the 30-day pool',async t=>{
  const f=setup(t);f.zero();
  for(const [i,date] of [dates[29],dates[7]].entries())f.sqlite.prepare("INSERT INTO sales_records(id,import_id,site,channel,sku,business_date,qty,currency,actor_id,created_at) VALUES(?,?,'印尼','TikTok','BAG-A',?,1,'IDR','id-ops',?)").run('orphan-'+i,'missing-header-'+i,date,date);

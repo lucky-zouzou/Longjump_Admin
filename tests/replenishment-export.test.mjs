@@ -57,6 +57,16 @@ test('导出不按图表或导入上限截断，零建议和负库存行完整�
   assert.equal(summary(empty,'SKU种类数'),0);assert.equal(summary(empty,'建议启动生产'),0);assert.equal(book.Sheets['站点SKU明细']['!ref'],'A1:Y1');
 });
 
+test('预测导出保留千易过期份额与批发首单的核实状态，其余明细仍能导出',()=>{
+  const data=snapshot([row({qty:null,inventoryKnown:false,suggestedProduction:null,suggestedReplenishment:null,
+    wholesaleDemand:{netQty:100,orders:1,daily:0}}),row({sku:'S2'})]);
+  const sheets=replenishmentExportSheets(data);
+  assert.equal(summary(sheets,'可售库存'),'待核实');
+  assert.equal(summary(sheets,'建议启动生产'),'待核实');
+  assert.deepEqual(values(sheets,'站点SKU明细','可售库存'),['待核实',80]);
+  assert.match(values(sheets,'站点SKU明细','判断依据')[0],/批发净出库 100 件，1 张有效订单，日均计入 0.00 件/);
+});
+
 test('缺失、重复、失配的数据不得默默变零或生成无法对账的Excel',()=>{
   assert.throws(()=>replenishmentExportSheets({...snapshot(),generatedAt:undefined}),/数据时间/);
   assert.throws(()=>replenishmentExportSheets(snapshot([row(),row()])),/重复记录/);

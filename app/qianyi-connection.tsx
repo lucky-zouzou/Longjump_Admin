@@ -10,13 +10,49 @@ const stamp=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'�
 const tomorrow=()=>new Date(Date.now()+32*3600000).toISOString().slice(0,10);
 const yesterday=()=>new Date(Date.now()-16*3600000).toISOString().slice(0,10);
 const labels:Row={preview:'待接管',review:'待核对',imported:'已入日报',success:'已完成',partial:'部分待重试',failed:'读取失败',running:'正在读取',interrupted:'中断待重试'};
+const summaryUrl='/api/qianyi?summary=1';
+async function readConnection(open:boolean,signal:AbortSignal,pollScope:string|undefined,clearAccess:()=>void){
+ async function read(url:string){
+  const response=await fetch(url,{cache:'no-store',signal});
+  signal.throwIfAborted();
+  if([401,403,404].includes(response.status)){
+   clearAccess();
+   return null;
+  }
+  const data=await response.json().catch(()=>{throw Error('千易状态读取失败，请稍后刷新。');});
+  signal.throwIfAborted();
+  if(!response.ok)throw Error(data.error||'读取失败');
+  return data;
+ }
+ if(!open)return read(summaryUrl);
+ // While a sync is running keep the current detail. Never reuse it across access changes.
+ if(pollScope){
+  const progress=await read(summaryUrl);
+  if(!progress)return null;
+  if(progress.scopeHash!==pollScope)clearAccess();
+  else if(progress.running)return undefined;
+ }
+ return read('/api/qianyi');
+}
 export default function QianyiConnection({manage=false,financial=false,initialReviewId='',initialBatchId='',stockSite='',stockSku='',onApproved}:{manage?:boolean;financial?:boolean;initialReviewId?:string;initialBatchId?:string;stockSite?:string;stockSku?:string;onApproved?:()=>void}){
  const[data,setData]=useState<Row|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[config,setConfig]=useState<Row|null>(null),[date,setDate]=useState(yesterday()),[open,setOpen]=useState(manage||!!initialReviewId),[directoryOpen,setDirectoryOpen]=useState(false);
  const awaitedRun=useRef('');
- const request=useRef<AbortController|null>(null),endpoint=open?'/api/qianyi':'/api/qianyi?summary=1';
- const load=useCallback(async()=>{request.current?.abort();const controller=new AbortController();request.current=controller;
-  try{const r=await fetch(endpoint,{cache:'no-store',signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20000)])});if(r.status===403||r.status===404){if(!controller.signal.aborted){setData(null);if(initialReviewId)setError('无法读取这笔千易日报，请确认登录和总部财务权限。');}return;}const d=await r.json();if(!r.ok)throw Error(d.error||'读取失败');if(!controller.signal.aborted){
-    setData(d);setError('');
+ const request=useRef<AbortController|null>(null);
+ const clearAccess=useCallback(()=>{
+  awaitedRun.current='';
+  setData(null);setConfig(null);setMessage('');setDirectoryOpen(false);
+  setError(initialReviewId?'无法读取这笔千易日报，请确认登录和总部财务权限。':'');
+ },[initialReviewId]);
+ const load=useCallback(async(pollScope?:string)=>{
+  request.current?.abort();
+  const controller=new AbortController();request.current=controller;
+  try{
+   const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]);
+   const d=await readConnection(open,signal,pollScope,clearAccess);
+   if(controller.signal.aborted||d===null)return;
+   setError('');
+   if(d){
+    setData(d);
     if(awaitedRun.current&&!d.running&&!d.summary){
      const run=d.runs?.find((entry:Row)=>entry.id===awaitedRun.current);
      awaitedRun.current='';
@@ -26,9 +62,16 @@ export default function QianyiConnection({manage=false,financial=false,initialRe
    }}
   catch(e){if(!controller.signal.aborted)throw e;}
   finally{if(request.current===controller)request.current=null;}
- },[endpoint,initialReviewId]);
+ },[open,clearAccess]);
  useEffect(()=>{let active=true;void Promise.resolve().then(()=>active?load():undefined).catch(e=>{if(active)setError(e.message);});return()=>{active=false;request.current?.abort();};},[load]);
- useEffect(()=>{if(!data?.running||busy)return;const timer=setInterval(()=>{if(document.visibilityState==='visible'&&!request.current)void load().catch(e=>setError(e.message));},4000);return()=>clearInterval(timer);},[data?.running,busy,load]);
+ const pollScope=open&&!data?.summary?data?.scopeHash:undefined;
+ useEffect(()=>{
+  if(!data?.running||busy)return;
+  const timer=setInterval(()=>{
+   if(document.visibilityState==='visible'&&!request.current)void load(pollScope).catch(e=>setError(e.message));
+  },4000);
+  return()=>clearInterval(timer);
+ },[data?.running,busy,load,pollScope]);
  async function act(input:Row){request.current?.abort();setBusy(true);setError('');setMessage('');try{const r=await fetch('/api/qianyi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(input)}),d=await r.json();if(!r.ok)throw Error(d.error||'操作未完成');setData(d);setConfig(null);if(input.action==='approve')onApproved?.();
   if(r.status===202)awaitedRun.current=d.runs?.[0]?.id||'';
   if(['requestDaily','approve','reject','reconcileDaily','refreshCases','confirmStock'].includes(input.action))window.dispatchEvent(new Event('workflow-tasks-changed'));

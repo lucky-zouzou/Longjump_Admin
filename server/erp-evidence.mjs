@@ -1,3 +1,4 @@
+import {approvedOwner} from '../lib/sales-ownership.mjs';
 import {qianyiDate} from '../lib/qianyi-model.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
@@ -22,10 +23,13 @@ export function refreshCase(db,{key,kind,scope,sourceVersion,issue,at}){
  db.prepare('INSERT INTO reconciliation_events VALUES(?,?,?,?,NULL,?)').run(randomUUID(),key,version,JSON.stringify({sourceRecheck:true,previousState:old.state,state,sourceVersion,issue}),at);
 }
 export function persistDayEvidence(db,g,runId,at){
+ const directory=db.prepare('SELECT payload_json FROM business_directory_versions WHERE effective_date<=? ORDER BY effective_date DESC,revision DESC LIMIT 1').get(g.date);
+ // Backfills must not stamp the current operator onto older dispatches.
+ // Missing attribution stays unresolved until a dated roster supports it.
+ const owners=directory?new Map(JSON.parse(directory.payload_json).map(s=>[s.id,approvedOwner(g,s)])):
+  new Map(db.prepare('SELECT shop_id,user_id FROM operator_shop_assignments WHERE substr(updated_at,1,10)<=?').all(g.date).map(a=>[a.shop_id,a.user_id]));
  for(const row of g.lines||[]){
-  const directory=db.prepare('SELECT payload_json FROM business_directory_versions WHERE effective_date<=? ORDER BY effective_date DESC,revision DESC LIMIT 1').get(g.date);
-  const approved=directory&&JSON.parse(directory.payload_json).find(s=>s.id===row.shopId);
-  const owner=approved?.ownerId||db.prepare('SELECT user_id FROM operator_shop_assignments WHERE shop_id=?').get(row.shopId)?.user_id||null;
+  const owner=owners.get(row.shopId)||null;
   const key=JSON.stringify([row.shopId,row.orderNumber,row.lineId]);
   const previous=db.prepare("SELECT payload_json FROM erp_facts WHERE kind='sale' AND source_key=? ORDER BY revision LIMIT 1").get(key);
   // First observed attribution stays fixed until an explicit historical correction.
