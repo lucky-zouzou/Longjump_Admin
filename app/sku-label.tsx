@@ -1,7 +1,7 @@
 "use client";
 import {createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
-import {PRODUCT_IMAGE_ROLES} from '../lib/product-images.mjs';
+import {PRODUCT_IMAGE_ROLES, productImageUrl} from '../lib/product-images.mjs';
 import {useWholesaleLanguage, type WholesaleLanguage} from './wholesale-language';
 import {translateWholesale} from '../lib/wholesale-i18n.mjs';
 import './sku-label.css';
@@ -10,7 +10,6 @@ type ImageIndex = Map<string, string>;
 type Preview = {sku:string; src:string; language:WholesaleLanguage};
 type ImageContext = {images:ImageIndex; state:'loading'|'ready'|'error'; load:(force?:boolean)=>void; open:(value:Preview)=>void};
 const Context = createContext<ImageContext|null>(null);
-const source = (id:string) => '/api/product-information/files?id='+encodeURIComponent(id);
 
 export function SkuImagesProvider({role, children}:{role:string; children:ReactNode}) {
     const [images,setImages] = useState<ImageIndex>(()=>new Map()), [state,setState] = useState<ImageContext['state']>('loading');
@@ -44,19 +43,20 @@ export function SkuImagesProvider({role, children}:{role:string; children:ReactN
 
 // Exact SKU matching avoids accidentally showing another colour/size's photograph.
 // In an existing clickable card, preview=false keeps valid, single-action controls.
-export default function SkuLabel({sku,preview=true}:{sku:string|undefined|null;preview?:boolean}) {
+export default function SkuLabel({sku,preview=true,description}:{sku:string|undefined|null;preview?:boolean;description?:string}) {
     const {language,t}=useWholesaleLanguage();
     const context=useContext(Context), id=sku?context?.images.get(sku):undefined;
     const [failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0);
     useEffect(()=>{if(sku)context?.load();},[sku,context?.load]);
     useEffect(()=>{setFailed(false);setAttempt(0);},[id]);
     if(!sku)return <>—</>;
-    if(!context)return <>{sku}</>;
-    const src=id?source(id):'',error=failed||context.state==='error';
+    const caption=<>{sku}{description&&<small>{description}</small>}</>;
+    if(!context)return caption;
+    const src=id?productImageUrl(id):'',error=failed||context.state==='error';
     const text=t(error?'重试':context.state==='loading'?'载入中':'待补图');
     const title=error?t(preview?'{0} 图片加载失败，点击重试':'{0} 图片暂不可用',[sku]):src?t(preview?'查看 {0} 商品大图':'{0} 商品图',[sku]):`${sku} ${text}`;
     const thumbnail=src&&!failed?<img key={id+':'+attempt} src={src} alt={t('{0} 商品图',[sku])} width={40} height={40} loading="lazy" decoding="async" onError={()=>setFailed(true)}/>:<span className="sku-photo-placeholder"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg><span>{preview?text:error?t('图片异常'):text}</span></span>;
-    return <span className="sku-label" data-sku={sku}>{preview&&(src||error)?<button type="button" className="sku-photo" aria-label={title} title={title} onClick={e=>{e.stopPropagation();if(error){setFailed(false);setAttempt(n=>n+1);if(context.state==='error')context.load(true);}else context.open({sku,src,language});}}>{thumbnail}</button>:<span className="sku-photo" title={title}>{thumbnail}</span>}<span className="sku-code">{sku}</span></span>;
+    return <span className="sku-label" data-sku={sku}>{preview&&(src||error)?<button type="button" className="sku-photo" aria-label={title} title={title} onClick={e=>{e.stopPropagation();if(error){setFailed(false);setAttempt(n=>n+1);context.load(true);}else context.open({sku,src,language});}}>{thumbnail}</button>:<span className="sku-photo" title={title}>{thumbnail}</span>}<span className="sku-code">{caption}</span></span>;
 }
 
 function ImagePreview({image,close}:{image:Preview;close:()=>void}) {

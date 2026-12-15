@@ -36,10 +36,33 @@ test('图片按完整SKU精确匹配，缺图不借用其他颜色，最新主�
     }finally{f.sqlite.close();}
 });
 
+test('线下销售仅可读完整 SKU 当前主图，不开放历史图片、文件原名、成本或上传',async()=>{
+    const f=fixture();try{
+        const sales=f.users.sales;
+        image(f,'photo-a','BAG-A');
+        assert.equal((await readProductImage(f.db,sales,'photo-a')).name,'product.png');
+        image(f,'photo-b','BAG-A');
+        assert.deepEqual(await readProductImageIndex(f.db,sales),{images:[{sku:'BAG-A',id:'photo-b'}]});
+        await assert.rejects(readProductImage(f.db,sales,'photo-a'),e=>e.status===404);
+        assert.equal((await readProductImage(f.db,f.users.supply,'photo-a')).name,'test-photo-a.png');
+        image(f,'new','BAG-A','2026-11-13T01:00:00Z');
+        await assert.rejects(readProductImage(f.db,sales,'photo-b'),e=>e.status===404);
+        const current=await readProductImage(f.db,sales,'new');
+        assert.equal(current.sku,'BAG-A');
+        assert.equal(current.actor_name,undefined);
+        assert.equal(current.name,'product.png');
+        await assert.rejects(readProductInformation(f.db,sales,'BAG-A'),e=>e.status===403);
+        await assert.rejects(uploadProductImage(f.db,{},sales,{sku:'BAG-A',file:null}),e=>e.status===403);
+        f.sqlite.prepare('UPDATE users SET active=0 WHERE id=?').run(sales.id);
+        await assert.rejects(readProductImageIndex(f.db,sales),e=>e.status===403);
+        await assert.rejects(readProductImage(f.db,sales,'new'),e=>e.status===403);
+    }finally{f.sqlite.close();}
+});
+
 test('图片读取拒绝匿名、未授权角色、停用和权限已变更账号',async()=>{
     const f=fixture();try{
         image(f,'img-a','BAG-A');
-        for(const who of [null,f.users.sales,{...f.users.admin,role:'工厂'},{...f.users.admin,role:'达人BD'},{...f.users.admin,role:'拍摄剪辑'}, {...f.users.admin,role:'运营'}]){
+        for(const who of [null,{...f.users.admin,role:'销售'},{...f.users.admin,role:'工厂'},{...f.users.admin,role:'达人BD'},{...f.users.admin,role:'拍摄剪辑'}, {...f.users.admin,role:'运营'}]){
             await assert.rejects(readProductImageIndex(f.db,who),e=>e.status===403);
             await assert.rejects(readProductImage(f.db,who,'img-a'),e=>e.status===403);
         }
