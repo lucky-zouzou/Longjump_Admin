@@ -1,3 +1,6 @@
+import {approvedOwner,ownershipCalendar} from '../lib/sales-ownership.mjs';
+import {attributedSales,salesAccessQueries,salesAccessDays} from '../lib/sales-shop-scope.mjs';
+import {salesMoneySql} from '../lib/sales-money-quality.mjs';
 import {amountHistory} from './qianyi-amount-history.mjs';
 import {traceSalesAmounts} from './qianyi-sales-amounts.mjs';
 import {dailyInbox,dailyReviewService} from './qianyi-daily-review.mjs';
@@ -292,30 +295,52 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
  }
  function status(a,{summary=false}={}){const u=actor(a),admin=u.role==='管理员',finance=['管理员','财务'].includes(u.role),scope=x=>u.role!=='运营'||x.site===u.site&&x.channel===u.channel;
   const operator=u.role==='运营',canRequest=admin||u.role==='运营主管';
-  const owned=operator?db.prepare('SELECT shop_id FROM operator_shop_assignments WHERE user_id=?').all(u.id):[];
-  const directory=operator&&db.prepare("SELECT payload_json FROM business_directory_versions WHERE effective_date<=? ORDER BY effective_date DESC,revision DESC LIMIT 1").get(qianyiDate(now()));
-  const managed=operator&&(!!owned.length||!!directory||!!db.prepare('SELECT 1 FROM operator_shop_assignments a JOIN qianyi_shops s ON s.id=a.shop_id WHERE s.site=? AND s.channel=?').get(u.site,u.channel));
-  const active=directory&&new Set(JSON.parse(directory.payload_json).filter(s=>s.operating).map(s=>s.id));
-  const shopScope=x=>scope(x)&&(!managed||x.active&&(!active||active.has(x.id))&&owned.some(o=>o.shop_id===x.id));
+  const owned=operator?db.prepare('SELECT shop_id,updated_at FROM operator_shop_assignments WHERE user_id=?').all(u.id):[];
+  const today=qianyiDate(now());
+  const versions=operator?db.prepare('SELECT effective_date,payload_json FROM business_directory_versions WHERE effective_date<=? ORDER BY effective_date DESC,revision DESC'+(summary?' LIMIT 1':'')).all(today):[];
+  const managed=operator&&(!!owned.length||!!versions.length||!!db.prepare('SELECT 1 FROM operator_shop_assignments a JOIN qianyi_shops s ON s.id=a.shop_id WHERE s.site=? AND s.channel=?').get(u.site,u.channel));
+  const calendar=ownershipCalendar(versions),live=calendar(today);
+  const clock=managed?db.prepare("SELECT version FROM operator_workspace_clock WHERE id='global'").get().version:null;
+  const shopScope=x=>scope(x)&&(!managed||x.active&&(!live||approvedOwner(x,live.shops.get(x.id))===u.id)&&owned.some(o=>o.shop_id===x.id));
   // Collapsed connection cards need only connection/date status. Do not parse
   // ERP order, settlement and stock snapshots on every sales/finance page visit.
-  if(summary){const config=settings();return {summary:true,configured:!!credentials()||!!client,running,
+  const shops=db.prepare(summary?'SELECT id,site,channel,active FROM qianyi_shops ORDER BY site,channel,name':'SELECT * FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope);
+  // A poll may keep the existing detail only for the same actor, role and visible shop set.
+  const scopeHash=hash([u.id,u.role,u.site,u.channel,!!managed,clock,versions[0]?.effective_date,shops.map(x=>[x.id,x.site,x.channel,x.active])]);
+  if(summary){const config=settings();return {summary:true,scopeHash,configured:!!credentials()||!!client,running,
    pendingReplacements:finance?db.prepare("SELECT count(*) n FROM qianyi_daily_replacements WHERE status='pending'").get().n:0,
-   shops:db.prepare('SELECT id,site,channel,active FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope),
+   shops,
    daily:db.prepare("SELECT scope,fetched_at FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 1").all(),
    takeover:{enabled:!!config.import_enabled,startDate:config.start_date}};}
-  const shops=db.prepare('SELECT * FROM qianyi_shops ORDER BY site,channel,name').all().filter(shopScope),allowed=new Set(shops.map(x=>x.id));
+  const allowed=new Set(shops.map(x=>x.id));
   const batchWhere=u.role==='运营'?' WHERE site=? AND channel=?':'',batchArgs=u.role==='运营'?[u.site,u.channel]:[];
   const batches=db.prepare('SELECT * FROM qianyi_sales_batches'+batchWhere+' ORDER BY business_date DESC LIMIT 1000').all(...batchArgs)
    .filter(()=>!managed||allowed.size).map(b=>!managed?b:{...pick(b,['business_date','site','channel','status','updated_at']),issue:b.status==='review'?'源单待复核':''});
+  const snapshotsByDay=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all();
+  // Managed workspaces only receive accepted lines attributed to them. A raw
+  // provider snapshot can also contain a predecessor's or unaccepted orders.
+  const byDay=new Map();
+  if(managed&&shops.length&&snapshotsByDay.length){
+   const from=snapshotsByDay.at(-1).scope,to=snapshotsByDay[0].scope;
+   const stores=shops.map(s=>({...s,user_id:u.id,assigned_at:owned.find(o=>o.shop_id===s.id)?.updated_at}));
+   const [sales,days]=salesAccessQueries(u,JSON.stringify([...allowed]),from,to).map(([sql,args])=>db.prepare(sql).all(...args));
+   const access=salesAccessDays(u,{shops:stores,versions,calendar,clock},sales,days,from,to);
+   const visible=db.prepare(`SELECT r.business_date date,r.shop_id shopId,r.sku,r.qty,r.currency,${salesMoneySql('r',true).amount} amount,e.order_id orderNumber
+    FROM ${attributedSales(true)} r JOIN erp_facts e ON e.id=r.id WHERE r.business_date BETWEEN ? AND ?`).all(access.rows,from,to);
+   for(const [date,id] of access.allowed){
+    if(!days.some(d=>d.date===date&&d.shopId===id)&&!visible.some(r=>r.date===date&&r.shopId===id))continue;
+    if(!byDay.has(date))byDay.set(date,{ids:[],lines:visible.filter(r=>r.date===date)});
+    byDay.get(date).ids.push(id);
+   }
+  }
   function dailyScope(g){
    if(!managed)return Object.fromEntries(Object.entries(g).filter(([key])=>key!=='lines'));
-   const lines=(g.lines||[]).filter(l=>allowed.has(l.shopId));
-   return {date:g.date,site:g.site,channel:g.channel,shopIds:(g.shopIds||[]).filter(id=>allowed.has(id)),
+   const {ids,lines}=byDay.get(g.date)||{ids:[],lines:[]};
+   return {date:g.date,site:g.site,channel:g.channel,shopIds:ids,
     orderCount:new Set(lines.map(l=>JSON.stringify([l.shopId,l.orderNumber]))).size,
     rows:lines.map(l=>pick(l,['sku','currency','qty','amount','shopId'])),issues:g.issues.length?['源单待复核']:[]};
   }
-  const daily=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' ORDER BY scope DESC LIMIT 7").all().map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(dailyScope).filter(g=>!managed||g.shopIds.length)}));
+  const daily=snapshotsByDay.map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(dailyScope).filter(g=>!managed||g.shopIds.length)}));
   const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\',\'amount_scan\',\'inventoryLogScan\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];
   const config=settings();
@@ -332,7 +357,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     }
    }
   }
-  return {configured:!!credentials()||!!client,admin,finance,settings:admin?config:null,takeover:{enabled:!!config.import_enabled,startDate:config.start_date},shops,batches,daily,snapshots,settlements,running,
+  return {scopeHash,configured:!!credentials()||!!client,admin,finance,settings:admin?config:null,takeover:{enabled:!!config.import_enabled,startDate:config.start_date},shops,batches,daily,snapshots,settlements,running,
    matching,stockIssues,canRequest,canReview:u.role==='财务',
    pendingReplacements:finance?db.prepare("SELECT count(*) n FROM qianyi_daily_replacements WHERE status='pending'").get().n:0,
    ...(operator?{dailyReplacements:[],reviewCandidates:[]}:dailyInbox(db,{batches,canRequest,at:iso()})),

@@ -63,11 +63,12 @@ test('两人并发完工只提交一次，不能覆盖已完成的数量',()=>sc
  const {order,item}=await production(f),complete=qty=>svc.completeProductionOrder(f.users.admin,{productionOrderId:order.id,evidenceRef:'AUDIT-COMPLETE',note:'并发完工测试',items:[{id:item.id,producedQty:qty}]});
  const [first,second]=await race(f,()=>complete(0),()=>complete(10));assert.equal(second.ok,true);assert.equal(first.ok,false);assert.equal(f.sqlite.prepare('SELECT produced_qty FROM series_production_order_items WHERE id=?').get(item.id).produced_qty,10);
 }));
-test('线下需求按实际库存渠道分配计入预测，合计恰好等于实发',()=>scenario(async f=>{
+test('批发首单按实际库存渠道记录一次，尚无复购时不外推日销',()=>scenario(async f=>{
  const day=indonesiaDate();
  const id=await f.create({qty:5,businessDate:day});await f.approve(id);await f.ship(id,5,day);
  const dashboard=await readSalesDashboard(f.db,f.users.admin,{from:day,to:day}),forecast=await loadForecast(f.db,f.users.admin,dateAt(1));
- const rows=forecast.suggestions.filter(r=>r.site==='印尼'&&r.sku==='BAG-A');assert.equal(dashboard.totalQty,5);assert.equal(rows.reduce((n,r)=>n+r.offlineDailySales.at(-1),0),5);assert.equal(rows.reduce((n,r)=>n+r.estimatedForecastDaily,0),5);
+ const rows=forecast.suggestions.filter(r=>r.site==='印尼'&&r.sku==='BAG-A');assert.equal(dashboard.totalQty,5);assert.equal(rows.reduce((n,r)=>n+r.offlineDailySales.at(-1),0),5);assert.equal(rows.reduce((n,r)=>n+r.estimatedForecastDaily,0),0);
+ for(const row of rows.filter(r=>r.offlineDailySales.at(-1)>0)){assert.equal(row.wholesaleDemand.status,"observe");assert.equal(row.suggestedProduction,null);}
 }));
 test('最近100条历史不能挤掉旧待审批',()=>scenario(async f=>{
  const insert=f.sqlite.prepare('INSERT INTO approval_requests(id,type,month,status,stage,creator_id,creator_role,payload_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)');

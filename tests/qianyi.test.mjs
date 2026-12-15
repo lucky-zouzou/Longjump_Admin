@@ -105,3 +105,84 @@ test('仓库只读查询仅自动重试一次临时故障，权限拒绝和不�
  await assert.rejects(client(async()=>{attempts++;return response({result:[{}],total:2});}).list('QUERY_SIMPLE_LIST_INVENTORY_V2'),e=>e.code==='INCOMPLETE_PAGE');
  assert.equal(attempts,1);
 });
+
+test('退货只读查询仅在临时故障时重试原页一次，拒绝授权或分页异常不重试',async()=>{
+ const service='QUERY_RETURN_ORDER_LIST',pages=[];
+ const rows=Array.from({length:201},(_,id)=>({id}));
+ const c=client(async(_,{body})=>{
+  const {page}=JSON.parse(body.get('bizParam'));pages.push(page);
+  if(pages.length===2)throw Error('timeout');
+  return response({result:rows.slice((page-1)*200,page*200),total:rows.length});
+ });
+ assert.deepEqual(await c.list(service),rows);
+ assert.deepEqual(pages,[1,2,2]);
+ for(const [reply,code,expected] of [
+  [()=>new Response(null,{status:503}),'HTTP_503',2],
+  [()=>new Response(null,{status:429}),'HTTP_429',2],
+  [()=>new Response(null,{status:403}),'HTTP_403',1],
+  [()=>response({state:'failure',errorCode:'NO_PERMISSION'}),'NO_PERMISSION',1],
+  [()=>response({result:[],total:1}),'INCOMPLETE_PAGE',1],
+ ]){
+  let attempts=0;
+  await assert.rejects(client(async()=>{attempts++;return reply();}).list(service),{code});
+  assert.equal(attempts,expected);
+ }
+});
+
+test('库存流水完整多页不丢行，跨页重复按同仓编号拦截，保留整页和数量校验',async()=>{
+ const service='QUERY_INVENTORY_LOG_LIST',rows=Array.from({length:601},(_,uniqueId)=>({uniqueId,warehouseId:10}));
+ const pages=(pageResult,total=rows.length)=>client(async(_,{body})=>{
+  const {page}=JSON.parse(body.get('bizParam'));
+  const result=pageResult(page,rows.slice((page-1)*200,page*200));
+  return response({total:typeof total==='function'?total(page):total,result});
+ });
+ const c=pages((_,result)=>result);
+ assert.deepEqual(await c.list(service,{warehouseName:'A'}),rows);
+ assert.deepEqual(await c.list(service,{warehouseName:'A'}),rows);
+ const lastRow=warehouseId=>pages((page,result)=>page===4?[{uniqueId:'0',warehouseId,sku:'changed'}]:result);
+ await assert.rejects(lastRow('10').list(service),{code:'DUPLICATE_LOG_ID'});
+ assert.equal((await lastRow(11).list(service)).length,601);
+ await assert.rejects(pages(()=>rows.slice(0,200)).list(service),{code:'REPEATED_PAGE'});
+ await assert.rejects(pages(()=>rows.slice(0,200),page=>page===1?601:602).list(service),{code:'CHANGING_PAGE_TOTAL'});
+ await assert.rejects(pages((_,result)=>result,602).list(service),{code:'INCOMPLETE_PAGE'});
+});
+
+test('库存流水跨页重叠保留完整旧快照和发货占用，下一次完整同步后只释放一次',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:clock()});
+ const f=fixture(),db=f.sqlite;t.after(()=>db.close());
+ const w={id:10,name:'TEST WAREHOUSE',country:'ID',status:'UNLOCK'};
+ db.prepare("UPDATE qianyi_settings SET stock_source='qianyi',warehouse_rules_json=? WHERE id=1")
+  .run(JSON.stringify([{id:String(w.id),site:'印尼',name:w.name,allocation:'shared'}]));
+ const log=(uniqueId,billNumber)=>({warehouseName:w.name,warehouseId:w.id,uniqueId,sku:'BAG-A',billNumber,
+  inventoryBefore:100,inventoryAfter:96,inventoryDiff:-4,operateTime:day+' 12:00:00'});
+ let available=100,logs=[log(999,'OLD')];
+ const c=client(async(_,{body})=>{
+  const {page,pageSize}=JSON.parse(body.get('bizParam'));
+  const rows={
+   QUERY_WAREHOUSE_LIST:[w],QUERY_INVENTORY_LOG_LIST:logs,
+   QUERY_SIMPLE_LIST_INVENTORY_V2:[{warehouseId:w.id,warehouse:w.name,sku:'BAG-A',total:available,available,allocated:0,unavailable:0}],
+  }[body.get('serviceType')];
+  return response({result:rows.slice((page-1)*pageSize,page*pageSize),total:rows.length});
+ });
+ const svc=createQianyiSync({db,client:c,credentials:()=>null,now:clock});
+ const sync=async()=>(await svc.sync(f.users.admin,{stockOnly:true})).stock;
+ const pending=()=>db.prepare('SELECT SUM(pending_outbound_qty) n FROM qianyi_quota_state').get().n;
+ const claims=()=>db.prepare('SELECT COUNT(*) n FROM qianyi_outbound_claims').get().n;
+ const previous=await sync();assert.ok(previous.logRead?.run_id);
+ const id=await f.create({qty:4,businessDate:day});await f.approve(id);
+ await f.ship(id,4,day,{warehouse:w.name,erpBillNumber:'00087'});
+ available=96;
+ logs=[...Array.from({length:199},(_,i)=>log(i+1,'OTHER-'+i)),log(500,'00087'),log('500','00087')];
+ const failed=await sync();
+ assert.equal(failed.logCode,'DUPLICATE_LOG_ID');
+ assert.deepEqual(failed.logRead,previous.logRead);
+ assert.deepEqual(db.prepare('SELECT bill_number FROM qianyi_inventory_logs').all().map(r=>r.bill_number),['OLD']);
+ assert.equal(failed.plan.outbound[0].status,'unmatched');
+ assert.equal(pending(),4);assert.equal(claims(),0);
+ logs=[log(500,'00087')];
+ for(let i=0;i<2;i++){
+  const complete=await sync();
+  assert.equal(complete.logCode,'');assert.equal(complete.plan.outbound[0].status,'matched');
+  assert.equal(pending(),0);assert.equal(claims(),1);
+ }
+});

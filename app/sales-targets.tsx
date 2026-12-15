@@ -95,7 +95,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  add('个人贡献',groupRows(data.people));add('站点贡献',groupRows(data.sites));add('小组贡献',groupRows(data.groups));const originalRows=(rows:R[])=>rows.flatMap(r=>r.original.map((o:R)=>({'月份':month,'店铺':r.shopName||'团队','主责运营':r.ownerName,'站点':r.site,'平台':r.channel,'币种':o.currency,'销售额':o.revenue,'实际广告费':o.adCost,'销量':o.qty,'销售额缺失行数':o.revenueMissing,'广告费缺失行数':o.costMissing})));
  if(byShop.length)add('店铺原币明细',originalRows(byShop));
  if(data.rows.length&&!data.rows[0].shopId)add('团队原币明细',originalRows(data.rows));
- add('统计口径',[{'项目':'销售期间','说明':`${month} 各站点当地昨日截止；排除撤销和线下订单；缺报不作零。`},{'项目':'汇率','说明':`最新参考汇率 ${data.fx.effectiveAt||'不可用'}；历史月份也使用此汇率，不是结算汇率。`},{'项目':'库存','说明':`当前快照 ${data.inventoryAt}，不是历史月末库存。占用=非负账面库存+待上架+隔离，预留已在账面内；负库存单列异常。`},{'项目':'贡献','说明':'已知人民币销售额占比，不代表利润贡献；资料不齐时比例仅为已知部分。按店铺归属计入业绩，完成率仅比较设有正目标的部分。团队与店铺分别核算，切勿相加。'},{'项目':'广告与产出','说明':'整店广告费优先覆盖同日同站同渠道的SKU费用，销售与广告币种可以不同，各币种广告费只计一次；ROAS为整体销售额/广告费，不是广告归因产出。'},{'项目':'数据完整性','说明':'空值代表待核实；目标0无完成率；财务费用缺失、疑似重复或汇率缺失时不生成ROAS。'}]);X.writeFile(book,`月度任务与销售贡献_${month}.xlsx`);
+ add('统计口径',[...(data.scopeNotice?[{'项目':'个人范围','说明':data.scopeNotice}]:[]),{'项目':'销售期间','说明':`${month} 各站点当地昨日截止；排除撤销和线下订单；缺报不作零。`},{'项目':'汇率','说明':`最新参考汇率 ${data.fx.effectiveAt||'不可用'}；历史月份也使用此汇率，不是结算汇率。`},{'项目':'库存','说明':`当前快照 ${data.inventoryAt}，不是历史月末库存。占用=非负账面库存+待上架+隔离，预留已在账面内；负库存单列异常。`},{'项目':'贡献','说明':'已知人民币销售额占比，不代表利润贡献；资料不齐时比例仅为已知部分。按店铺归属计入业绩，完成率仅比较设有正目标的部分。团队与店铺分别核算，切勿相加。'},{'项目':'广告与产出','说明':'整店广告费优先覆盖同日同站同渠道的SKU费用，销售与广告币种可以不同，各币种广告费只计一次；ROAS为整体销售额/广告费，不是广告归因产出。'},{'项目':'数据完整性','说明':'空值代表待核实；目标0无完成率；财务费用缺失、疑似重复或汇率缺失时不生成ROAS。'}]);X.writeFile(book,`月度任务与销售贡献_${month}.xlsx`);
  }catch(e){setError((e as Error).message);}finally{setBusy(false);}}
  const split=!!data?.shopRows?.length,team=split&&teams;
  const shopMode=split?!team:!!data?.rows[0]?.shopId;
@@ -118,6 +118,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  return <div className="sales-targets"><header className="st-heading"><div><h2>{personal?'我的数据罗盘':'月度任务与销售贡献'}</h2></div><div className="st-toolbar"><button className="btn" aria-label="上个月" onClick={()=>moveMonth(-1)}>‹</button><label>任务月份<input type="month" value={month} onChange={e=>changeMonth(e.target.value)}/></label><button className="btn" aria-label="下个月" onClick={()=>moveMonth(1)}>›</button><button className="btn" disabled={busy} onClick={()=>void refresh()}>刷新</button><button className="btn" disabled={!data||busy} onClick={()=>void exportReport()}>导出 Excel</button></div></header>
  {error&&<div className="notice error" role="alert">{error}</div>}{message&&<div className="notice success" role="status">{message}</div>}
  {!data||!report?<section className="panel">{error?'请刷新后重试。':'正在读取月度任务与经营数据…'}</section>:<>
+ {data.scopeNotice&&<small>{data.scopeNotice}</small>}
  <div className="st-tabs" role="tablist" aria-label="月度管理"><button role="tab" aria-selected={tab==='board'} className={tab==='board'?'active':''} onClick={()=>{if(guard()){setEdit(null);setTab('board');}}}>销售贡献看板</button><button role="tab" aria-selected={tab==='tasks'} className={tab==='tasks'?'active':''} onClick={()=>{if(tab!=='tasks')openTasks();}}>{data.canManage?'月度任务分配':data.actor.role==='运营'?'我的任务明细':'任务明细'}<span>{t.assigned}/{t.scopeCount}</span></button><span>统计至各站点当地昨日</span></div>
  {split&&!(personal&&tab==='board')&&<div className="st-section-head st-mode">
   <div className="st-switch" role="group" aria-label="目标范围">
@@ -178,7 +179,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  </section>
  <section className="panel st-contribution">
   <div className="st-section-head">
-   <div><h3>贡献明细</h3><p>贡献占比按全部已知销售额计算，完成率仅比较设有正目标的部分。</p></div>
+   <div><h3>贡献明细</h3><p>贡献占比按全部已知销售额计算，完成率仅比较设有正目标的部分。{split&&!team&&'店铺交接保留发货日归属，未归属销售单列待核。'}</p></div>
    <div className="st-switch">{dims.map(([v,label])=><button className={dim===v?'active':''} aria-pressed={dim===v} key={v} onClick={()=>setDimension(v)}>{label}</button>)}</div>
   </div>
   <div className="st-table-wrap"><table>

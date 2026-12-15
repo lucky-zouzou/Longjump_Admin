@@ -62,7 +62,9 @@ export const wholesaleReturns = sqliteTable("wholesale_returns", {
   consignmentSoldQty:integer("consignment_sold_qty").notNull().default(0),
   qty:integer("qty").notNull(), amount:integer("amount").notNull(), resellable:integer("resellable").notNull().default(0), allocationsJson:text("allocations_json").notNull(), businessDate:text("business_date").notNull(),
   proofRef:text("proof_ref").notNull(), reason:text("reason").notNull(), actorId:text("actor_id").notNull(), createdAt:text("created_at").notNull(),
-},t=>[index("idx_wh_return_month").on(t.businessDate,t.orderId)]);
+  proofKey:text("proof_key"), proofLine:integer("proof_line").notNull().default(1),
+},t=>[index("idx_wh_return_month").on(t.businessDate,t.orderId),
+  uniqueIndex("uq_wh_return_proof").on(t.orderItemId,t.proofKey,t.proofLine).where(sql`${t.proofKey} IS NOT NULL`)]);
 
 export const wholesaleOperations = sqliteTable("wholesale_operations", {
   id:text("id").primaryKey(), orderId:text("order_id").notNull(), action:text("action").notNull(), actorId:text("actor_id").notNull(), requestJson:text("request_json").notNull(), guard:integer("guard").notNull(), createdAt:text("created_at").notNull(),

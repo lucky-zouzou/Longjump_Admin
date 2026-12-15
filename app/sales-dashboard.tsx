@@ -20,6 +20,7 @@ type Row={
   cnyRate?:number|null; revenueCny?:number|null; adCostCny?:number|null;
 };
 export type Report={
+  scopeNotice?:string;noPersonalData?:boolean;
   filters:{from:string;to:string;site:string;channel:string;windows?:{site:string;start:string;end:string}[]};
   generatedAt:string;totalQty:number;skuCount:number;currencies:Row[];scopes:Row[];daily:Row[];skuRanking:Row[];
   quality?:{zeroRevenue:number;foreign:Row[];repeatedCosts:Row[]};
@@ -84,7 +85,7 @@ export default function SalesDashboard({actor,refreshToken,initialMonth='',initi
       add('站点渠道',report.scopes.map((r:Row)=>({站点:r.site,渠道:r.channel,销量:r.qty})));
       add('每日销量',report.daily.map((r:Row)=>({日期:r.date,销量:r.qty,日报已齐:r.salesComplete?'是':'待补齐'})));
     }else{
-    add('统计口径',[{起始日期:report.filters.from,截止日期:report.filters.to,站点:report.filters.site||'全部可见站点',渠道:report.filters.channel||'全部可见渠道',总销量:report.totalQty,说明:'销量按SKU统计；广告费用按日期、站点、渠道归集，不推算SKU广告投入或投产比。原币分别统计，人民币汇总采用所选汇率口径；金额仅含已填报部分；旧估算价格不计销售额。渠道日总费用优先于同日SKU成本，不重复相加。'}]);
+    add('统计口径',[{起始日期:report.filters.from,截止日期:report.filters.to,站点:report.filters.site||'全部可见站点',渠道:report.filters.channel||'全部可见渠道',总销量:report.totalQty,...(report.scopeNotice?{个人范围:report.scopeNotice}:{}),说明:'销量按SKU统计；广告费用按日期、站点、渠道归集，不推算SKU广告投入或投产比。原币分别统计，人民币汇总采用所选汇率口径；金额仅含已填报部分；旧估算价格不计销售额。渠道日总费用优先于同日SKU成本，不重复相加。'}]);
     add('全站SKU销量',report.skuRanking.map((r:Row)=>({排名:r.rank,SKU:r.sku,商品:r.name,销售总数量:r.qty,站点数:r.siteCount,销量占比:r.share})));
     if(report.cny){
       const c=report.cny;
@@ -102,17 +103,18 @@ export default function SalesDashboard({actor,refreshToken,initialMonth='',initi
   }catch(e){setExportError({key,message:e instanceof Error?e.message:'导出失败，请重试'});}finally{setExporting(false);}};
   const moneyColumns:Column[]=[{label:'销量',numeric:true,render:r=>number(r.qty)},{label:'销售额',numeric:true,render:r=><>{money(r.revenue)}{Boolean(r.revenueMissing)&&<small className="report-missing">部分未填报</small>}</>},{label:'投放成本',numeric:true,render:r=><>{money(r.adCost)}{Boolean(r.costMissing)&&<small className="report-missing">部分未填报</small>}</>}];
   return <section className="sales-dashboard" aria-label="销售经营看板">
-    <Panel title="销售经营看板" desc={actor.role==='工厂'?'按站点与渠道查看销量、趋势和SKU排名':'按站点与渠道查看销量、销售额和广告费用。'}>
+    <Panel title="销售经营看板" desc={report?.scopeNotice||(actor.role==='工厂'?'按站点与渠道查看销量、趋势和SKU排名':'按站点与渠道查看销量、销售额和广告费用。')}>
       <MobileFilters title="销售看板筛选" summary={`${filters.range==='last7'&&!filters.site?'近7个完整日，按各站当地时间':filters.from+' — '+filters.to} · ${filters.site||'全部站点'} · ${filters.channel||'全部渠道'}`}><div className="report-filters"><label>开始日期<input type="date" value={filters.from} max={filters.to} onChange={e=>setFilters({...filters,from:e.target.value,range:''})}/></label><label>结束日期<input type="date" value={filters.to} min={filters.from} max={today()} onChange={e=>setFilters({...filters,to:e.target.value,range:''})}/></label><label>站点<select disabled={actor.role==='运营'} value={filters.site} onChange={e=>setFilters({...filters,site:e.target.value,...(filters.range==='last7'?last7Filters(e.target.value):{})})}><option value="">全部可见站点</option>{Object.keys(SITE_CURRENCIES).map(s=><option key={s}>{s}</option>)}</select></label><label>渠道<select disabled={actor.role==='运营'} value={filters.channel} onChange={e=>setFilters({...filters,channel:e.target.value})}><option value="">全部渠道</option>{['TikTok','Shopee','线下分销'].map(s=><option key={s}>{s}</option>)}</select></label></div>
       {report?.filters.windows&&report.filters.windows.length>1&&
        <details className="sales-site-days"><summary>各站统计日期</summary>
         {report.filters.windows.map(w=><div key={w.site}>{w.site} · {w.start} — {w.end}</div>)}
-       </details>}<div className="report-actions">{actor.role!=='工厂'&&<label>人民币口径 <select value={filters.fxMode} onChange={e=>setFilters({...filters,fxMode:e.target.value})}><option value="financial">财务核定 / 已关账快照</option><option value="reference">最新参考汇率估算</option></select></label>}{[{label:'近7个完整日',...last7Filters(filters.site)},{label:'近30天',range:'',to:today(),from:ago(29)},{label:'本月',range:'',to:today(),from:`${today().slice(0,7)}-01`}].map(r=><button className="btn" key={r.label} aria-pressed={r.range?filters.range===r.range:undefined} onClick={()=>setFilters({...filters,from:r.from,to:r.to||today(),range:r.range})}>{r.label}</button>)}<button className="btn" disabled={loading} onClick={()=>setRetry(retry+1)}>刷新</button><button className="btn" disabled={loading||!report||exporting} onClick={exportReport}>{exporting?'正在导出…':'导出完整看板'}</button></div></MobileFilters>
+       </details>}<div className="report-actions">{actor.role!=='工厂'&&<label>人民币口径 <select value={filters.fxMode} onChange={e=>setFilters({...filters,fxMode:e.target.value})}><option value="financial">财务核定 / 已关账快照</option><option value="reference">最新参考汇率估算</option></select></label>}{[{label:'近7个完整日',...last7Filters(filters.site)},{label:'近30天',range:'',to:today(),from:ago(29)},{label:'本月',range:'',to:today(),from:`${today().slice(0,7)}-01`}].map(r=><button className="btn" key={r.label} aria-pressed={r.range?filters.range===r.range:undefined} onClick={()=>setFilters({...filters,from:r.from,to:r.to||today(),range:r.range})}>{r.label}</button>)}<button className="btn" disabled={loading} onClick={()=>setRetry(retry+1)}>刷新</button><button className="btn" disabled={loading||!report||report.noPersonalData||exporting} onClick={exportReport}>{exporting?'正在导出…':'导出完整看板'}</button></div></MobileFilters>
     </Panel>
     {['管理员','财务','运营','运营主管'].includes(actor.role)&&<QianyiConnection/>}
     {['管理员','财务','运营','运营主管'].includes(actor.role)&&<details onToggle={e=>setShopDetails(e.currentTarget.open)}><summary>店铺订单来源与销售归属</summary>{shopDetails&&<ErpReconciliation view="sales" from={filters.from} to={filters.to}/>}</details>}
     <PendingStatus active={loading&&!!report} label="正在更新，当前显示上次汇总结果…"/>{loading&&!report&&<WorkspaceSkeleton kind="dashboard" label="正在汇总销售数据…"/>}{error&&<p className="notice warn" role="alert">{error}</p>}
-    {report&&(actor.role==='工厂'?<FactorySalesReport report={report}/>:<>
+    {report?.noPersonalData&&<p className="notice" role="status">所选期间没有归属本人的有效发货记录或完整日报，暂不显示销量。可调整日期或核对店铺交接时间。</p>}
+    {report&&!report.noPersonalData&&(actor.role==='工厂'?<FactorySalesReport report={report}/>:<>
       <SalesCnySummary report={report} period={salesPeriodLabel(report.filters)}/>
       {report.quality&&(report.quality.zeroRevenue>0||report.quality.foreign.length>0||report.quality.repeatedCosts.length>0)&&<details className="panel sales-quality"><summary>数据待核对：{report.quality.zeroRevenue} 条有销量零金额 · {report.quality.foreign.length} 组非站点本币 · {report.quality.repeatedCosts.length} 组相同广告费</summary><p>这些提示不自动判定数据错误，请对照平台报表核实后修订。</p>{report.quality.zeroRevenue>0&&<p>有销量但销售额为0：请确认赠品或补齐漏填金额。</p>}{report.quality.foreign.map((r:Row)=><p key={`${r.site}-${r.channel}-${r.currency}`}>{r.site} · {r.channel}：{r.records} 条记录标记为 {r.currency}，请确认原金额确实使用该币种；更改币种标签不会换算原始数据。</p>)}{report.quality.repeatedCosts.map((r:Row)=><p key={`${r.date}-${r.site}-${r.channel}-${r.currency}-${r.adCost}`}>{r.date} · {r.site} · {r.channel}：{r.records} 行广告费相同（每行 {money(r.adCost)} {r.currency}）。全店总费用只登记一次，未知 SKU 成本留空。</p>)}</details>}
       <div className="panel-head"><div><h3>原币明细</h3></div></div>

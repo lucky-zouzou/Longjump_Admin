@@ -20,6 +20,7 @@ import { SALE_TYPES,saleTypeLabel,consignmentSold } from "../lib/wholesale-types
 import FieldSales from "./field-sales";
 import TableImport from "./table-import";
 import {matchImportItems} from "../lib/tabular-import.mjs";
+import {duplicateReturnRows,returnProofConflict,returnProofKey,returnProofLine,invalidProofLine,invalidProofRef} from "../lib/wholesale-return-proof.mjs";
 import { CustomerMaintenance, FinanceCorrection, BankReceiptManager, PeriodManager } from "./wholesale-management-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useWholesaleLanguage,WholesaleLanguageSwitch } from "./wholesale-language";
@@ -65,8 +66,17 @@ function OrderActionFeedback({feedback}:{feedback?:OrderFeedback|null}){
   return <div ref={target} tabIndex={-1} className={`wh-order-feedback ${feedback.kind}`} role={feedback.kind==="error"?"alert":"status"}>{t(feedback.message)}</div>;
 }
 
-export default function Wholesale({onChanged,route,navigate}:{onChanged:()=>Promise<void>;route:Row;navigate:(next:Row,replace?:boolean)=>boolean}){
+type WholesaleProps={actor:Row;onChanged:()=>Promise<void>;route:Row;navigate:(next:Row,replace?:boolean)=>boolean};
+export default function Wholesale(props:WholesaleProps){
+  // Drop the prior account's open drawer, local ledger and pending order navigation together.
+  const {id,role,site,channel,responsibility_unit,executionCapabilities}=props.actor;
+  const scope=JSON.stringify([id,role,site,channel,responsibility_unit,executionCapabilities]);
+  return <WholesaleWorkspace key={scope} {...props}/>;
+}
+
+function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:WholesaleProps){
   const {t,language,fmt,money,stamp}=useWholesaleLanguage();
+  const leadView=route.view==="leads";
   const leave=useDirtyGuard(false);
   const surface=useRef<HTMLDivElement>(null);
   useEffect(()=>{surface.current?.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>("input,select,textarea").forEach(field=>field.setCustomValidity(""));},[language]);
@@ -93,8 +103,17 @@ export default function Wholesale({onChanged,route,navigate}:{onChanged:()=>Prom
   };
   const retry=useRef<{key:string;id:string}|null>(null),sequence=useRef(0);
   const load=useCallback(async()=>{const generation=++sequence.current;try{const result=await responseJson(await fetch(`/api/wholesale?month=${month}`,{cache:"no-store",signal:AbortSignal.timeout(20000)}));if(generation===sequence.current){setData(result);setSyncError("");setLastSync(new Date().toLocaleTimeString());updateView((v:string)=>v||(result.actor.role==="销售"?"catalog":"orders"));}return result;}catch(e){if(generation===sequence.current)setSyncError(e instanceof Error?e.message:"更新失败");throw e;}finally{if(generation===sequence.current)setLoading(false);}},[month]);
-  useEffect(()=>{void load().catch(e=>setNotice(e.message));return()=>{sequence.current++;};},[load]);
-  useVisibleRefresh(load,15000,!busy);
+  // The inquiry board has its own permission-scoped list, refresh timer and editor.
+  // Opening an order from that board already fetches a current ledger before navigation.
+  const preloadedMonth=useRef("");
+  useEffect(()=>{
+    if(!leadView){
+      if(preloadedMonth.current!==month)void load().catch(e=>setNotice(e.message));
+      preloadedMonth.current="";
+    }
+    return()=>{sequence.current++;};
+  },[load,leadView,month]);
+  useVisibleRefresh(load,15000,!leadView&&!busy);
   const refreshDetail=async()=>{if(!leave())return;const fresh=await load();setOpenedOrder(fresh.orders.find((o:Row)=>o.id===selected)||null);};
   const mutate:Mutate=async(action,payload)=>{
     sequence.current++;setBusy(true);setNotice("");const key=JSON.stringify({action,...payload});if(retry.current?.key!==key)retry.current={key,id:crypto.randomUUID()};
@@ -106,27 +125,57 @@ export default function Wholesale({onChanged,route,navigate}:{onChanged:()=>Prom
       try{const fresh=await load();if(["orderRevise","orderResubmit"].includes(action)){setSelected(result.id);setOpenedOrder(fresh.orders.find((o:Row)=>o.id===result.id)||null);setOrderFeedback({orderId:result.id,kind:"success",message});}else if(payload.orderId===selected)setOpenedOrder(fresh.orders.find((o:Row)=>o.id===selected)||null);await onChanged();}catch{const message="操作已保存，列表刷新暂时失败，请点击刷新核对。";setNotice(message);feedback("success",message);}return true;
     }catch(e){const message=e instanceof Error?e.message:"保存失败，请保留填写内容后重试";setNotice(message);feedback("error",message);return false;}finally{setBusy(false);}
   };
+  const actor=leadView?workspaceActor:data?.actor||workspaceActor;
+  const canSeeLeads=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼")||actor.role==="运营"&&actor.site==="印尼";
+  const issueCount=leadView?undefined:data?.checks.issues.length;
+  const tabs=<div className="wh-tabs" role="tablist" aria-label={t("线下批发视图")}>
+    {[
+      ["catalog","库存与批发报价"],
+      ...(canSeeLeads?[["leads","网站询盘"]]:[]),
+      ...(["管理员","财务","供应链","销售"].includes(actor.role)?[["field","外勤与贡献"]]:[]),
+      ["orders","全部订单"],["completed","完成订单"],["customers","客户档案"],
+      ["dashboard","月度销售看板"],["finance","财务月度对账"],
+      ["checks",t("业务检查")+(issueCount?" · "+issueCount:"")],
+    ].map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""}
+      onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");setSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}
+  </div>;
+  if(leadView){
+    const openOrder=async(entity:string,lead?:Row)=>{
+      if(!leave())return;
+      const request=load(),generation=sequence.current;
+      const fresh=await request;
+      if(generation!==sequence.current)return;
+      if(entity&&!fresh.orders.some((o:Row)=>o.id===entity))throw Error(language==="id"?"Pesanan tidak tersedia. Hubungi administrator.":"订单不可访问，请管理员核对客户归属");
+      if(!navigate({view:"orders",entity}))return;
+      preloadedMonth.current=month;
+      setCatalogSeed(lead?{customerId:lead.customer_id,websiteLeadId:lead.id,externalId:lead.external_id}:null);
+      updateView("orders");updateSelected(entity);setCreate(Boolean(lead));
+      setReceiptOrderId("");setOrderFeedback(null);setNotice("");
+    };
+    return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
+      {tabs}
+      {canSeeLeads?<WebsiteLeads actor={workspaceActor} onOrder={lead=>openOrder("",lead)} onOpenOrder={id=>openOrder(id)}/>:
+        <p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
+    </div>;
+  }
   if(!data)return <div className="wholesale" lang={language==="id"?"id":"zh-CN"}><WholesaleLanguageSwitch/><h3>{t("印尼线下批发")}</h3><p role="status">{loading?t("正在读取批发订单…"):t(notice)}</p><button className="btn" onClick={()=>load().catch(e=>setNotice(e.message))}>{t("重新读取")}</button></div>;
-  const actor=data.actor,can=(p:string)=>hasPermission(actor.role,p)||(actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch")&&p==="wholesale.ship"),d=data.dashboard;
+  const can=(p:string)=>hasPermission(actor.role,p)||(actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch")&&p==="wholesale.ship"),d=data.dashboard;
   const order=openedOrder?.id===selected?openedOrder:null,receiptOrder=data.orders.find((o:Row)=>o.id===receiptOrderId);
   const filtered=filterWholesaleOrders(data.orders,{view,status,search});
   const cards=[["本月确认销售额",money(d.salesAmount)],[d.transferQty?"本月交付件数":"本月出库件数",fmt(d.quantity)],["本月客户 / SKU",`${d.customerCount} / ${d.skuCount}`],["本月回款",money(d.cashReceived)],["当前合同待收款",money(d.currentOutstanding)],["当前合同待退款",money(d.currentRefundDue)]];
   const exportOrders=()=>{const columns=["序号","订单号","订单日期","完成发货时间（印尼西部）","客户编号","客户","联系人","电话","城市","收货地址","销售负责人","SKU种类数","订单件数","已发件数","订单金额IDR","确认销售额IDR","退货金额IDR","净销售额IDR","按已出库待收款IDR","按已出库结算状态","合同待收款IDR","净回款IDR","回款状态","是否需开票","有效开票金额IDR","开票状态","履约状态"];
     const content=[columns.map(c=>t(c)),...filtered.map((o:Row,i:number)=>[i+1,o.order_no,o.business_date,stamp(o.completed_at),o.customer.code,o.customer.name,o.customer.contact,o.customer.phone,o.customer.city,o.customer.address,o.sales_name,o.items.length,o.total_qty,o.items.reduce((s:number,r:Row)=>s+r.shipped_qty,0),o.total_amount,o.financial.salesAmount,o.financial.returnAmount,o.financial.netSales,o.financial.receivable,t(o.financial.settlementStatus),o.outstanding,o.paid,t(o.paymentStatus),t(o.invoice_required?"是":"否"),o.invoiced,t(o.invoiceStatus),t(orderStatusLabel(o))])].map(row=>row.map((v:unknown)=>{const value=String(v??"");return `"${(/^[=+@\-\t\r]/.test(value)?"'":"")+value.replaceAll('"','""')}"`;}).join(",")).join("\r\n");const url=URL.createObjectURL(new Blob(["\ufeff",content],{type:"text/csv;charset=utf-8"})),a=document.createElement("a");a.href=url;a.download=language==="id"?`Pesanan-Grosir-Terfilter-${today()}.csv`:`印尼线下批发订单-${today()}.csv`;a.click();URL.revokeObjectURL(url);};
   return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
-    {view!=="leads"&&<>
     <div className="wh-language-row"><WholesaleLanguageSwitch/></div><div className={`wh-head ${view==="field"?"field-compact-head":""}`}><div><h3>{t("印尼线下批发")}</h3><ContextHelp title={language==='id'?'Alur pesanan':'订单流程'}>{t("销售申请 → 供应链审核 → 客户确认 → 财务放货核验 → 仓库实际出库 → 签收与结算")}</ContextHelp></div><div className="wh-actions"><label>{t("统计月份")}<input aria-label={t("统计月份")} type="month" max={today().slice(0,7)} value={month} onChange={e=>{if(e.target.value){setLoading(true);setMonth(e.target.value);}}}/></label><button className="btn" disabled={busy||loading} onClick={()=>load().catch(e=>setNotice(e.message))}>{t("刷新")}</button><button className="btn" disabled={exporting||busy||loading} onClick={()=>download("all")}>{exporting?t("正在生成Excel…"):["管理员","财务"].includes(actor.role)?t("一键导出全部订单"):t("导出负责订单")}</button>{can("wholesale.create")&&<button className="btn primary" onClick={()=>{if(!leave())return;setSelected("");setCatalogSeed(null);setCreate(!create);}}>{t("＋ 出库申请")}</button>}</div></div>
     <p className={`wh-sync ${syncError?"failed":""}`} role="status">{syncError?t("订单更新失败，当前显示上次数据")+" · "+t(syncError):t("订单每15秒自动更新")+" · "+t("最近成功读取")+" "+(lastSync||"—")}{syncError&&<button className="btn" onClick={()=>void load().catch(()=>{})}>{t("刷新")}</button>}</p>
-    </>}
     {notice&&<div className="wh-notice" role="status">{t(notice)}<button aria-label={t("关闭提示")} onClick={()=>setNotice("")}>×</button></div>}
-    <div className="wh-tabs" role="tablist" aria-label={t("线下批发视图")}>{[["catalog","库存与批发报价"],...(["管理员","销售"].includes(actor.role)||actor.role==="运营"&&actor.site==="印尼"?[["leads","网站询盘"]]:[]),...(["管理员","财务","供应链","销售"].includes(actor.role)?[["field","外勤与贡献"]]:[]),["orders","全部订单"],["completed","完成订单"],["customers","客户档案"],["dashboard","月度销售看板"],["finance","财务月度对账"],["checks",`${t("业务检查")}${data.checks.issues.length?` · ${data.checks.issues.length}`:""}`]].map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""} onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");setSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}</div>
+    {tabs}
     {view==="finance"&&<><p className="wh-copy wh-sales-rule">{t("现金类及历史订单按实际出库计算销售额；寄售按财务确认的客户已售数量结算，出库货值不等于已售或已收款。金额单位 IDR。")}</p>
     <div className="wh-metrics">{cards.map(([label,value])=><article key={label}><span>{t(label)}</span><strong>{value}</strong>
       {label==="本月交付件数"&&<small>{t("仓库 {0} 件 · 直转 {1} 件",[fmt(d.warehouseQty),fmt(d.transferQty)])}</small>}</article>)}</div>
     </>}
     {view==="field"&&<FieldSales month={month}/> }
     {view==="catalog"&&!create&&<WholesaleCatalog key={selected} initialSku={selected} data={data} busy={busy} mutate={mutate} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true);}}/>}
-    {view==="leads"&&<WebsiteLeads actor={actor} onOrder={async lead=>{if(!leave())return;await load();setCatalogSeed({customerId:lead.customer_id,websiteLeadId:lead.id,externalId:lead.external_id});setView("orders");setCreate(true);setSelected("");}} onOpenOrder={async id=>{if(!leave())return;const fresh=await load();if(!fresh.orders.some((o:Row)=>o.id===id))throw Error("订单不可访问，请管理员核对客户归属");setView("orders");setSelected(id);setCreate(false);}}/>}
     {create&&<CreateOrder seed={catalogSeed} data={data} busy={busy} mutate={mutate} done={()=>setCreate(false)} newCustomer={()=>{setCustomerForm(true);setView("customers");setCreate(false);}}/>}
     {order&&data.orders.find((o:Row)=>o.id===order.id)?.version!==order.version&&<p className="notice warn" role="status">{t("此订单已有更新，填写内容已保留。请核对最新版本后再操作。")}<button className="btn" onClick={()=>void refreshDetail().catch(e=>setNotice(e.message))}>{t("读取最新订单")}</button></p>}
     {selected&&!order&&<p className="notice warn">{t("当前权限内未找到该订单，请刷新核对。")}</p>}
@@ -144,7 +193,7 @@ export default function Wholesale({onChanged,route,navigate}:{onChanged:()=>Prom
     {view==="dashboard"&&<><OfflineSalesCompass data={data} asOfDate={new Date(Date.parse(data.checks.checkedAt)+7*3600000).toISOString().slice(0,10)} open={id=>{if(!leave())return;if(navigate({view:"orders",entity:id})){updateView("orders");updateSelected(id);setOpenedOrder(data.orders.find((o:Row)=>o.id===id)||null);setCreate(false);window.scrollTo({top:0,behavior:"smooth"});}}}/><details className="pc-ledger-details"><summary>{t("查看销售明细与统计口径")}</summary><Dashboard dashboard={d}/></details></>}
     {view==="finance"&&<><FinanceReconciliation report={data.finance} exporting={exporting||loading} download={()=>download("month")}/>{can("wholesale.finance")&&<><BankReceiptManager data={data} busy={busy} mutate={mutate}/><PeriodManager data={data} busy={busy} mutate={mutate} month={month}/></>}</>}
     {view==="checks"&&<><Panel title={t("自动业务检查")} action={<button className="btn" disabled={loading||busy} onClick={()=>load().catch(e=>setNotice(e.message))}>{t("重新检查")}</button>}><p className="wh-copy">{t(data.checks.scope)} · {stamp(data.checks.checkedAt)}{t("。系统核对订单合计、库存分配、发货明细、完成状态及逾期结算；管理员同时核对预留余额和实际扣库流水。")}</p>{data.checks.issues.length?<div className="table-wrap"><table><thead><tr><th>{t("订单 / SKU")}</th><th>{t("待处理事项")}</th></tr></thead><tbody>{data.checks.issues.map((i:Row,n:number)=><tr key={n}><td>{i.order}</td><td>{t(i.type)}</td></tr>)}</tbody></table></div>:<Empty>{t("当前检查未发现异常。")}</Empty>}</Panel><Panel title={t("库存与结算规则")}><ul className="wh-rules"><li>{t("首期仅使用印尼 TikTok、Shopee 的独立账面库存份额。偶数均分；单数多出1件由可用库存较多的平台承担，持平时分给 TikTok。")}</li><li>{t("单个平台不足时从另一平台补齐；合计不足则不批准。审批先锁定，实际发货才扣账面库存。待上架、隔离和在途货不能用于本次出库。")}</li><li>{t("分批发货沿用审批时保存的分配，总扣减等于实际发货总数；单号、照片或视频用于证明实际出库。")}</li><li>{t("原有销售导入可能反映实际超卖，系统保留差异并提示预留不足。先核对差异，再安排线下发货。")}</li><li>{t("线下销售按实际发货独立统计，不写成 TikTok 或 Shopee 平台订单，不再次导入扣库存。")}</li><li>{t("当前分配规则版本为 average_v1。后续虚拟库位通过调拨转入，历史订单按原扣库来源追溯。")}</li></ul></Panel></>}
-    {view!=="leads"&&<p className="wh-footnote">{t("金额单位 IDR；单价按最终商品成交价填写。月度归属按印尼西部时间及业务日期统计；销售额、银行收款和开票金额分别记录。")}</p>}
+    <p className="wh-footnote">{t("金额单位 IDR；单价按最终商品成交价填写。月度归属按印尼西部时间及业务日期统计；销售额、银行收款和开票金额分别记录。")}</p>
   </div>;
 }
 
@@ -209,6 +258,7 @@ export function OrderDetail({order:o,data,busy,mutate,close,refresh,notice,feedb
   const actor=data.actor,can=(p:string)=>hasPermission(actor.role,p)||(actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch")&&p==="wholesale.ship"),base={orderId:o.id,version:o.version};
   const [supply,setSupply]=useState(o.supply_user_id||data.users.find((u:Row)=>u.role==="供应链")?.id||""),[reason,setReason]=useState(""),[stockConfirmed,setStockConfirmed]=useState(false),[priceExceptionConfirmed,setPriceExceptionConfirmed]=useState(false),[showFinance,setShowFinance]=useState(false),[showReturn,setShowReturn]=useState(false),[legacyType,setLegacyType]=useState(""),[proofEntryId,setProofEntryId]=useState(""),[showRevision,setShowRevision]=useState(false);
   useDirtyGuard(Boolean(reason||stockConfirmed||showFinance||showReturn||legacyType));
+  const duplicateReturns=duplicateReturnRows(o.returns);
   const missingQuote=(o.pricingReview||[]).some((r:Row)=>r.exception&&r.status!=="published");
   const priceException=(o.pricingReview||[]).some((r:Row)=>r.exception&&r.status==="published");
   const proofTarget=useRef<HTMLDivElement>(null),proofEntry=o.entries.find((r:Row)=>r.id===proofEntryId);
@@ -243,7 +293,9 @@ export function OrderDetail({order:o,data,busy,mutate,close,refresh,notice,feedb
     <h5>{t("发货记录")}</h5>{!o.shipments.length?<Empty>{t("尚未发货。")}</Empty>:o.shipments.map((s:Row)=><div className="wh-history" key={s.id}><strong>{s.shipment_no} · {s.business_date}</strong><p>{s.transfer?<strong className="wh-direct-label">{t("仓外退货直转")}</strong>:s.warehouse} → {s.carrier} {t("单号：")}{s.tracking_no||t("凭照片 / 视频出库")}</p>
       {(s.erp_warehouse||s.erp_bill_number)&&<p>{t("千易")} · {[s.erp_warehouse,s.erp_bill_number].filter(Boolean).join(' · ')}</p>}
       <p>{s.items.map((i:Row)=>`${o.items.find((r:Row)=>r.id===i.order_item_id)?.sku} × ${i.qty}`).join("；")}</p><div className="wh-actions">{s.proofs.map((f:Row)=><a key={f.id} href={workspaceResourceUrl(`/api/wholesale/files?id=${encodeURIComponent(f.id)}&lang=${language}`)} target="_blank" rel="noreferrer">{t("查看")}{f.name}</a>)}</div></div>)}
-    <h5>{t("结算与退货记录")}</h5><div className="table-wrap"><table><thead><tr><th>{t("日期")}</th><th>{t("类型")}</th><th>{t("金额 IDR")}</th><th>{t("凭证")}</th><th>{t("说明")}</th></tr></thead><tbody>{o.entries.map((r:Row)=><tr key={r.id}><td>{r.business_date}</td><td>{t(financeLabels[r.kind]||({receipt_void:"回款冲正",refund_void:"退款冲正",receipt_unallocate:"撤销收款核销"} as Row)[r.kind]||r.kind)}</td><td>{money(r.amount)}</td><td>{r.reference}{can("wholesale.finance")&&<button className="btn" onClick={()=>setProofEntryId(r.id)}>{t("回款凭证 / 财务附件")} · {(o.financeFiles||[]).filter((f:Row)=>f.finance_entry_id===r.id).length}</button>}</td><td>{r.note}</td></tr>)}{o.returns.map((r:Row)=><tr key={r.id}><td>{r.business_date}</td><td>{t("退货")}{r.qty} {t("件 ·")}{r.offsite?<strong className="wh-direct-label">{t("仓外退货")}</strong>:r.warehouse_receipt_id?t("实收后财务核定"):r.resellable?t("可售"):t("隔离")}</td><td>{money(r.amount)}</td><td>{r.proof_ref}</td><td>{r.reason}
+    <h5>{t("结算与退货记录")}</h5><div className="table-wrap"><table><thead><tr><th>{t("日期")}</th><th>{t("类型")}</th><th>{t("金额 IDR")}</th><th>{t("凭证")}</th><th>{t("说明")}</th></tr></thead><tbody>{o.entries.map((r:Row)=><tr key={r.id}><td>{r.business_date}</td><td>{t(financeLabels[r.kind]||({receipt_void:"回款冲正",refund_void:"退款冲正",receipt_unallocate:"撤销收款核销"} as Row)[r.kind]||r.kind)}</td><td>{money(r.amount)}</td><td>{r.reference}{can("wholesale.finance")&&<button className="btn" onClick={()=>setProofEntryId(r.id)}>{t("回款凭证 / 财务附件")} · {(o.financeFiles||[]).filter((f:Row)=>f.finance_entry_id===r.id).length}</button>}</td><td>{r.note}</td></tr>)}{o.returns.map((r:Row)=><tr key={r.id}><td>{r.business_date}</td><td>{t("退货")}{r.qty} {t("件 ·")}{r.offsite?<strong className="wh-direct-label">{t("仓外退货")}</strong>:r.warehouse_receipt_id?t("实收后财务核定"):r.resellable?t("可售"):t("隔离")}</td><td>{money(r.amount)}</td><td>{r.proof_ref}{!r.warehouse_receipt_id&&<small>{t("凭证行号")} {r.proof_line??1}</small>}
+      {duplicateReturns.has(r)&&<strong style={{display:"block",color:"var(--amber, #8a5508)"}}>{t("疑似重复，请核对原件")}</strong>}
+    </td><td>{r.reason}
       {r.offsite&&<OffsiteReceipt key={o.version+"-"+r.offsite.received} info={r.offsite} orderId={o.id} version={o.version} returnId={r.id} date={r.business_date} today={today()} busy={busy} mutate={mutate}/>}
     </td></tr>)}</tbody></table></div>{!o.entries.length&&!o.returns.length&&<Empty>{t("尚无回款、开票或退货记录。")}</Empty>}
     {can("wholesale.finance")&&proofEntry&&<div className="wh-action-box wh-finance-proof-panel" ref={proofTarget}><div className="panel-head"><h5>{t("回款凭证 / 财务附件")} · {proofEntry.reference}</h5><button className="btn" onClick={()=>setProofEntryId("")}>{t("收起")}</button></div><p>{proofEntry.business_date} · {t(financeLabels[proofEntry.kind]||proofEntry.kind)} · {money(proofEntry.amount)}</p><FinanceProofPicker key={proofEntry.id} order={o} busy={busy} refresh={refresh} entryId={proofEntry.id}/></div>}
@@ -333,13 +385,22 @@ function FinanceForm({order:o,busy,mutate,refresh}:{order:Row;busy:boolean;mutat
 
 function ReturnForm({order:o,busy,mutate}:{order:Row;busy:boolean;mutate:Mutate}){
   const {t}=useWholesaleLanguage();
-  const [form,setForm]=useState({itemId:"",qty:"1",businessDate:today(),reason:"",proofRef:"",receivedConfirmed:false,resellable:false,consignmentSoldQty:""});
+  const [form,setForm]=useState({itemId:"",qty:"1",businessDate:today(),reason:"",proofRef:"",proofLine:"1",receivedConfirmed:false,resellable:false,consignmentSoldQty:""});
   const [offsite,setOffsite]=useState(false),[location,setLocation]=useState(""),[custodian,setCustodian]=useState(""),[checked,setChecked]=useState(false);
   const item=o.items.find((i:Row)=>i.id===form.itemId);
-  const ready=offsite?checked&&!!location.trim()&&!!custodian.trim():form.receivedConfirmed;
+  const checkProof=({itemId,proofRef,proofLine,qty}:Row)=>!returnProofLine(proofLine)?invalidProofLine:
+    proofRef&&!returnProofKey(proofRef)?invalidProofRef:returnProofConflict(o.returns||[],{itemId,proofRef,proofLine,qty});
+  const conflict=checkProof(form);
+  const ready=!conflict&&(offsite?checked&&!!location.trim()&&!!custodian.trim():form.receivedConfirmed);
+  const matchReturn=(rows:Row[])=>{
+    const [row]=matchImportItems(rows,o.items.map((i:Row)=>({...i,remaining:i.shipped_qty-i.returned_qty})));
+    const message=checkProof(row);
+    if(message)throw Error(message);
+    return row;
+  };
   return <form className="wh-action-box" onSubmit={async e=>{
     e.preventDefault();if(!ready||busy)return;
-    await mutate("orderReturn",{orderId:o.id,version:o.version,...form,
+    await mutate("orderReturn",{orderId:o.id,version:o.version,...form,proofLine:returnProofLine(form.proofLine),
       ...(offsite?{offsite:true,location:location.trim(),custodian:custodian.trim(),checked,resellable:true,receivedConfirmed:false}:{})});
   }}>
     <h5>{t("登记退货")}</h5>
@@ -349,11 +410,23 @@ function ReturnForm({order:o,busy,mutate}:{order:Row;busy:boolean;mutate:Mutate}
         setOffsite(direct);setChecked(false);setForm({...form,receivedConfirmed:false,resellable:false});
       }}>{t(direct?"仓外退货 · 待直转":"仓库实收")}</button>)}
     </div>
-    {offsite?<div className="wh-grid">
+    {offsite&&<div className="wh-grid">
       <Field label={t("存放点")}><input required maxLength={160} value={location} onChange={e=>setLocation(e.target.value)}/></Field>
       <Field label={t("保管人")}><input required maxLength={100} value={custodian} onChange={e=>setCustodian(e.target.value)}/></Field>
-    </div>:<TableImport kind="returns" busy={busy} contextKey={`${o.id}:${o.version}`} description="每份退货验收单导入一条SKU明细，包含数量、收回日期、验收单号和原因。导入后仍需确认仓库实收及质检结果。" onApply={rows=>{const row=matchImportItems(rows,o.items.map((i:Row)=>({...i,remaining:i.shipped_qty-i.returned_qty})))[0];setForm({...form,itemId:row.itemId,qty:String(row.qty),businessDate:row.businessDate,proofRef:row.proofRef,reason:row.reason,receivedConfirmed:false,resellable:false,consignmentSoldQty:""});return true;}}/>}
-    <div className="wh-grid"><Field label={t("原订单 SKU")}><select required value={form.itemId} onChange={e=>setForm({...form,itemId:e.target.value})}><option value="">{t("选择 SKU")}</option>{o.items.filter((i:Row)=>i.shipped_qty>i.returned_qty).map((i:Row)=><option key={i.id} value={i.id}>{i.sku} {t("· 最多")}{i.shipped_qty-i.returned_qty} {t("件")}</option>)}</select></Field><Field label={t("实际收回件数")}><input required type="number" min="1" step="1" max={item?item.shipped_qty-item.returned_qty:undefined} value={form.qty} onChange={e=>setForm({...form,qty:e.target.value})}/></Field><Field label={t("收回日期")}><input required type="date" max={today()} min={o.business_date} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field><Field label={t("验收单号 / 凭证引用")}><input required maxLength={240} value={form.proofRef} onChange={e=>setForm({...form,proofRef:e.target.value})}/></Field><Field label={t("退货原因")} wide><input required minLength={4} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></Field></div>{o.sale_type==="consignment"&&<Field label={t("本次退货中已确认售出数量")}><input required type="number" min="0" step="1" value={form.consignmentSoldQty} onChange={e=>setForm({...form,consignmentSoldQty:e.target.value})}/></Field>}
+    </div>}
+    <TableImport kind="returns" busy={busy} contextKey={`${o.id}:${o.version}:${offsite}`}
+      description="每次导入一条退货明细。凭证行号默认 1，同一明细分批退货时按原凭证填写不同行号。"
+      validate={matchReturn} onApply={rows=>{
+        const row=matchReturn(rows);
+        setChecked(false);
+        setForm({...form,itemId:row.itemId,qty:String(row.qty),businessDate:row.businessDate,proofRef:row.proofRef,
+          proofLine:String(row.proofLine||1),reason:row.reason,receivedConfirmed:false,resellable:false,consignmentSoldQty:""});
+        return true;
+      }}/>
+    <div className="wh-grid"><Field label={t("原订单 SKU")}><select required value={form.itemId} onChange={e=>setForm({...form,itemId:e.target.value})}><option value="">{t("选择 SKU")}</option>{o.items.filter((i:Row)=>i.shipped_qty>i.returned_qty).map((i:Row)=><option key={i.id} value={i.id}>{i.sku} {t("· 最多")}{i.shipped_qty-i.returned_qty} {t("件")}</option>)}</select></Field><Field label={t("实际收回件数")}><input required type="number" min="1" step="1" max={item?item.shipped_qty-item.returned_qty:undefined} value={form.qty} onChange={e=>setForm({...form,qty:e.target.value})}/></Field><Field label={t("收回日期")}><input required type="date" max={today()} min={o.business_date} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field><Field label={t("验收单号 / 凭证引用")}><input required maxLength={240} value={form.proofRef} onChange={e=>setForm({...form,proofRef:e.target.value})}/></Field>
+      <Field label={t("凭证行号（默认 1）")}><input type="number" min="1" max="1000000000" step="1" placeholder="1" value={form.proofLine} onChange={e=>setForm({...form,proofLine:e.target.value})}/></Field>
+      <Field label={t("退货原因")} wide><input required minLength={4} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></Field></div>{o.sale_type==="consignment"&&<Field label={t("本次退货中已确认售出数量")}><input required type="number" min="0" step="1" value={form.consignmentSoldQty} onChange={e=>setForm({...form,consignmentSoldQty:e.target.value})}/></Field>}
+    {conflict&&<p className="notice warn" role="alert">{t(conflict)}</p>}
     {offsite?<><label className="wh-check"><input required type="checkbox" checked={checked} onChange={e=>setChecked(e.target.checked)}/>{t("已在仓外收回并验收合格，确认可转给其他客户")}</label>
       <p className="wh-copy">{t("登记后按原单计算退货，货品由保管人暂存，不计入仓库库存。退款由财务另行办理。")}</p>
     </>:<><label className="wh-check"><input type="checkbox" checked={form.receivedConfirmed} onChange={e=>setForm({...form,receivedConfirmed:e.target.checked})}/>{t("仓库已经实际收回以上货品")}</label><label className="wh-check"><input type="checkbox" checked={form.resellable} onChange={e=>setForm({...form,resellable:e.target.checked})}/>{t("已验收合格，可直接恢复可售库存；未勾选则进入隔离库存")}</label><p className="wh-copy">{t("按原扣库渠道归还库存。寄售退货须区分已确认售出与未售部分，仅已确认售出部分冲减销售；实际退款由财务另行登记。")}</p></>}

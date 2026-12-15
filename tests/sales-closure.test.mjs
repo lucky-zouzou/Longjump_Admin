@@ -6,18 +6,22 @@ import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {svc as api,race} from './system-fixture.mjs';
-import {readHistory} from '../lib/history-query.mjs';
+import {readHistory,historyCsv} from '../lib/history-query.mjs';
+import {readErpReconciliation} from '../lib/erp-reconciliation.mjs';
+import {personalSalesScope,personalRecords} from '../lib/sales-shop-scope.mjs';
 import {createQianyiStock} from '../server/qianyi-stock.mjs';
 import {readField} from '../lib/field-sales.mjs';
 import {fixture} from '../tests/fixtures.mjs';
 import {createQianyiSync} from '../server/qianyi-sync.mjs';
+import {persistDayEvidence} from '../server/erp-evidence.mjs';
 import {operatorWorkspaceActor} from '../lib/operator-workspace.mjs';
 import {readSalesTargets,saveSalesTarget,salesTargetHistory} from '../lib/sales-targets.mjs';
 import {shopAttribution} from '../lib/shop-target-attribution.mjs';
 import {buildTargetReport} from '../lib/sales-target-model.mjs';
 import {readSalesDashboard} from '../lib/sales-dashboard.mjs';
-async function prepare(){
-const f=fixture(),now=new Date('2026-12-02T08:00:00Z'),day='2026-12-01';
+async function prepare({day='2026-12-01',initialOwner=false}={}){
+const f=fixture(),now=new Date('2026-12-02T08:00:00Z');
+if(initialOwner)directory(f,1,day,f.users.malaysia);
 const shops=[1,2].map(i=>({shopId:i,name:'MY'+i,siteCode:'MY',platform:'TIKTOK',currency:'MYR',status:'UNLOCK',authExpiredStatus:'NORMAL'}));
 const records=shops.map(({shopId,name},i)=>({orderNumber:'TEST-ORDER'+i,onlineOrderNumber:'TEST-ONLINE'+i,shopId,shop:name,siteCode:'MY',platform:'TIKTOK',currency:'MYR',shippingTime:Date.parse(day+'T08:00:00+08:00'),status:'SHIPPED',isOriginalOrder:true,tag:{},skuList:[{orderSkuId:i+1,sku:i?'BAG-B':'BAG-A',quantity:i?7:2,payAmount:i?70:20,tag:{}}]}));
 f.stock('BAG-B',88,88,'马来西亚');
@@ -37,7 +41,7 @@ const request=(state)=>{
  const r=svc.dailyReview(f.users.admin,{...p,token:preview.token,action:'requestDaily',evidence:'重新比对订单数量',confirmed:true});
  return {action:'approve',id:r.dailyReplacements.find(x=>x.status==='pending').id,evidence:'核对原币及发货单',confirmed:true};
 };
-return {...f,day,targets,svc,sync,revise,request};
+return {...f,day,targets,svc,sync,revise,request,records};
 }
 test('9→16 复核前保留旧版，独立核准后只有一份有效日报，重读不扣库存',async t=>{
  const f=await prepare();t.after(()=>f.sqlite.close());
@@ -280,4 +284,105 @@ test('原单归属优先于新目录，同日新旧负责人拆开、补齐无�
  assert.equal(report.total.qty,5);assert.equal(report.total.completeDays,2);
  assert.deepEqual(sources.get(report.rows[0].key).lines.map(l=>l.owner),['b',null]);
  assert.equal(build(users[0]).report.rows.length,0);
+});
+
+async function verifyPersonalSales(f,actor,expected){
+ const filter={from:f.day,to:f.day};
+ for(const fxMode of ['reference','financial']){
+  const trend=await readSalesDashboard(f.db,actor,{...filter,fxMode},'2026-12-02');
+  assert.equal(trend.totalQty,expected,'trend '+fxMode);
+  if(!expected)assert.deepEqual(trend.daily,[],'predecessor sales cannot count as a confirmed zero');
+ }
+ for(const history of ['sales','imports']){
+  const r=await readHistory(f.db,actor,{history,...filter,export:'1'});
+  assert.equal(r.rows.reduce((n,x)=>n+(x.qty??x.total_qty),0),expected,'export '+history);
+  assert.equal(historyCsv(r).split('\r\n').length,r.rows.length+1);
+ }
+ const detail=await readErpReconciliation(f.db,actor,{view:'sales',...filter});
+ assert.equal(detail.shops.flatMap(s=>s.amounts).reduce((n,x)=>n+x.qty,0),expected,'shop source');
+ const snap=f.svc.status(actor);
+ assert.equal(snap.daily.flatMap(d=>d.groups.flatMap(g=>g.rows)).reduce((n,x)=>n+x.qty,0),expected,'recent ERP lines');
+}
+
+test('移交生效但权限未同步时所有入口只见其余店铺，接管后不继承前任历史',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());
+ const {admin,malaysia,indonesia}=f.users;
+ for(const id of ['1','2'])assignShop(f,id,malaysia);
+ directory(f,1,f.day,malaysia);
+ await verifyPersonalSales(f,malaysia,9);
+ const old=await personalSalesScope(f.db,malaysia,{from:f.day,to:f.day});
+ directory(f,2,'2026-12-02',indonesia);
+ assert.deepEqual(f.sqlite.prepare('SELECT qty FROM '+personalRecords).all(old.rows),[],'stale grants blocked at SQL read');
+ assert.equal((await f.targets(malaysia)).total.qty,7);
+ await verifyPersonalSales(f,malaysia,7);
+ api.setActor(malaysia);
+ const response=await api.GET(new Request('http://localhost/api/system'));
+ const system=await response.json();
+ assert.equal(response.status,200,JSON.stringify(system.error));
+ assert.equal(system.sales.reduce((n,r)=>n+r.qty,0),7);
+ assert.equal(system.imports.reduce((n,r)=>n+r.total_qty,0),7);
+ assignShop(f,'1',indonesia,'2026-12-02');
+ const current=await operatorWorkspaceActor(f.db,indonesia,workspace);
+ await verifyPersonalSales(f,current,0);
+ assert.equal((await f.targets(current)).total.qty,null);
+ const all=await f.targets(admin);
+ assert.equal(all.total.qty,9);assert.equal(all.shopSummary.qty,9);
+ assert.equal(all.people.find(p=>p.id===malaysia.id).qty,9);
+});
+
+test('交接当天旧单归原负责人，新发订单归接手人，复核替代与冲销不重复计入',async t=>{
+ const f=await prepare({initialOwner:true});t.after(()=>f.sqlite.close());
+ const {admin,malaysia,indonesia,finance}=f.users;
+ assignShop(f,'1',indonesia);assignShop(f,'2',malaysia);
+ directory(f,2,f.day,indonesia);
+ const current=await operatorWorkspaceActor(f.db,indonesia,workspace);
+ await verifyPersonalSales(f,current,0);
+ const extra=structuredClone(f.records[0]);
+ extra.orderNumber='NEW-ORDER';extra.onlineOrderNumber='NEW-ONLINE';
+ Object.assign(extra.skuList[0],{orderSkuId:10,quantity:4,payAmount:40});
+ f.records.push(extra);
+ const state=await f.sync();
+ const approve=f.request(state);
+ assert.equal((await f.targets(current)).total.qty,null);
+ f.svc.dailyReview(finance,approve);
+ const mine=await f.targets(current);
+ assert.equal(mine.total.qty,4);assert.equal(mine.total.revenueCny,80);
+ const detail=await sources(f,current,mine.rows[0].key);
+ assert.deepEqual(detail.rows.map(r=>r.orderId),['NEW-ORDER']);
+ await verifyPersonalSales(f,current,4);await verifyPersonalSales(f,malaysia,7);
+ const all=await f.targets(admin);
+ assert.equal(all.total.qty,13);assert.equal(all.shopSummary.qty,13);
+ assert.equal(all.people.find(p=>p.id===malaysia.id).qty,9);
+ assert.equal(all.people.find(p=>p.id===indonesia.id).qty,4);
+ assert.equal((await readSalesDashboard(f.db,admin,{from:f.day,to:f.day},'2026-12-02')).totalQty,13);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM sales_imports WHERE reversed_at IS NOT NULL').get().n,1);
+});
+
+test('首次名单不倒推上月，补拉旧单保留无主，新月份正常归属',async t=>{
+ const f=await prepare({day:'2026-11-30'});t.after(()=>f.sqlite.close());
+ const {admin,malaysia}=f.users;
+ for(const id of ['1','2'])assignShop(f,id,malaysia,'2026-12-01');
+ directory(f,1,'2026-12-01',malaysia);
+ const report=a=>readSalesTargets(f.db,a,'2026-11',{fx:{rates:{CNY:1,MYR:.5}},now:new Date('2026-12-02T08:00:00Z')});
+ const all=await report(admin);
+ assert.equal(all.total.qty,9);assert.equal(all.shopSummary.qty,9);
+ assert.equal(all.people.find(p=>p.id==='unassigned').qty,9);
+ assert.equal((await report(malaysia)).total.qty,null);
+ await verifyPersonalSales(f,malaysia,0);
+ const row=all.shopRows.find(s=>s.shopId==='1'&&!s.ownerId);
+ const evidence=await readSalesTargets(f.db,admin,'2026-11',{source:row.key});
+ assert.equal(evidence.rows[0].basis,'归属待核实');
+ await assert.rejects(readSalesTargets(f.db,malaysia,'2026-11',{source:row.key}),e=>e.status===404);
+ const old={date:f.day,...workspace,lines:[{shopId:'1',orderNumber:'BACKFILL',lineId:'X',sku:'BAG-A',qty:1,amount:20,currency:'MYR'}]};
+ persistDayEvidence(f.sqlite,old,f.sqlite.prepare('SELECT id FROM qianyi_runs LIMIT 1').get().id,'2026-12-02');
+ assert.equal(f.sqlite.prepare("SELECT json_extract(payload_json,'$.ownerId') owner FROM erp_facts WHERE id=?").get(old.lines[0].factId).owner,null);
+ for(const r of f.records){
+  r.orderNumber='NEXT-'+r.orderNumber;r.onlineOrderNumber='NEXT-'+r.onlineOrderNumber;
+  r.shippingTime=Date.parse('2026-12-01T08:00:00+08:00');
+ }
+ await f.svc.sync(admin,{date:'2026-12-01'});
+ assert.equal((await f.targets(malaysia)).total.qty,9);
+ const cross={from:f.day,to:'2026-12-01'};
+ assert.equal((await readSalesDashboard(f.db,malaysia,cross,'2026-12-02')).totalQty,9);
+ assert.equal((await readSalesDashboard(f.db,admin,cross,'2026-12-02')).totalQty,18);
 });

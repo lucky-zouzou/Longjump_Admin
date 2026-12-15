@@ -1,6 +1,6 @@
 import {transportCapacityGuards} from "../../../lib/transport-capacity.mjs";
-import {salesShopScope,personalRecords,personalImports,shopDays} from "../../../lib/sales-shop-scope.mjs";
-import {currentInventory} from "../../../lib/qianyi-inventory-view.mjs";
+import {salesShopScope,salesReadAccess,personalRecords,personalImports,shopDays} from "../../../lib/sales-shop-scope.mjs";
+import {currentInventory,planningInventory} from "../../../lib/qianyi-inventory-view.mjs";
 import {businessScopes,businessDailyScopes} from "../../../lib/business-directory.mjs";
 import {previewTransportImport} from "../../../lib/transport-import.mjs";
 import {cancelTransportLeg} from "../../../lib/transport-cancel.mjs";
@@ -31,6 +31,7 @@ import {checkPlanInventory,confirmPlanInventory,reviewedInventoryGuards} from ".
 import {systemChecks} from "../../../lib/system-checks.mjs";
 import {saveForecastData} from "../../../lib/forecast-management.mjs";
 import {queueForecastKeys,rankProductionOrders} from "../../../lib/production-priority.mjs";
+import {forecastSnapshot,openingForecasts,readForecastHistory} from "../../../lib/forecast-review.mjs";
 import {loadForecast} from "../../../lib/forecast";
 import { PLAN_ACTIONS, managePlan } from "../../../lib/plan-changes.mjs";
 import {confirmShelf,repairShelf,transportHold} from "../../../lib/transport-closure.mjs";
@@ -200,15 +201,18 @@ export async function GET(request:Request) {
     const transport=summary||needs("transportBatches")||needs("transportReceipts");
     const shipping=summary||needs("shipmentBatches")||needs("shipmentReceipts");
     const production=shipping||transport||needs("productionOrders")||needs("productionTracking")||needs("newProductProjects")||(actor.role==="工厂"&&needs("purchaseOrders"));
-    const salesArgs=salesShops?[salesShops.ids,...scope.args]:scope.args;
-    const personalCoverage=`(SELECT business_date,site,channel,'complete' effective_kind,COALESCE((SELECT SUM(qty) FROM sales_shop_records r WHERE r.business_date=d.business_date AND r.site=d.site AND r.channel=d.channel AND r.shop_id IN (SELECT value FROM json_each(?))),0) total_qty,NULL reversed_at FROM (${shopDays}) d)`;
+    const salesAccess=salesShops&&(salesSummary||!module)?await salesReadAccess(database(),actor,salesShops):null;
+    const salesArgs=salesAccess?[salesAccess.rows,...scope.args]:scope.args;
+    const personalCoverage=`(WITH totals AS (SELECT business_date,site,channel,SUM(qty) total_qty FROM ${personalRecords} GROUP BY business_date,site,channel)
+      SELECT d.business_date,d.site,d.channel,'complete' effective_kind,COALESCE(t.total_qty,0) total_qty,NULL reversed_at
+      FROM (${shopDays}) d LEFT JOIN totals t USING(business_date,site,channel))`;
     const results: AnyRow[][] = await Promise.all([
       !(summary||needs("inventory")) ? [] : all(`SELECT * FROM inventory_balances${scope.clause} ORDER BY site,channel,sku`, scope.args),
       module?Promise.resolve([]):all(`SELECT * FROM inventory_movements${scope.clause} ORDER BY created_at DESC LIMIT 500`, scope.args),
       module?Promise.resolve([]):all(`SELECT * FROM ${salesShops?personalRecords:'sales_records'}${scope.clause}${scope.clause?" AND":" WHERE"} reversed_at IS NULL ORDER BY business_date DESC,created_at DESC LIMIT 1000`, salesArgs),
       module?Promise.resolve([]):all(`SELECT * FROM ${salesShops?personalImports:'sales_imports'}${scope.clause} ORDER BY created_at DESC LIMIT 100`, salesArgs),
-      !salesSummary ? [] : all(dateCte+`SELECT i.site,channel,MAX(CASE WHEN effective_kind IN ('complete','zero') THEN business_date END) last_sale_date,MAX(business_date) last_import_date,MAX(CASE WHEN business_date=d.end AND effective_kind IN ('complete','zero') THEN 1 ELSE 0 END) expected_complete,MAX(CASE WHEN business_date=d.end AND total_qty>0 THEN 1 ELSE 0 END) expected_imported,COUNT(DISTINCT CASE WHEN business_date BETWEEN d.start AND d.end AND effective_kind IN ('complete','zero') THEN business_date END) import_days_7 FROM ${salesShops?personalCoverage:"(SELECT *, CASE WHEN EXISTS(SELECT 1 FROM qianyi_sales_batches b WHERE b.status='review' AND b.business_date=x.business_date AND b.site=x.site AND b.channel=x.channel) THEN 'partial' ELSE x.report_kind END effective_kind FROM sales_imports x)"} i JOIN dates d ON d.site=i.site WHERE reversed_at IS NULL`+ownChannel+' GROUP BY i.site,channel',salesShops?[...dateArgs,salesShops.ids,salesShops.ids,salesShops.count,actor.channel]:boundsArgs),
-      !salesSummary ? [] : all(dateCte+`SELECT r.site,channel,sku,SUM(CASE WHEN business_date<=d.end THEN qty ELSE 0 END) qty,SUM(CASE WHEN business_date=d.today THEN qty ELSE 0 END) qtyToday,SUM(CASE WHEN business_date=d.end THEN qty ELSE 0 END) qtyYesterday FROM ${salesShops?personalRecords:'sales_records'} r JOIN dates d ON d.site=r.site WHERE reversed_at IS NULL AND business_date BETWEEN d.start AND d.today`+ownChannel+' GROUP BY r.site,channel,sku',salesShops?[...dateArgs,salesShops.ids,actor.channel]:boundsArgs),
+      !salesSummary ? [] : all(dateCte+`SELECT i.site,channel,MAX(CASE WHEN effective_kind IN ('complete','zero') THEN business_date END) last_sale_date,MAX(business_date) last_import_date,MAX(CASE WHEN business_date=d.end AND effective_kind IN ('complete','zero') THEN 1 ELSE 0 END) expected_complete,MAX(CASE WHEN business_date=d.end AND total_qty>0 THEN 1 ELSE 0 END) expected_imported,COUNT(DISTINCT CASE WHEN business_date BETWEEN d.start AND d.end AND effective_kind IN ('complete','zero') THEN business_date END) import_days_7 FROM ${salesShops?personalCoverage:"(SELECT *, CASE WHEN EXISTS(SELECT 1 FROM qianyi_sales_batches b WHERE b.status='review' AND b.business_date=x.business_date AND b.site=x.site AND b.channel=x.channel) THEN 'partial' ELSE x.report_kind END effective_kind FROM sales_imports x)"} i JOIN dates d ON d.site=i.site WHERE reversed_at IS NULL`+ownChannel+' GROUP BY i.site,channel',salesAccess?[...dateArgs,salesAccess.rows,salesAccess.days,actor.channel]:boundsArgs),
+      !salesSummary ? [] : all(dateCte+`SELECT r.site,channel,sku,SUM(CASE WHEN business_date<=d.end THEN qty ELSE 0 END) qty,SUM(CASE WHEN business_date=d.today THEN qty ELSE 0 END) qtyToday,SUM(CASE WHEN business_date=d.end THEN qty ELSE 0 END) qtyYesterday FROM ${salesShops?personalRecords:'sales_records'} r JOIN dates d ON d.site=r.site WHERE reversed_at IS NULL AND business_date BETWEEN d.start AND d.today`+ownChannel+' GROUP BY r.site,channel,sku',salesAccess?[...dateArgs,salesAccess.rows,actor.channel]:boundsArgs),
       !needs("receipts") ? [] : actor.role === "运营"
         ? all("SELECT r.*, GROUP_CONCAT(a.site||'|'||a.channel||'|'||a.qty, ';;') allocations FROM inbound_receipts r JOIN inbound_allocations a ON a.receipt_id=r.id AND a.site=? AND a.channel=? GROUP BY r.id ORDER BY r.received_at DESC LIMIT 200",[actor.site,actor.channel])
         : all("SELECT r.*, GROUP_CONCAT(a.site||'|'||a.channel||'|'||a.qty, ';;') allocations FROM inbound_receipts r LEFT JOIN inbound_allocations a ON a.receipt_id=r.id GROUP BY r.id ORDER BY r.received_at DESC LIMIT 200"),
@@ -247,7 +251,9 @@ export async function GET(request:Request) {
       !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_shelf_confirmations ORDER BY confirmed_at DESC") : all("SELECT * FROM transport_shelf_confirmations WHERE 1=0"),
     ]);
     const [inventoryRaw, movements, sales, imports, salesScopeRows, salesSkuRows, receipts, submissions, submissionScopeRows, approvals, batches, newProductRows, newProductStageRows, skuSettings, auditRows, purchaseOrderRows, purchaseItemRows, productionOrderRows, productionItemRows, shipmentRows, shipmentItemRows, shipmentReceiptRows, shipmentReceiptItemRows, shelfConfirmationRows, users,businessPartners,warehouses,countRequests,transportRows,transportItemRows,transportLegRows,transportLegItemRows,transportReceiptRows,transportReceiptItemRows,transportShelfRows] = results;
-    const inventory=await currentInventory(database(),inventoryRaw);
+    const inventoryRows=await currentInventory(database(),inventoryRaw);
+    const inventory=module==="suggestions"||module==="monthly"||module==="overview"||!module
+      ?inventoryRows.map((row:AnyRow)=>planningInventory(row,measuredAt.valueOf())):inventoryRows;
 
     const salesTopSkus=salesSkuRows.filter(r=>r.qty>0).map(({sku,site,channel,qty})=>({sku,site,channel,qty}));
     const salesCounts=new Map<string,{today:number;week:number;yesterday:number}>();
@@ -565,13 +571,7 @@ export async function GET(request:Request) {
       receipts:canReadDomain(actor.role,"inventory")?receipts:[],
       inboundDocuments:needs("inboundDocuments")?await readInboundDocuments(database(),actor):[],
       supplyPolicies:canReadDomain(actor.role,"planning")?policies:[],
-      forecastHistory:!salesShops&&needs("forecastHistory")&&canReadDomain(actor.role,"planning")?(await all(`WITH sales AS (
-        SELECT sku,site,channel,substr(business_date,1,7) month,SUM(qty) qty FROM sales_records WHERE reversed_at IS NULL GROUP BY sku,site,channel,substr(business_date,1,7)
-      ), corrections AS (
-        SELECT sku,site,channel,substr(business_date,1,7) month,SUM(return_qty) qty FROM sales_demand_corrections GROUP BY sku,site,channel,substr(business_date,1,7)
-      ) SELECT f.*,COALESCE(s.qty,0)-COALESCE(c.qty,0) actual_sales FROM forecast_snapshots f
-        LEFT JOIN sales s ON s.sku=f.sku AND s.site=f.site AND s.channel=f.channel AND s.month=f.month
-        LEFT JOIN corrections c ON c.sku=f.sku AND c.site=f.site AND c.channel=f.channel AND c.month=f.month${actor.role==="运营"?" WHERE f.site=? AND f.channel=?":""} ORDER BY f.month DESC`,actor.role==="运营"?[actor.site,actor.channel]:[])).map((r:AnyRow)=>{const model=parseJson<AnyRow>(r.model_json,{});return {...r,system_qty:model.suggestedProduction===null?null:r.system_qty,forecast_sales:model.forecastReady===false?null:r.forecast_sales};}):[],
+      forecastHistory:!salesShops&&needs("forecastHistory")&&canReadDomain(actor.role,"planning")?await readForecastHistory(database(),actor):[],
       planChanges: needs("planChanges")&&["管理员","供应链"].includes(actor.role)?(await all("SELECT * FROM plan_changes ORDER BY created_at DESC")).map(r=>({...r,old:parseJson(r.old_json,{}),next:parseJson(r.new_json,{})})):[],
       submissions:canReadDomain(actor.role,"planning")?submissions.map((r) => ({ ...r, items:parseJson(r.items_json, []) })):[],
       approvals:canReadDomain(actor.role,"planning")?approvals.map((r) => ({ ...r, payload:parseJson(r.payload_json, {}),history:approvalHistory.get(r.id)||[] })):[],
@@ -935,7 +935,7 @@ function buildSeriesOrders(items:AnyRow[],settingsRows:AnyRow[]) {
 async function monthlySubmit(actor:Actor, payload:AnyRow) {
   requireBusinessPermission(actor,"monthly.submit");
   const month = cleanText(payload.month,7), site = cleanText(payload.site,20), channel = cleanText(payload.channel,20);
-  if (!/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400,"月份无效");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400,"月份无效");
   validSiteChannel(site,channel); requireScope(actor,site,channel);
   if (channel === "线下分销") throw new HttpError(400,"月度协同提交仅统计TikTok和Shopee");
   const zeroDemand=payload.zeroDemand===true,zeroReason=cleanText(payload.zeroReason,500);
@@ -949,7 +949,10 @@ async function monthlySubmit(actor:Actor, payload:AnyRow) {
   for(const item of items)(item as AnyRow).cost=costMatches.find(c=>c.sku===item.sku)||{site,sku:item.sku,currency:"CNY",total:null,purchase:null,matched:false,complete:false};
   const forecasts=await loadForecast(db,{...actor,role:"运营",site,channel});
   for(const item of items)if(!forecasts.suggestions.some(r=>r.sku===item.sku))forecasts.suggestions.push({sku:item.sku,site,channel,name:item.name,suggestedProduction:null,forecastDaily:null,forecastReady:false,confidence:"无销量历史",forecastVersion:"complete-days-7-21-56-v2",note:"运营人工追加SKU，无历史数据可生成系统建议"});
-  const snapshots=forecasts.suggestions.filter((r:AnyRow)=>r.site===site&&r.channel===channel).map((r:AnyRow)=>db.prepare("INSERT INTO forecast_snapshots (id,month,sku,site,channel,system_qty,forecast_sales,operator_qty,model_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(month,sku,site,channel) DO UPDATE SET system_qty=excluded.system_qty,forecast_sales=excluded.forecast_sales,operator_qty=excluded.operator_qty,model_json=excluded.model_json,created_at=excluded.created_at").bind(makeId("forecast"),month,r.sku,site,channel,r.suggestedProduction??0,(r.forecastDaily??0)*new Date(Number(month.slice(0,4)),Number(month.slice(5,7)),0).getDate(),items.find(i=>i.sku===r.sku)?.qty||0,JSON.stringify(r),timestamp));
+  const bySku=new Map(items.map(item=>[item.sku,item.qty]));
+  const opening=await openingForecasts(db,month,site,channel);
+  const snapshots=forecasts.suggestions.filter((r:AnyRow)=>r.site===site&&r.channel===channel)
+    .map((r:AnyRow)=>forecastSnapshot(db,makeId("forecast"),month,r,bySku.get(r.sku)??0,timestamp,opening.get(r.sku)));
   await atomicBatch(db,[
     // Removed manual-only SKUs may no longer occur in the current forecast rows.
     // Clear their previous operator demand along with the replaced submission.

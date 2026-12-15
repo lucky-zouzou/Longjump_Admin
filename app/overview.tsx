@@ -37,7 +37,7 @@ export default function Overview({data,go,allowed,reminder}:Props){
       ].map(k=><article className={`overview-kpi ${k.tone}`} key={k.label}><div className="kpi-caption"><span>{k.label}</span><Icon name={k.icon}/></div><div className="kpi-number">{k.tone==='stock'&&m.inventorySource==='qianyi'&&!m.inventoryKnown?'待同步':k.value==null?'—':number(k.value)}{k.value!=null&&!(k.tone==='stock'&&m.inventorySource==='qianyi'&&!m.inventoryKnown)&&<small>件</small>}</div><p>{k.note}{k.extra&&<small>{k.extra}</small>}</p>{allowed.includes(k.target)&&<button type="button" aria-label={'查看'+k.label+'明细'} className="kpi-open" onClick={()=>go(k.target,k.target==='sales'?{view:'dashboard',range:'last7'}:{})}><Icon name="arrow"/></button>}</article>)}
     </section>
     <section className="overview-card"><header><div><h2>生产建议变化</h2><p>{m.forecastChange?.delta==null?'昨日尚无可比快照，开始留存后可查看变化依据。':`与昨日可比范围相比${m.forecastChange.delta>=0?'增加':'减少'} ${number(Math.abs(m.forecastChange.delta))} 件，涉及 ${number(m.forecastChange.comparable)} 项。`}</p></div>{actionLink('suggestions','查看逐日依据')}</header><ContextHelp title="变化依据">建议随销量、库存、活动和交期更新；已批准订单保持原样。{number(m.forecastChange?.pending)} 项因缺快照、资料不足或规则变化不能直接比较，不表示需求归零。</ContextHelp></section>
-    {allowed.includes('business-actions')&&<EvidenceSummary go={go}/>}
+    {allowed.includes('business-actions')&&<EvidenceSummary key={JSON.stringify([data.actor.id,data.actor.role,data.actor.site,data.actor.channel,data.actor.responsibility_unit])} go={go}/>}
     <ZeroSalesNotifications tasks={data.myTasks} actor={data.actor} go={go}/>
     <div className="overview-columns">
       <div className="overview-primary">

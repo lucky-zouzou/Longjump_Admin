@@ -39,6 +39,51 @@ function compileComponent(file,extra="",overrides={}){
   new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
   return compiledModule.exports;
 }
+test("询盘入口独立读取，不轮询批发全量，打开原单时复核可见范围",async t=>{
+ const requests=[],timers=[],effects=[],moves=[];
+ let cleanups=[];
+ const locale=compileComponent("../app/wholesale-language.tsx");
+ let leads;
+ t.mock.method(globalThis,"fetch",async url=>{
+   requests.push(url);
+   return Response.json({orders:[{id:"own"}]});
+ });
+ const ui=compileComponent("../app/wholesale.tsx","",{
+   react:{...React,useEffect:effect=>effects.push(effect)},
+   "./wholesale-language":locale,
+   "./workspace-hooks":{useDirtyGuard:()=>()=>true,useVisibleRefresh:(_load,_delay,enabled)=>timers.push(enabled)},
+   "./website-leads":props=>{leads=props;return "lead-queue";},
+ });
+ const keyFor=actor=>ui.default({actor}).key;
+ const current={id:"sales-a",role:"销售",site:"印尼"};
+ assert.equal(keyFor(current),keyFor({...current,name:"销售甲"}));
+ for(const change of [{id:"sales-b"},{role:"财务"},{site:"马来西亚"},{channel:"TikTok"}])
+   assert.notEqual(keyFor(current),keyFor({...current,...change}));
+ function render(actor,view="leads"){
+   const html=renderToStaticMarkup(React.createElement(ui.default,{
+     actor,route:{view,month:"2026-08"},navigate:next=>{moves.push(next);return true;},
+   }));
+   cleanups=effects.splice(0).map(effect=>effect()).filter(cleanup=>typeof cleanup==="function");
+   return html;
+ }
+ assert.doesNotMatch(render({role:"财务"}),/lead-queue/);
+ assert.doesNotMatch(render({role:"运营",site:"马来西亚"}),/lead-queue/);
+ assert.match(render({role:"销售",site:"印尼"}),/lead-queue/);
+ assert.equal(leads.actor.role,"销售");
+ assert.deepEqual(timers,[false,false,false]);assert.deepEqual(requests,[]);
+ await assert.rejects(leads.onOpenOrder("other"),/订单不可访问/);
+ assert.deepEqual(moves,[]);
+ await leads.onOpenOrder("own");
+ await leads.onOrder({id:"lead-1",customer_id:"c1",external_id:"LJ-1"});
+ assert.deepEqual(moves,[{view:"orders",entity:"own"},{view:"orders",entity:""}]);
+ assert.deepEqual(requests,Array(3).fill("/api/wholesale?month=2026-08"));
+ const delayed=leads.onOpenOrder("own");
+ for(const cleanup of cleanups)cleanup();
+ await delayed;
+ assert.equal(moves.length,2,"切换账号前发起的原单读取不能触发新账号跳转");
+ assert.match(render({role:"管理员"},"orders"),/正在读取批发订单/);
+ assert.equal(timers.at(-1),true);assert.equal(requests.length,5);
+});
 test("网站询盘按负责人和角色打开对应操作，分销申请沿用独立入口",()=>{
  const locale=compileComponent("../app/wholesale-language.tsx");
  const ui=compileComponent("../app/website-leads.tsx","\nexport {LeadDetail};",{"./wholesale-language":locale});
@@ -74,6 +119,28 @@ test("所有显式界面翻译键都有印尼语文案",()=>{
   for(const file of ["../app/wholesale-transfer.tsx","../app/outbound-fields.tsx","../app/distributor-link.tsx","../app/wholesale-catalog.tsx","../app/wholesale-receipts.tsx","../app/wholesale.tsx","../app/control-tower.tsx","../app/wholesale-management-ui.tsx"]){const source=ts.createSourceFile(file,readFileSync(new URL(file,import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
     const walk=node=>{if(ts.isCallExpression(node)&&["t","shellT"].includes(node.expression.getText(source))&&node.arguments[0]&&ts.isStringLiteral(node.arguments[0]))assert.ok(Object.hasOwn(WHOLESALE_ID,node.arguments[0].text),node.arguments[0].text);ts.forEachChild(node,walk);};walk(source);
   }
+});
+
+test("原单按同一明细、凭证、行号双语标注历史重复，分批和空凭证不误报，记录不变",()=>{
+ const locale=compileComponent("../app/wholesale-language.tsx"),ui=compileComponent("../app/wholesale.tsx","",{"./wholesale-language":locale});
+ const o=order(),base={order_item_id:"i1",business_date:"2026-08-31",qty:1,amount:100000,reason:"TEST"};
+ o.returns=[
+   {...base,id:"a",proof_ref:"ＯＦＦ－０１"},
+   {...base,id:"b",proof_ref:"off - 01",qty:2,amount:200000},
+   {...base,id:"c",proof_ref:"OFF-01",proof_key:"OFF-01",proof_line:2},
+   {...base,id:"d",proof_ref:"OFF-01",order_item_id:"i2"},
+   {...base,id:"e",proof_ref:""},{...base,id:"f",proof_ref:" "},
+   {...base,id:"g",proof_ref:"LJ002"},{...base,id:"h",proof_ref:"lj002",proof_key:"LJ002",proof_line:1}
+ ];
+ o.financial=orderFinancials(o);
+ const before=JSON.stringify(o);
+ for(const [language,label] of [["zh","疑似重复，请核对原件"],["id","Kemungkinan duplikat. Periksa bukti asli."]]){
+   const props={order:o,data:{actor:{id:"sales1",role:"销售"},users:[]},busy:false};
+   const html=renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language}},React.createElement(ui.OrderDetail,props)));
+   const rows=html.split("</tr>").filter(row=>row.includes("TEST"));
+   assert.deepEqual(rows.map(row=>row.includes(label)),[true,true,false,false,false,false,true,true]);
+   assert.equal(JSON.stringify(o),before);
+ }
 });
 
 test("审批失败在订单操作区显示可聚焦红色提示，批准成功显示下一步，中印尼均完整翻译",()=>{
@@ -190,6 +257,15 @@ test('仓外退货与分批直转表单提交真实来源标记，不带仓库�
  render(ui.ReturnForm);assert.equal(get('button','确认仓外退货').disabled,false);await get('form').onSubmit({preventDefault(){}});
  const {a,p}=requests[0];assert.equal(a,'orderReturn');assert.equal(p.offsite,true);assert.equal(p.receivedConfirmed,false);
  assert.equal(p.resellable,true);assert.equal(p.checked,true);assert.equal(p.custodian,'Budi');assert.equal(p.location,'Jakarta');assert.equal(p.proofRef,'TEST-PROOF');
+ assert.equal(p.proofLine,1);
+ o.returns=[{order_item_id:'i1',proof_ref:' test - proof ',qty:1}];
+ assert.match(render(ui.ReturnForm),/已登记退货/);
+ assert.equal(get('button','确认仓外退货').disabled,true);
+ await get('form').onSubmit({preventDefault(){}});assert.equal(requests.length,1);
+ assert.match(render(ui.ReturnForm,'id'),/sudah tercatat/);
+ edit(controls.find(c=>c.placeholder==='1'),'2');
+ render(ui.ReturnForm);assert.equal(get('button','确认仓外退货').disabled,false);
+ await get('form').onSubmit({preventDefault(){}});assert.equal(requests.at(-1).p.proofLine,2);
  values=[];o.workflow={warehouse:'Gudang'};o.transfers=[{itemId:'i1',remaining:2}];
  const wh=render(ui.ShipmentForm);assert.match(wh,/实际发货仓库/);assert.match(wh,/剩余 1 件/);
  get('button','仓外退货直转').onClick();values.length=1;

@@ -4,6 +4,8 @@ import {fixture,historicalWholesaleOrder} from './fixtures.mjs';
 import {indonesiaDate,mutateWholesale,readWholesale} from '../lib/wholesale.mjs';
 import {expireWholesaleReservations} from '../lib/wholesale-workflow.mjs';
 import {localOutbound} from '../server/qianyi-outbound.mjs';
+import {parseImportGrid,matchImportItems} from '../lib/tabular-import.mjs';
+import {translateWholesale} from '../lib/wholesale-i18n.mjs';
 
 const day=indonesiaDate(),month=day.slice(0,7);
 const warehouse='TEST Jakarta 仓';
@@ -60,6 +62,75 @@ async function setup(t,{qty=4,modern=false}={}){
  }
  return {...f,a,one,item,view,order,balances,sum,moves,sale,approval,approve,finance,confirm,assign,release,pack,dispatch,ship,returns,back,lot};
 }
+
+test('仓外退货凭证跨账号、刷新、手录与导入防重，只在真实不同行追加退货',async t=>{
+ const f=await setup(t,{modern:true}),{a,users}=f;
+ const item=f.item(a),balances=f.balances(),moves=f.moves();
+ const initial={action:'orderReturn',orderId:a,version:f.orderRow(a).version,operationId:crypto.randomUUID(),
+   ...f.returns(a,1,{proofRef:' ＲＴ－０１２３ '})};
+ const run=(p,user=users.supply2)=>mutateWholesale(f.db,user,p);
+ const retry=(changes={})=>({...initial,version:f.orderRow(a).version,operationId:crypto.randomUUID(),proofRef:'rt -0\u200b123',...changes});
+ const first=await Promise.all([run(initial),run(initial)]);
+ assert.equal(first.filter(r=>r.replayed).length,1);
+ const conflict=err=>err.status===409&&/凭证号和行号已登记/.test(err.message)&&
+    !/[\u3400-\u9fff]/.test(translateWholesale('id',err.message));
+ await assert.rejects(run(retry({version:initial.version})),conflict);
+ await assert.rejects(run(retry({proofLine:'01',reason:'TEST 重试'}),users.admin),conflict);
+ await assert.rejects(run(retry({qty:2})),err=>conflict(err)&&/其他数量/.test(err.message));
+ await assert.rejects(run(retry({offsite:false,receivedConfirmed:true})),conflict);
+ await assert.rejects(run(retry(),users.sales),err=>err.status===403);
+ await assert.rejects(run(retry({operationId:initial.operationId,qty:2})),/操作编号/);
+ for(const proofLine of [0,-1,1.5,true,'2e1','1/2',1000000001])
+   await assert.rejects(run(retry({proofLine})),err=>err.status===400&&/凭证行号/.test(err.message));
+ for(const proofRef of ['\u200b ','a'.repeat(241)])
+   await assert.rejects(run(retry({proofRef})),err=>err.status===400&&/退货凭证号/.test(err.message));
+ const imported=(line=[])=>{
+   const data=parseImportGrid('returns',[['SKU','Jumlah','Tanggal penerimaan retur','Nomor bukti penerimaan','Alasan retur',...(line.length?['Nomor baris bukti']:[])],
+     [item.sku,1,day,'RT-0123','TEST penerimaan',...line]]);
+   assert.deepEqual(data.errors,[]);
+   return matchImportItems(data.rows,[{...item,remaining:3}])[0];
+ };
+ assert.equal(imported().proofLine,1);
+ await assert.rejects(run(retry(imported())),conflict);
+ const before=await f.order(a);
+ assert.equal(before.returns.length,1);assert.equal(before.refundDue,100000);assert.equal(before.payable,300000);
+ assert.equal((await f.lot(before.returns[0].id)).available,1);
+ assert.equal(f.one('SELECT count(*) n FROM wholesale_operations WHERE action=?','orderReturn').n,1);
+ const race=await Promise.allSettled([run(retry(imported(['２']))),run(retry({proofLine:2}),users.admin)]);
+ assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+ assert.ok(conflict(race.find(r=>r.status==='rejected').reason));
+ const current=await f.order(a);
+ assert.deepEqual(current.returns.map(r=>r.proof_line).sort(),[1,2]);
+ assert.equal(current.refundDue,200000);assert.equal(current.items[0].returned_qty,2);
+ assert.equal(f.one('SELECT SUM(available) n FROM wholesale_offsite_balance').n,2);
+ assert.deepEqual(f.balances(),balances);assert.deepEqual(f.moves(),moves);
+});
+
+test('仓库实收按原单明细防重，历史凭证按第 1 行匹配，重复数量不二次冲减应收',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const data=async()=>readWholesale(f.db,f.users.admin,month);
+ const order=async()=>{
+   const id=await f.create({qty:5,businessDate:day});await f.approve(id);await f.ship(id,5,day);
+   const item=f.sqlite.prepare('SELECT id FROM wholesale_order_items WHERE order_id=?').get(id);
+   return {orderId:id,itemId:item.id};
+ };
+ const a=await order(),b=await order();
+ const receive=(source,extra={})=>f.change(f.users.supply,source.orderId,'orderReturn',{
+   ...source,qty:1,reason:'TEST physical return',proofRef:'RET-11',receivedConfirmed:true,businessDate:day,resellable:false,...extra});
+ const quarantine=()=>f.sqlite.prepare("SELECT SUM(quarantine_qty) qty FROM inventory_balances WHERE site='印尼' AND sku='BAG-A'").get().qty;
+ const start=quarantine();
+ await receive(a);await receive(b);
+ await assert.rejects(receive(a,{proofRef:'ret-11',resellable:true}),/已登记退货/);
+ await assert.rejects(receive(a,{qty:2}),/已登记其他数量/);
+ assert.equal(quarantine(),start+2);
+ assert.equal((await data()).orders.find(o=>o.id===a.orderId).outstanding,400000);
+ const legacy=f.sqlite.prepare(`INSERT INTO wholesale_returns(id,order_id,order_item_id,qty,amount,resellable,allocations_json,business_date,proof_ref,reason,actor_id,created_at)
+   SELECT ?,order_id,order_item_id,qty,amount,resellable,allocations_json,business_date,'历史 ＲＥＴ-１',reason,actor_id,created_at FROM wholesale_returns WHERE order_item_id=? AND proof_key IS NOT NULL LIMIT 1`);
+ legacy.run('historical',a.itemId);
+ await assert.rejects(receive(a,{proofRef:'历史RET-1'}),/已登记退货/);
+ assert.throws(()=>f.sqlite.prepare(`INSERT INTO wholesale_returns(id,order_id,order_item_id,qty,amount,resellable,allocations_json,business_date,proof_ref,reason,actor_id,created_at,proof_key,proof_line)
+   SELECT 'duplicate',order_id,order_item_id,qty,amount,resellable,allocations_json,business_date,proof_ref,reason,actor_id,created_at,proof_key,proof_line FROM wholesale_returns WHERE order_item_id=? AND proof_key IS NOT NULL`).run(a.itemId),/UNIQUE/);
+});
 
 test('已发 A 单仓外验收只记退货、保管地点和待退金额，幂等且不产生仓库或千易进出记录',async t=>{
  const f=await setup(t,{modern:true}),{a,users}=f;

@@ -16,7 +16,7 @@ try{
  const started=Date.now(),actor=sql.prepare("SELECT id,name,role FROM users WHERE active=1 AND role='管理员' ORDER BY id LIMIT 1").get();
  if(!actor)throw Error('Missing active administrator for read-only release verification');
  const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
- requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql');
+ requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql','0115_wholesale_return_proofs.sql');
  for(const name of requiredMigrations){
   if(!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name))throw Error('Missing release migration '+name);
  }
@@ -26,6 +26,7 @@ try{
  sql.prepare('SELECT alias_key,warehouse_id FROM qianyi_warehouse_aliases LIMIT 1').get();
  sql.prepare('SELECT shipment_key,bill_number,log_date FROM qianyi_outbound_refs LIMIT 1').get();
  sql.prepare('SELECT available FROM wholesale_offsite_balance LIMIT 1').get();
+ sql.prepare('SELECT proof_key,proof_line FROM wholesale_returns INDEXED BY uq_wh_return_proof WHERE proof_key IS NOT NULL LIMIT 1').get();
  const treasuryChecks=await treasuryClosureChecks(db);
  const closureRelease={migrations:requiredMigrations.length,treasuryChecksReadable:true,treasuryPending:treasuryChecks.length,physicalMirror:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_physical_stock GROUP BY state').all(),outboundMatches:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_outbound_matches GROUP BY state').all()};
  closureRelease.readable={websiteLeadQueues:true,outboundReferences:true,offsiteBalance:true};

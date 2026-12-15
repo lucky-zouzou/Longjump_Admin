@@ -1,5 +1,25 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {mkdtempSync,rmSync,readFileSync,writeFileSync,utimesSync,readdirSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
 import {fixture} from './fixtures.mjs';import {fileBucket,openDatabase} from '../server/storage.mjs';import {createBackup,restoreBackup,verifyArchive,pruneBackups} from '../server/backup.mjs';import {backupStream} from '../lib/full-backup.mjs';import {releaseMigrations} from '../lib/backup-version.mjs';
+import {mutateWholesale,indonesiaDate} from '../lib/wholesale.mjs';
+test('备份恢复保留退货凭证行、唯一索引与可直转余量，原操作可重试但新编号不能重复冲账',async()=>{
+ const root=mkdtempSync(join(tmpdir(),'lj-proof-restore-')),f=fixture();let restored;
+ try{
+  const orderId=await f.create({qty:4});await f.approve(orderId);await f.ship(orderId,4);
+  const itemId=f.sqlite.prepare('SELECT id FROM wholesale_order_items WHERE order_id=?').get(orderId).id;
+  const payload={action:'orderReturn',orderId,itemId,qty:1,proofRef:'TEST-０３',proofLine:2,businessDate:indonesiaDate(),
+   reason:'TEST backup',offsite:true,resellable:true,checked:true,custodian:'TEST',location:'TEST',version:f.orderRow(orderId).version,operationId:crypto.randomUUID()};
+  await mutateWholesale(f.db,f.users.admin,payload);
+  const path=join(root,'proof.tar'),target=join(root,'restored');
+  await createBackup({DB:f.db,WHOLESALE_FILES:fileBucket(join(root,'files'))},path);
+  await restoreBackup(path,target);restored=openDatabase(join(target,'business.sqlite'));
+  assert.equal((await mutateWholesale(restored,f.users.admin,payload)).replayed,true);
+  await assert.rejects(mutateWholesale(restored,f.users.admin,{...payload,version:f.orderRow(orderId).version,
+   proofRef:'test-03',operationId:crypto.randomUUID()}),/已登记退货/);
+  assert.equal(restored.sqlite.prepare('SELECT SUM(available) n FROM wholesale_offsite_balance').get().n,1);
+  const line=restored.sqlite.prepare("SELECT proof_line FROM wholesale_returns INDEXED BY uq_wh_return_proof WHERE proof_key='TEST-03'").get();
+  assert.equal(line.proof_line,2);
+ }finally{restored?.sqlite.close();f.sqlite.close();rmSync(root,{recursive:true,force:true});}
+});
 test('全量备份恢复数据库及凭证原文件，验证哈希并拒绝破损包和覆盖已有目录',async()=>{const root=mkdtempSync(join(tmpdir(),'lj-backup-'));try{const f=fixture(),id=await f.create(),bucket=fileBucket(join(root,'files')),bytes=new Uint8Array([137,80,78,71,1,2,3]);await bucket.put('wholesale/proof',bytes);f.sqlite.prepare('INSERT INTO wholesale_files(id,order_id,object_key,name,content_type,size,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?)').run('proof',id,'wholesale/proof','evidence.png','image/png',bytes.length,f.users.supply.id,'2026-09-01');const path=join(root,'backup.tar');await createBackup({DB:f.db,WHOLESALE_FILES:bucket},path);const verified=await verifyArchive(path);assert.equal(verified.files.length,1);assert.equal(f.sqlite.prepare("SELECT mode FROM system_maintenance WHERE id='global'").get().mode,'normal');const out=join(root,'restored');await restoreBackup(path,out);const db=openDatabase(join(out,'business.sqlite'));assert.equal(db.sqlite.prepare('SELECT COUNT(*) n FROM wholesale_orders').get().n,1);db.sqlite.close();const object=await fileBucket(join(out,'files')).get('wholesale/proof');assert.deepEqual(new Uint8Array(await new Response(object.body).arrayBuffer()),bytes);await assert.rejects(restoreBackup(path,out),/new directory/);const corrupt=readFileSync(path);corrupt[520]^=1;writeFileSync(join(root,'bad.tar'),corrupt);await assert.rejects(verifyArchive(join(root,'bad.tar'))); }finally{rmSync(root,{recursive:true,force:true})}});
 test('备份期间数据库写入受锁保护，取消下载后释放锁',async()=>{const f=fixture(),stream=await backupStream(f.db,{get:async()=>null},f.users.admin,releaseMigrations);assert.throws(()=>f.sqlite.prepare("UPDATE inventory_balances SET qty=qty+1").run(),/maintenance/);await stream.cancel();assert.equal(f.sqlite.prepare("SELECT mode FROM system_maintenance WHERE id='global'").get().mode,'normal');});
 

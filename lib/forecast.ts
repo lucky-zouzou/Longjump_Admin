@@ -1,17 +1,20 @@
-import {currentInventory} from './qianyi-inventory-view.mjs';
+import {currentInventory,planningInventory} from './qianyi-inventory-view.mjs';
 import {historicalExecutionClosures} from './historical-execution.mjs';
 import {transitLots} from './transit-stock.mjs';
 import {localDay} from './promotion-model.mjs';
 import {forecastPlan} from './forecast-model.mjs';
 import {prorateAllocations} from './rules.mjs';
-type AnyRow=Record<string,any>;
-const parseJson=<T=any>(v:unknown,f:T):T=>{try{return JSON.parse(String(v))}catch{return f}};
+type AnyRow=Record<string,unknown>;
+type Allocation={site:string;channel:string;qty:number};
+const indexById=(rows:AnyRow[])=>new Map(rows.map(r=>[r.id,r]));
+const parseJson=<T=unknown>(v:unknown,f:T):T=>{try{return JSON.parse(String(v))}catch{return f}};
 const cleanText=(v:unknown,n:number)=>String(v||'').slice(0,n);
-export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:string|ReadonlySet<string>):Promise<{suggestions:AnyRow[];salesDaily:AnyRow[];policies:AnyRow[]}>{
+type ForecastActor={role:string;site?:string|null;channel?:string|null};
+export async function loadForecast(db:D1Database,actor:ForecastActor,asOf?:string,focusKey?:string|ReadonlySet<string>):Promise<{suggestions:AnyRow[];salesDaily:AnyRow[];policies:AnyRow[]}>{
  if(!asOf){
-  const now=new Date(),sites=actor.role==='运营'?[actor.site]:['马来西亚','印尼','泰国','越南','菲律宾'];
+  const now=new Date(),sites=actor.role==='运营'?[actor.site!]:['马来西亚','印尼','泰国','越南','菲律宾'];
   const siteDays=new Map<string,string>(sites.map((site:string)=>[site,localDay(now,site)])),days=[...new Set<string>(siteDays.values())],parts=[];
-  for(const day of days){const part=await loadForecast(db,actor,day,focusKey),matches=(r:AnyRow)=>{if(!siteDays.has(r.site))siteDays.set(r.site,localDay(now,r.site));return siteDays.get(r.site)===day;};parts.push({...part,suggestions:part.suggestions.filter(matches),salesDaily:part.salesDaily.filter(matches)});}
+  for(const day of days){const part=await loadForecast(db,actor,day,focusKey),matches=(r:AnyRow)=>{const site=String(r.site);if(!siteDays.has(site))siteDays.set(site,localDay(now,site));return siteDays.get(site)===day;};parts.push({...part,suggestions:part.suggestions.filter(matches),salesDaily:part.salesDaily.filter(matches)});}
   return {suggestions:parts.flatMap(p=>p.suggestions),salesDaily:parts.flatMap(p=>p.salesDaily),policies:parts[0]?.policies||[]};
  }
  const all=async(sql:string,args:unknown[]=[]):Promise<AnyRow[]> => (await db.prepare(sql).bind(...args).all()).results||[];
@@ -35,13 +38,35 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
    readRows('transport_leg_items'),readRows('shipment_receipt_items',`batch_item_id IN (SELECT id FROM shipment_batch_items WHERE ${skuFilter})`),
    readRows('supply_policies',skuFilter,true),readRows('sales_demand_corrections',skuFilter,true)
  ]);
- const inventory=await currentInventory(db,inventoryRaw);
+ const now=Date.now();
+ const inventory=(await currentInventory(db,inventoryRaw)).map((r:AnyRow)=>planningInventory(r,now));
  const historicalClosed=new Set((await historicalExecutionClosures(db)).map((r:AnyRow)=>r.order_id));
- const purchaseItemById=new Map<string,AnyRow>(purchaseItems.map((r:AnyRow)=>[r.id,r]));
- const shippedByProductionItem=new Map<string,number>();for(const r of shipmentItemRows)shippedByProductionItem.set(r.production_order_item_id,(shippedByProductionItem.get(r.production_order_item_id)||0)+Number(r.shipped_qty));for(const r of transportItemRows)shippedByProductionItem.set(r.production_order_item_id,(shippedByProductionItem.get(r.production_order_item_id)||0)+Number(r.shipped_qty));
-    const cutoff28 = chinaDate(-56);
+ const purchaseItemById=indexById(purchaseItems);
+ const transportLegById=indexById(transportLegRows);
+ const transportBatchItemSourceById=indexById(transportItemRows);
+ // Index shipment allocations once instead of rescanning every batch for each production line.
+ const shippedByProductionItem=new Map<unknown,number>();
+ const dispatched=new Map<unknown,Allocation[]>();
+ const addAllocation=(id:unknown,a:Allocation)=>{
+   const list=dispatched.get(id)??[];
+   list.push(a);
+   dispatched.set(id,list);
+ };
+ for(const r of [...shipmentItemRows,...transportItemRows]){
+   const id=r.production_order_item_id;
+   shippedByProductionItem.set(id,(shippedByProductionItem.get(id)||0)+Number(r.shipped_qty));
+ }
+ for(const r of shipmentItemRows){
+   for(const a of parseJson<Allocation[]>(r.allocations_json,[]))addAllocation(r.production_order_item_id,a);
+ }
+ for(const li of transportLegItemRows){
+   const source=transportBatchItemSourceById.get(li.batch_item_id),leg=transportLegById.get(li.leg_id);
+   if(leg&&leg.stage!=='voided'&&source)addAllocation(source.production_order_item_id,
+     {site:String(leg.site),channel:String(leg.channel),qty:Number(li.qty)});
+ }
+    const cutoff56 = chinaDate(-56);
     const [salesDaily, importCoverage] = await Promise.all([
-      all(`SELECT business_date,site,channel,sku,SUM(qty) qty FROM sales_records${scope.clause ? scope.clause + " AND " : " WHERE "}reversed_at IS NULL AND business_date>=? AND business_date<=? AND qty>0 ${keys?" AND "+skuFilter:""} GROUP BY business_date,site,channel,sku`, [...scope.args,cutoff28,chinaDate(-1),...skuArgs]),
+      all(`SELECT business_date,site,channel,sku,SUM(qty) qty FROM sales_records${scope.clause ? scope.clause + " AND " : " WHERE "}reversed_at IS NULL AND business_date>=? AND business_date<=? AND qty>0 ${keys?" AND "+skuFilter:""} GROUP BY business_date,site,channel,sku`, [...scope.args,cutoff56,chinaDate(-1),...skuArgs]),
       all(`WITH overlapping AS (
         SELECT DISTINCT site,channel,business_date FROM (
           SELECT site,channel,business_date,sku FROM sales_records${scope.clause ? scope.clause + " AND " : " WHERE "}qty>0 AND reversed_at IS NULL AND business_date BETWEEN ? AND ?
@@ -50,7 +75,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
       ), eligible AS (SELECT * FROM sales_complete_imports${scope.clause ? scope.clause + " AND " : " WHERE "}reversed_at IS NULL AND report_kind IN ('complete','zero') AND business_date BETWEEN ? AND ?)
       SELECT i.site,i.channel,COUNT(DISTINCT i.business_date) data_days,MAX(i.business_date) last_sale_date,GROUP_CONCAT(DISTINCT i.business_date) imported_dates
       FROM eligible i LEFT JOIN overlapping o ON o.site=i.site AND o.channel=i.channel AND o.business_date=i.business_date
-      WHERE o.business_date IS NULL GROUP BY i.site,i.channel`, [...scope.args,cutoff28,chinaDate(-1),...scope.args,cutoff28,chinaDate(-1)]),
+      WHERE o.business_date IS NULL GROUP BY i.site,i.channel`, [...scope.args,cutoff56,chinaDate(-1),...scope.args,cutoff56,chinaDate(-1)]),
     ]);
     const dayKeys = Array.from({length:56},(_,index)=>chinaDate(index-56));
     const dayIndex = new Map(dayKeys.map((date,index)=>[date,index]));
@@ -63,26 +88,49 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
       dailySales.set(key,values);
     }
     // Wholesale demand follows the actual stock allocation, not two copies of the sale.
-    const wholesaleDaily=await all(`SELECT s.business_date date,i.sku,j.value allocation,1 direction FROM wholesale_shipment_items si JOIN wholesale_shipments s ON s.id=si.shipment_id JOIN wholesale_order_items i ON i.id=si.order_item_id JOIN json_each(si.allocations_json) j WHERE s.business_date BETWEEN ? AND ? ${keys?" AND i."+skuFilter:""} UNION ALL SELECT r.business_date,i.sku,j.value,-1 FROM wholesale_returns r JOIN wholesale_order_items i ON i.id=r.order_item_id JOIN json_each(r.allocations_json) j WHERE r.business_date BETWEEN ? AND ? ${keys?" AND i."+skuFilter:""}`,[cutoff28,asOf,...skuArgs,cutoff28,asOf,...skuArgs]);
-    const wholesaleStarts=await all(`SELECT i.sku,json_extract(j.value,'$.channel') channel,MIN(s.business_date) first_date FROM wholesale_shipment_items si JOIN wholesale_shipments s ON s.id=si.shipment_id JOIN wholesale_order_items i ON i.id=si.order_item_id JOIN json_each(si.allocations_json) j ${keys?" WHERE i."+skuFilter:""} GROUP BY i.sku,json_extract(j.value,'$.channel')`,skuArgs);
-    const offlineSales=new Map<string,number[]>(),offlineStarts=new Map<string,string>(wholesaleStarts.map(r=>[`印尼|${r.channel}|${r.sku}`,r.first_date]));
-    for(const row of wholesaleDaily){const a=parseJson<AnyRow>(row.allocation,{}),key=`印尼|${a.channel}|${row.sku}`,index=dayIndex.get(row.date);if(index===undefined)continue;const values=offlineSales.get(key)??Array(56).fill(0);values[index]+=Number(a.qty||0)*row.direction;offlineSales.set(key,values);}
+    const wholesaleDaily=actor.role==='运营'&&actor.site!=='印尼'?[]:await all(`
+      SELECT s.business_date date,i.sku,i.order_id,j.value allocation,1 direction
+      FROM wholesale_shipment_items si JOIN wholesale_shipments s ON s.id=si.shipment_id
+      JOIN wholesale_order_items i ON i.id=si.order_item_id JOIN json_each(si.allocations_json) j
+      WHERE s.business_date BETWEEN ? AND ? ${keys?" AND i."+skuFilter:""}
+      UNION ALL
+      SELECT r.business_date,i.sku,i.order_id,j.value,-1 FROM wholesale_returns r
+      JOIN wholesale_order_items i ON i.id=r.order_item_id JOIN json_each(r.allocations_json) j
+      WHERE r.business_date BETWEEN ? AND ? ${keys?" AND i."+skuFilter:""}`,
+      [cutoff56,chinaDate(-1),...skuArgs,cutoff56,chinaDate(-1),...skuArgs]);
+    const offlineSales=new Map<string,number[]>(), offlineStarts=new Map<string,number>();
+    const ordersByScope=new Map<string,Map<string,{day:number,qty:number}>>();
+    for(const row of wholesaleDaily){
+      const a=parseJson<AnyRow>(row.allocation,{}),key=`印尼|${a.channel}|${row.sku}`,index=dayIndex.get(String(row.date));
+      if(index===undefined||!a.channel||!(Number(a.qty)>0))continue;
+      const qty=Number(a.qty)*Number(row.direction),values=offlineSales.get(key)??Array(56).fill(0);
+      values[index]+=qty;
+      offlineSales.set(key,values);
+      const orders=ordersByScope.get(key)??new Map<string,{day:number,qty:number}>(),order=orders.get(String(row.order_id))??{day:56,qty:0};
+      if(qty>0){
+        order.day=Math.min(order.day,index);
+        offlineStarts.set(key,Math.min(offlineStarts.get(key)??56,index));
+      }
+      order.qty+=qty;
+      orders.set(String(row.order_id),order);
+      ordersByScope.set(key,orders);
+    }
     const coverage = new Map<string,AnyRow>(importCoverage.map((row:AnyRow)=>[`${row.site}|${row.channel}`,row]));
-    const settings = new Map<string, AnyRow>(skuSettings.map((r:AnyRow) => [r.sku, r]));
+    const settings = new Map<string, AnyRow>(skuSettings.map((r:AnyRow) => [String(r.sku), r]));
     const seaTransit = new Map<string,number>();
     const productionPipeline = new Map<string,number>();
     const productionArrivals = new Map<string,AnyRow[]>();
-    const productionOrderById = new Map(productionOrderRows.map(r=>[r.id,r]));
+    const productionOrderById = indexById(productionOrderRows);
     const policiesByKey = new Map(policies.map(r=>[`${r.site}|${r.channel}|${r.sku}`,r]));
     const correctionsByKey = new Map<string,AnyRow[]>();
     for(const r of corrections){const k=`${r.site}|${r.channel}|${r.sku}`;correctionsByKey.set(k,[...(correctionsByKey.get(k)||[]),r]);}
     const warehousePending = new Map<string,number>();
     const seaArrivals = new Map<string,Array<{qty:number;etaDate:string;days:number|null}>>();
-    for (const batch of batches.filter((row) => !["arrived","completed","shelf_pending","on_shelf"].includes(row.stage))) {
+    for (const batch of batches.filter((row) => !["arrived","completed","shelf_pending","on_shelf"].includes(String(row.stage)))) {
       for (const allocation of parseJson<Array<{site:string;channel:string;qty:number}>>(batch.allocations_json, [])) {
         const key = `${allocation.site}|${allocation.channel}|${batch.sku}`;
         const qty = Number(allocation.qty || 0);
-        if (["supply_confirm","factory_production","channel_allocation"].includes(batch.stage)) {
+        if (["supply_confirm","factory_production","channel_allocation"].includes(String(batch.stage))) {
           productionPipeline.set(key,(productionPipeline.get(key)??0)+qty);
         }
       }
@@ -92,25 +140,24 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
       if(!order||order.status==="cancelled"||historicalClosed.has(order.id))continue;
       const purchaseItem=purchaseItemById.get(item.purchase_order_item_id);
       if(!purchaseItem) continue;
-      const baseQty=["failed","rejected"].includes(order.qc_status)?Number(item.stock_qty||0):["completed","completed_with_variance"].includes(order.status)?Math.min(Number(item.planned_qty),Number(item.produced_qty||0)+Number(item.stock_qty||0)):Number(item.planned_qty||0);
+      const baseQty=["failed","rejected"].includes(String(order.qc_status))?Number(item.stock_qty||0):["completed","completed_with_variance"].includes(String(order.status))?Math.min(Number(item.planned_qty),Number(item.produced_qty||0)+Number(item.stock_qty||0)):Number(item.planned_qty||0);
       const remaining=Math.max(0,baseQty-(shippedByProductionItem.get(item.id)??0));
-      const allocations=parseJson<AnyRow[]>(item.dispatch_allocations_json||purchaseItem.allocations_json,[]).map(a=>({...a}));
+      const allocations=parseJson<Allocation[]>(item.dispatch_allocations_json||purchaseItem.allocations_json,[]).map(a=>({...a}));
       const debit=(site:string,channel:string,qty:number)=>{const a=allocations.find(a=>a.site===site&&a.channel===channel);if(a)a.qty=Math.max(0,a.qty-qty);};
-      for(const shipped of shipmentItemRows.filter((r:AnyRow)=>r.production_order_item_id===item.id))for(const a of parseJson<AnyRow[]>(shipped.allocations_json,[]))debit(a.site,a.channel,Number(a.qty));
-      for(const shipped of transportItemRows.filter((r:AnyRow)=>r.production_order_item_id===item.id))for(const li of transportLegItemRows.filter((r:AnyRow)=>r.batch_item_id===shipped.id)){const leg=transportLegRows.find((r:AnyRow)=>r.id===li.leg_id);if(leg)debit(leg.site,leg.channel,Number(li.qty));}
+      for(const a of dispatched.get(item.id)??[])debit(a.site,a.channel,Number(a.qty));
       for(const allocation of prorateAllocations(allocations,Math.min(remaining,allocations.reduce((s,a)=>s+a.qty,0)))){
         const key=`${allocation.site}|${allocation.channel}|${item.sku}`;
         productionPipeline.set(key,(productionPipeline.get(key)??0)+allocation.qty);
-        const promise=daysFromToday(order.promised_completion_date),policy=policiesByKey.get(key)||{},setting=settings.get(item.sku)||{};
+        const promise=daysFromToday(order.promised_completion_date),policy=policiesByKey.get(key)||{},setting=settings.get(String(item.sku))||{};
         // A promise estimates arrival, never warehouse receipt. Expired promises are unresolved.
         const days=promise!=null&&promise>=0&&order.status!=="pending_acceptance"?promise+Number(policy.transport_days??setting.sea_lead_days??35):null;
         productionArrivals.set(key,[...(productionArrivals.get(key)||[]),{qty:allocation.qty,days,orderId:order.id,basis:'工厂承诺完工日加运输周期，待实际交付验证'}]);
       }
     }
-    const shipmentById=new Map<string,AnyRow>(shipmentRows.map((row)=>[row.id,row]));
+    const shipmentById=indexById(shipmentRows);
     for(const item of shipmentItemRows){
       const shipment=shipmentById.get(item.batch_id);
-      if(!shipment||["shelf_pending","on_shelf"].includes(shipment.stage)) continue;
+      if(!shipment||["shelf_pending","on_shelf"].includes(String(shipment.stage))) continue;
       const remaining=Math.max(0,Number(item.shipped_qty||0)-Number(item.received_qty||0));
       for(const allocation of prorateAllocations(parseJson(item.allocations_json,[]),remaining)){
         const key=`${allocation.site}|${allocation.channel}|${item.sku}`;
@@ -118,11 +165,9 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
 
       }
     }
-    const transportLegById=new Map<string,AnyRow>(transportLegRows.map((row)=>[row.id,row]));
-    const transportBatchItemSourceById=new Map<string,AnyRow>(transportItemRows.map((row)=>[row.id,row]));
     for(const item of transportLegItemRows){
       const leg=transportLegById.get(item.leg_id),source=transportBatchItemSourceById.get(item.batch_item_id);
-      if(!leg||!source||["on_shelf","voided"].includes(leg.stage)) continue;
+      if(!leg||!source||["on_shelf","voided"].includes(String(leg.stage))) continue;
       const key=`${leg.site}|${leg.channel}|${item.sku}`;
       const remainingTransit=Math.max(0,Number(item.qty||0)-Number(item.received_qty||0));
       if(leg.stage==="booking") productionPipeline.set(key,(productionPipeline.get(key)??0)+remainingTransit);
@@ -150,11 +195,12 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
       const scopeCoverage=coverage.get(`${site}|${channel}`)??{};
       const importedDates=new Set(String(scopeCoverage.imported_dates||"").split(",").filter(Boolean));
       const policy=policiesByKey.get(key)||{};
-      const plan:AnyRow=forecastPlan({
+      const plan=forecastPlan({
         dailySales:dailySales.get(key)??Array(56).fill(0),
         dailyCoverage:dayKeys.map((date)=>importedDates.has(date)),
         offlineDailySales:offlineSales.get(key)??Array(56).fill(0),
-        offlineCoverage:dayKeys.map(date=>Boolean(offlineStarts.get(key)&&date>=offlineStarts.get(key)!)),
+        offlineCoverage:dayKeys.map((_,i)=>i>=(offlineStarts.get(key)??56)),
+        wholesaleOrders:Array.from(ordersByScope.get(key)?.values()??[]),
         arrivalLots:arrivals,productionArrivalLots:productionArrivals.get(key)||[],asOf,inventoryKnown:inventoryByKey.has(key)&&row.quotaKnown!==false,
         currentQty:Number(row.qty)-Number(row.reserved_qty||0),
         pendingShelf:row.stockSource==='qianyi'?0:warehousePending.get(key)??Number(row.pending_shelf_qty||0),
@@ -171,7 +217,7 @@ export async function loadForecast(db:any,actor:any,asOf?:string,focusKey?:strin
         daysSinceLastImport:scopeCoverage.last_sale_date ? Math.max(0,-Number(daysFromToday(scopeCoverage.last_sale_date))) : null,
       },policy,correctionsByKey.get(key)||[],dayKeys,chinaDate());
       return {
-        ...row,...plan,...(row.stockSource==='qianyi'&&row.quotaKnown===false?{alertLabel:'千易库存待同步',alertReason:'本次未返回当前份额，历史值不参与补货测算'}:{}),bookQty:inventoryByKey.has(key)&&row.quotaKnown!==false?Number(row.qty):null,qty:inventoryByKey.has(key)&&row.quotaKnown!==false?Math.max(0,Number(row.qty)-Number(row.reserved_qty||0)):null,
+        ...row,...plan,...(row.stockSource==='qianyi'&&row.quotaKnown===false?{alertLabel:'千易库存待同步',alertReason:row.quotaStale?'千易同步时间已过期或无效，请先刷新库存':'本次未返回当前份额，历史值不参与补货测算'}:{}),bookQty:inventoryByKey.has(key)&&row.quotaKnown!==false?Number(row.qty):null,qty:inventoryByKey.has(key)&&row.quotaKnown!==false?Math.max(0,Number(row.qty)-Number(row.reserved_qty||0)):null,
         seaInTransit:seaTransit.get(key)??0,
         productionInProgress:productionPipeline.get(key)??0,
         pendingShelfQty:warehousePending.get(key)??Number(row.pending_shelf_qty||0),
