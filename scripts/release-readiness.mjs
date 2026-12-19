@@ -1,6 +1,7 @@
 // Read-only production evidence. Never emit credentials or business amounts.
 import {DatabaseSync} from 'node:sqlite';
 import {resolve} from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 import {readEmployeeModelConfig} from '../server/employee-model-config.mjs';
 import {employeeConnection} from '../lib/employee-model.mjs';
 import {materialConfig} from '../lib/material-storage.mjs';
@@ -14,6 +15,12 @@ const sql=new DatabaseSync(resolve(process.env.LOONGJUMP_DATA_DIR||'./data','bus
 class Statement{constructor(query,args=[]){this.query=query;this.args=args;}bind(...args){return new Statement(this.query,args);}async first(){return sql.prepare(this.query).get(...this.args)||null;}async all(){return {success:true,results:sql.prepare(this.query).all(...this.args)};}}
 const db={prepare:query=>new Statement(query)};
 try{
+ // Sample again after the monitor's first retry. Never sleep inside the
+ // snapshot, which would prevent us from seeing a newly committed quote.
+ if(process.env.LOONGJUMP_RELEASE&&sql.prepare('SELECT 1'+currentPriceSql+
+  " WHERE p.status='published' AND p.valid_until>=? LIMIT 1").get(jakartaDay())){
+  for(let i=0;i<16&&!await currentWholesaleFx(db);i++)await wait(5000);
+ }
  const result=await withReadSnapshot(sql,async()=>{
  const started=Date.now(),actor=sql.prepare("SELECT id,name,role FROM users WHERE active=1 AND role='管理员' ORDER BY id LIMIT 1").get();
  if(!actor)throw Error('Missing active administrator for read-only release verification');

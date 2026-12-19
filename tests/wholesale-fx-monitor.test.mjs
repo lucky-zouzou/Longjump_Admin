@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
 import {loadSalesFx} from '../lib/sales-fx.mjs';
 import {bindQuoteBase,currentWholesaleFx,syncWholesaleFx} from '../lib/wholesale-fx.mjs';
-import {startWholesaleFxMonitor} from '../server/wholesale-fx-monitor.mjs';
+import {nextQuoteDelay,startWholesaleFxMonitor} from '../server/wholesale-fx-monitor.mjs';
 
 const minute=60000,hour=60*minute,day=24*hour;
 const midnight=Date.parse('2026-12-19T00:00:00+07:00');
@@ -15,6 +15,16 @@ const count=(f,table)=>f.sqlite.prepare('SELECT count(*) n FROM '+table).get().n
 const lock=f=>f.sqlite.exec("INSERT INTO system_maintenance(id,mode,token_hash,actor_id,expires_at,updated_at) VALUES('global','backup','test','admin-1','9999-12-31','now')");
 const stock=f=>f.sqlite.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all();
 const snapshots=f=>f.sqlite.prepare('SELECT * FROM sales_fx_snapshots ORDER BY id').all();
+
+test('整点或启动后首次失败等一分钟，持续失败退避五分钟，均不跳过下个整点',()=>{
+ const fail={fx:null},ok={fx:{nextUpdateAt:iso(midnight+hour)}};
+ assert.equal(nextQuoteDelay(fail,midnight,5*minute,false),minute);
+ assert.equal(nextQuoteDelay(fail,midnight+minute,5*minute,true),5*minute);
+ assert.equal(nextQuoteDelay(fail,midnight+hour-2000,5*minute,true),17000);
+ assert.equal(nextQuoteDelay(ok,midnight+minute,5*minute,false),hour-minute+15000);
+ assert.equal(nextQuoteDelay(undefined,midnight,5*minute,false),5*minute);
+ assert.equal(nextQuoteDelay(ok,midnight+hour,5*minute,false),minute);
+});
 
 async function setup(t){
  const f=fixture();
