@@ -180,6 +180,21 @@ jobs:
           cat "$RUNNER_TEMP/business-readiness.json" >> "$GITHUB_STEP_SUMMARY"
           printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
 
+      # One approved batch on top of #109. Never run on a regular deploy.
+      - name: Round existing fixed wholesale IDR prices once and verify sales
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event.before == 'fc9c674f3a01d5a7c0921f92199d8a33a801d002' &&
+          contains(github.event.head_commit.message, 'round-wholesale-idr-20261219')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          for mode in preview apply; do
+            ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+              "docker exec loong-jump-v17-app-1 node scripts/round-wholesale-20261219.mjs --$mode ${{ github.sha }} ${{ github.run_attempt }}" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
       # Only the requested Dec 15 release from the verified baseline, never a routine deploy.
       - name: Renew December 6 wholesale prices at their original amounts
         if: >-

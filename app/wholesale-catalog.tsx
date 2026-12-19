@@ -49,6 +49,7 @@ function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string
     {!manager&&<small>{t('请联系财务核价')}</small>}
    </>}
    {manager&&valid&&base&&<small className={issue?'wh-warning':''}>{t(issue?'换算异常，沿用原价':'随汇率更新')} · CNY {base.standardCny} / {base.minimumCny}</small>}
+   {manager&&valid&&!base&&<small>{t('固定印尼盾 · 未随汇率更新')}</small>}
    {until&&<span className="wh-price-mobile wh-price-date">{valid&&!price.longTerm?t('有效至 {0}',[until]):until}</span>}
   </td>
   <td className="wh-catalog-validity">{until||'—'}{price.version>0&&<small>v{price.version}</small>}</td>
@@ -61,6 +62,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const [search,setSearch]=useState(task?'':initialSku),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),
  [scope,setScope]=useState(task?'needs':initialSku||!c?.products.some((p:Row)=>p.active)?'all':'active'),[editor,setEditor]=useState<Row|null>(null),[requestSku,setRequestSku]=useState(''),[review,setReview]=useState<Row|null>(null);
  const leave=useDirtyGuard(false),target=useRef<HTMLDivElement>(null);
+ const catalogList=useRef<HTMLDivElement>(null);
  const [selected,setSelected]=useState(()=>new Map<string,number>()),[exporting,setExporting]=useState(false);
  useEffect(()=>{if(editor||requestSku||review)target.current?.scrollIntoView({block:'start',behavior:'smooth'});},[editor,requestSku,review]);
  if(!c)return null;
@@ -118,11 +120,18 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
     </div>
     <button className="btn" type="button" disabled={busy} onClick={()=>mutate('priceFxRefresh',{})}>{t('立即刷新汇率')}</button>
    </div>
+   {priced>linked&&<div className="wh-fx-fixed-help">
+    {t('要让固定价随汇率更新，请录入并保存人民币标准价和最低价。')}
+    <button type="button" className="wh-price-link" onClick={()=>{
+     setScope('all');setFilter('fixed');setSearch('');setPage(0);
+     catalogList.current?.scrollIntoView({block:'start'});
+    }}>{t('查看固定报价')} →</button>
+   </div>}
    <WholesaleFxBulk products={c.products} fx={fx} busy={busy} mutate={mutate}/>
   </section>}
   <details className="wh-stock-method"><summary>{t('库存计算方式')}</summary><p>{t('印尼总库存合并 TikTok 与 Shopee 独立份额；可接单库存已扣预留，不含待上架、隔离和在途。缺失或异常库存显示待核实。')}</p></details>
   {stockUnpriced>0&&<button type="button" className="wh-price-link" onClick={()=>{setScope('all');setFilter('stockUnpriced');setSearch('');setPage(0);}}>{t('有货无有效报价')} · {fmt(stockUnpriced)} SKU →</button>}
-  <div className="panel wh-catalog-panel">
+  <div ref={catalogList} className="panel wh-catalog-panel">
    <div className="wh-scope-tabs">{segments.map(([value,label,count])=><button type="button" key={value} aria-pressed={scope===value} onClick={()=>{setScope(value);setPage(0);setFilter('all');if(value==='selected')setSearch('');}}>{t(label)} <span>{fmt(count)}</span></button>)}</div>
    <div className="wh-catalog-tools"><input aria-label={t('搜索 SKU / 商品')} placeholder={t('搜索 SKU / 商品')} type="search" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/><select aria-label={t('筛选')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>{[['all','全部状态'],...(c.canManage?[['fx','随汇率更新'],['fixed','固定印尼盾']]:[]),['priced','仅看有效报价'],['stock','仅看有货'],['stockUnpriced','有货无有效报价'],['expired','报价已过期'],['unpriced','待核价或失效'],['unverified','库存待核实']].map(([v,l])=><option key={v} value={v}>{t(l)}</option>)}</select><small>{t('商品数量')} · {matches.length}</small></div>
    {canCreate&&<QuoteTools actorId={data.actor.id} selected={selected} busy={busy} exporting={exporting} setExporting={setExporting}
