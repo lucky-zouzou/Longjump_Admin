@@ -8,7 +8,7 @@ import {syncWholesaleFx} from '../lib/wholesale-fx.mjs';
 
 const day=indonesiaDate(),start=Math.floor(Date.now()/3600000)*3600000,fxEffectiveAt=new Date(start).toISOString();
 const quote=(db,rate=2500,time=start)=>syncWholesaleFx(db,{now:time,
- fetcher:async()=>Response.json({base:'CNY',timestamp:time/1000,rates:{IDR:rate}})});
+ fetcher:async()=>Response.json({base:'CNY',updated_at:new Date(time).toISOString(),rates:{IDR:rate}})});
 async function setup(t){
  const f=fixture();t.after(()=>f.sqlite.close());
  await quote(f.db);
@@ -45,6 +45,7 @@ test('单品发布只信服务器汇率与人民币基价。报价、导出、�
  assert.equal(f.sqlite.prepare('SELECT unit_price FROM wholesale_order_items WHERE order_id=?').get(id).unit_price,100000);
  const manager=await readCatalog(db,users.finance);
  assert.equal(manager.fx.rate,'2600');
+ assert.equal(manager.fx.provider,'CC');
  assert.equal(manager.products[0].fxBase.standardCny,'60.42');
  assert.equal(manager.products[0].fxIssue,false);assert.equal(manager.priceHistory.length,2);
  assert.equal((await readPriceHistory(db,users.finance,base.sku,3))[0].fx_rate,'2500');

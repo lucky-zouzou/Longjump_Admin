@@ -116,7 +116,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
     <div>
      <strong>{fx?'1 CNY = '+fx.rate+' IDR':t('等待本小时汇率，沿用原报价')}</strong>
      <span>{t('自动换算 {0} 款，固定印尼盾 {1} 款',[linked,priced-linked])}</span>
-     <small><a href="https://www.exchangerate.fun/docs/" target="_blank" rel="noreferrer">ExchangeRate.fun</a> · {t('每小时更新')}
+     <small><a href="https://ccvia.app" target="_blank" rel="noreferrer">CC</a> · {t('每小时更新')}
       {fx&&<> · {t('汇率生效')} {stamp(fx.effectiveAt)}{fx.fetchedAt&&<> · {t('最近取价')} {stamp(fx.fetchedAt)}</>}
        {fx.nextUpdateAt&&<> · {t('预计下次更新')} {stamp(fx.nextUpdateAt)}</>} · {t('雅加达时间')}</>}
      </small>
@@ -212,7 +212,7 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
     <Field label="人民币最低价"><input required type="number" inputMode="decimal" min="0.01" step="0.01" value={form.minimumCny} onChange={e=>set('minimumCny',e.target.value)}/></Field></>}
   </div>
   {auto?<div className="wh-fx-preview-line" aria-live="polite">
-   {fx?<><span>1 CNY = {fx.rate} IDR · {stamp(fx.effectiveAt)} · {t('雅加达时间')}</span>
+   {fx?<><span>1 CNY = {fx.rate} IDR · {stamp(fx.effectiveAt)} · {t('雅加达时间')} · <a href="https://ccvia.app" target="_blank" rel="noreferrer">CC</a></span>
     <strong>{preview?t('标准价 {0} · 最低价 {1}',[money(preview.standardPrice),money(preview.minimumPrice)]):t(issue||'填写两档人民币价格后预览')}</strong>
     <small>{t('每小时按人民币基价换算，四舍五入到 100 印尼盾。已批准订单和特批价保持不变。')}</small>
     {form.costConfirmed&&checkedRate!==rateKey&&<small role="alert">{t('汇率已更新，请核对换算结果并重新确认。')}</small>}</>:
@@ -250,7 +250,7 @@ function QuoteHistory({sku,latest}:{sku:string;latest?:Row}){
  }
  return <details><summary>{t('核价历史')} · {latest.version}</summary>
   {rows.map(h=><p key={h.id}>v{h.version} · {stamp(h.created_at)} · {h.actor_name} · {t(statusNames[h.status])} · {money(h.standard_price)} / {money(h.minimum_price)}
-   {h.fx_day&&<><br/>CNY {(h.standard_cents/100).toFixed(2)} / {(h.minimum_cents/100).toFixed(2)} · 1 CNY = {h.fx_rate} IDR{h.fx_effective&&<> · {stamp(h.fx_effective)} · {t('雅加达时间')}</>}</>}
+   {h.fx_day&&<><br/>CNY {(h.standard_cents/100).toFixed(2)} / {(h.minimum_cents/100).toFixed(2)} · 1 CNY = {h.fx_rate} IDR{h.fx_effective&&<> · {stamp(h.fx_effective)} · {t('雅加达时间')}</>}{h.fx_provider==='CC'&&<> · <a href="https://ccvia.app" target="_blank" rel="noreferrer">CC</a></>}</>}
    <br/>{h.cost_reference} · {h.reason}</p>)}
   {before>1&&<button className="btn" type="button" onClick={more} disabled={loading}>{t(failed?'读取失败，点击重试':'查看更早报价')}</button>}
  </details>;

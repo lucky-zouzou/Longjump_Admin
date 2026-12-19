@@ -37,7 +37,7 @@ try{
    if(r.ok){
     state.probe='payload';
     const body=await readPayload(r);
-    if(Number.isSafeInteger(body?.timestamp)&&Math.abs(body.timestamp)<1e11)state.observedAt=new Date(body.timestamp*1000).toISOString();
+    if(typeof body?.updated_at==='string'&&Number.isFinite(Date.parse(body.updated_at)))state.observedAt=new Date(body.updated_at).toISOString();
     hourlyRate(body,now);
     state.probe='reference-or-lock';
     return Response.json(body);

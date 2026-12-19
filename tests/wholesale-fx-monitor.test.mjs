@@ -8,8 +8,8 @@ import {nextQuoteDelay,startWholesaleFxMonitor} from '../server/wholesale-fx-mon
 const minute=60000,hour=60*minute,day=24*hour;
 const midnight=Date.parse('2026-12-19T00:00:00+07:00');
 const iso=ms=>new Date(ms).toISOString();
-const endpoint='https://api.exchangerate.fun/latest?base=CNY';
-const quote=(time,idr,base='CNY')=>Response.json({base,timestamp:time/1000,rates:{IDR:idr,USD:.149129}});
+const endpoint='https://currency-backend.currency-backend.workers.dev/v1/rates?base=CNY&symbols=IDR';
+const quote=(time,idr,base='CNY')=>Response.json({base,updated_at:typeof time==='number'?iso(time):time,rates:{IDR:idr}});
 const last=(f,sku='BAG-A')=>f.sqlite.prepare('SELECT version,standard_price,minimum_price FROM wholesale_prices WHERE sku=? ORDER BY version DESC LIMIT 1').get(sku);
 const count=(f,table)=>f.sqlite.prepare('SELECT count(*) n FROM '+table).get().n;
 const lock=f=>f.sqlite.exec("INSERT INTO system_maintenance(id,mode,token_hash,actor_id,expires_at,updated_at) VALUES('global','backup','test','admin-1','9999-12-31','now')");
@@ -54,7 +54,7 @@ async function cacheDaily(f,time,rate){
 test('按雅加达整点从人民币基价重算，百位金额不变时只记录汇率，固定价及库存不受影响',async t=>{
  const f=await setup(t),urls=[],before=stock(f),fixed=last(f,'BAG-B');
  let now=midnight+5*minute;
- const responses=[quote(midnight+2000,2501),quote(midnight+hour+2000,2502),quote(midnight+2*hour+2000,2502.01)];
+ const responses=[quote(midnight+2123,2501),quote(iso(midnight+hour+2000).replace('.000Z','Z'),2502),quote(midnight+2*hour+2000,2502.01)];
  const tick=monitor(f,()=>now,async(url,options)=>{
   urls.push(String(url));
   assert.equal(new Headers(options?.headers).has('authorization'),false);
@@ -63,8 +63,8 @@ test('按雅加达整点从人民币基价重算，百位金额不变时只记�
  assert.equal((await tick()).changed,1);
  assert.deepEqual({...last(f)},{version:2,standard_price:125100,minimum_price:112500});
  const fx=await currentWholesaleFx(f.db,now);
- assert.equal(fx.provider,'ExchangeRate.fun');
- assert.equal(fx.effectiveAt,iso(midnight+2000));
+ assert.equal(fx.provider,'CC');
+ assert.equal(fx.effectiveAt,iso(midnight+2123));
  assert.equal(fx.nextUpdateAt,iso(midnight+hour));
  now=midnight+hour-1;
  assert.equal((await tick()).reused,true);
@@ -72,6 +72,7 @@ test('按雅加达整点从人民币基价重算，百位金额不变时只记�
  assert.equal(await currentWholesaleFx(f.db,midnight+hour),null);
  now=midnight+hour+2000;
  assert.equal((await tick()).changed,1);
+ assert.equal((await currentWholesaleFx(f.db,now)).effectiveAt,iso(now));
  assert.deepEqual({...last(f)},{version:3,standard_price:125100,minimum_price:112600});
  now+=hour;
  assert.equal((await tick()).changed,0);
@@ -196,12 +197,15 @@ test('上一小时、未来、错币种、缺失或无效数据均不得改价�
  for(const [reason,fetcher] of [
   ['expired',async()=>quote(midnight-8*day,2500)],
   ['previousHour',async()=>quote(midnight+hour-1000,2500)],
-  ['future',async()=>quote(midnight+hour+1000,2500)],
+  ['future',async()=>quote(midnight+hour+1,2500)],
   ['wrongBase',async()=>quote(midnight+hour,2500,'USD')],
   ['missing',async()=>quote(midnight+hour,undefined)],
   ['zero',async()=>quote(midnight+hour,0)],
   ['inverse',async()=>quote(midnight+hour,.0004)],
-  ['missingTimestamp',async()=>Response.json({base:'CNY',rates:{IDR:2500}})],
+  ['missingUpdatedAt',async()=>Response.json({base:'CNY',rates:{IDR:2500}})],
+  ['legacyTimestamp',async()=>Response.json({base:'CNY',timestamp:(midnight+hour)/1000,rates:{IDR:2500}})],
+  ['missingUtc',async()=>quote(iso(midnight+hour).slice(0,-1),2500)],
+  ['nonUtc',async()=>quote('2026-12-19T01:00:00+07:00',2500)],
   ['network',async()=>{throw Error('offline');}],
   ['rateLimit',async()=>new Response('',{status:429})],
   ['unavailable',async()=>new Response('',{status:503})]
@@ -214,6 +218,61 @@ test('上一小时、未来、错币种、缺失或无效数据均不得改价�
   assert.equal(count(f,'sales_fx_snapshots'),0,reason);
   assert.equal(count(f,'audit_logs'),0,reason);
  }
+});
+
+test('不接受仅含日期或会被日期解析器自动修正的无效时间，五分钟后重试',async t=>{
+ // Each invalid value would parse as a time within the current hour.
+ const start=Date.parse('2027-03-01T00:00:00Z');
+ for(const updatedAt of ['2027-03-01','2027-02-29T00:00:00.000Z','2027-02-28T24:00:00Z']){
+  const f=await setup(t),before=last(f);
+  let calls=0,now=start;
+  const tick=monitor(f,()=>now,async()=>quote(++calls===1?updatedAt:now,2500));
+  assert.equal((await tick()).fx,null,updatedAt);
+  now+=5*minute-1;
+  assert.equal((await tick()).fx,null);
+  assert.equal(calls,1);
+  assert.deepEqual(last(f),before);
+  now++;
+  assert.equal((await tick()).changed,1);
+  assert.equal(calls,2);
+ }
+});
+
+test('429 的 Retry-After 跨整点生效，财务刷新与定时任务均须等待，恢复后只发布一次',async t=>{
+ const f=await setup(t),before=last(f),start=midnight-minute;
+ let calls=0,now=start;
+ const fetcher=async()=>++calls===1?new Response(null,{status:429,headers:{'Retry-After':'600'}}):quote(now,2500);
+ const tick=monitor(f,()=>now,fetcher);
+ assert.equal((await tick()).fx,null);
+ now=midnight;
+ assert.equal((await tick()).fx,null);
+ now=start+10*minute-1;
+ assert.equal((await syncWholesaleFx(f.db,{now,fetcher,actor:f.users.finance,refresh:true})).fx,null);
+ assert.equal(calls,1);
+ assert.deepEqual(last(f),before);
+ assert.equal(count(f,'audit_logs'),0);
+ now++;
+ assert.equal((await tick()).changed,1);
+ assert.equal((await tick()).reused,true);
+ assert.equal(calls,2);
+ assert.equal(count(f,'audit_logs'),1);
+});
+
+test('首次网络中断保留报价，一分钟后即可恢复取价',async t=>{
+ const f=await setup(t),before=last(f);
+ let calls=0,now=midnight;
+ const tick=monitor(f,()=>now,async()=>{
+  if(++calls===1)throw Error('offline');
+  return quote(now,2500);
+ });
+ assert.equal((await tick()).fx,null);
+ now+=minute-1;
+ assert.equal((await tick()).fx,null);
+ assert.equal(calls,1);
+ assert.deepEqual(last(f),before);
+ now++;
+ assert.equal((await tick()).changed,1);
+ assert.equal(calls,2);
 });
 
 test('跨雅加达午夜旧行情立即失效，倒退时间戳不能改价，退避后恢复最新报价',async t=>{
@@ -231,10 +290,11 @@ test('跨雅加达午夜旧行情立即失效，倒退时间戳不能改价，�
  now=midnight;
  assert.equal((await tick()).fx,null);
  assert.equal(await currentWholesaleFx(f.db,now),null);
- await tick();
+ now+=5*minute-1;
+ assert.equal((await tick()).fx,null);
  assert.equal(calls,2);
  assert.deepEqual(last(f),before);
- now+=5*minute;
+ now++;
  assert.equal((await tick()).changed,1);
  assert.equal(last(f).minimum_price,112600);
  assert.equal((await currentWholesaleFx(f.db,now)).day,'2026-12-19');

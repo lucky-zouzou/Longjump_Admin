@@ -125,7 +125,7 @@ export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
           <strong>{t('有 {0} 处需修改，整批尚未保存',[preview.issues.length])}</strong>
           <ul>{preview.issues.map(i=><li key={i.line}>{i.line>0 && t('第 {0} 行',[i.line])} {i.sku} · {t(i.message)}</li>)}</ul>
         </div> : <>
-          <strong>{t('预览 {0} 款 · {1} · 1 CNY = {2} IDR',[preview.rows.length,stamp(preview.effectiveAt)+' '+t('雅加达时间'),preview.rate])}</strong>
+          <strong>{t('预览 {0} 款 · {1} · 1 CNY = {2} IDR',[preview.rows.length,stamp(preview.effectiveAt)+' '+t('雅加达时间'),preview.rate])} · <a href="https://ccvia.app" target="_blank" rel="noreferrer">CC</a></strong>
           <div className="wh-fx-preview" role="region" aria-label={t('预览报价')}>
             <table>
               <thead><tr><th>SKU</th><th>{t('人民币标准价 / 最低价')}</th><th>{t('原标准价 / 最低价')}</th><th>{t('新标准价 / 最低价')}</th></tr></thead>
