@@ -2,111 +2,171 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
 import {loadSalesFx} from '../lib/sales-fx.mjs';
-import {bindQuoteBase,syncWholesaleFx,wholesaleFxDay} from '../lib/wholesale-fx.mjs';
+import {bindQuoteBase,currentWholesaleFx,syncWholesaleFx} from '../lib/wholesale-fx.mjs';
 import {startWholesaleFxMonitor} from '../server/wholesale-fx-monitor.mjs';
 
-const apiKey='test_wholesale_key_123456',minute=60000,day=86400000;
+const minute=60000,hour=60*minute,day=24*hour;
 const midnight=Date.parse('2026-12-19T00:00:00+07:00');
 const iso=ms=>new Date(ms).toISOString();
-const quote=(time,idr,next=time+day)=>Response.json({
- result:'success',base_code:'CNY',time_last_update_unix:time/1000,time_next_update_unix:next/1000,
- conversion_rates:{CNY:1,IDR:idr,MYR:.6,USD:.14,VND:3500,PHP:8,THB:5}
-});
-const last=(f,sku='BAG-A')=>f.sqlite.prepare('SELECT version,standard_price,minimum_price FROM wholesale_prices WHERE sku=? ORDER BY version DESC LIMIT 1')
- .get(sku);
+const endpoint='https://api.exchangerate.fun/latest?base=CNY';
+const quote=(time,idr,base='CNY')=>Response.json({base,timestamp:time/1000,rates:{IDR:idr,USD:.149129}});
+const last=(f,sku='BAG-A')=>f.sqlite.prepare('SELECT version,standard_price,minimum_price FROM wholesale_prices WHERE sku=? ORDER BY version DESC LIMIT 1').get(sku);
 const count=(f,table)=>f.sqlite.prepare('SELECT count(*) n FROM '+table).get().n;
 const lock=f=>f.sqlite.exec("INSERT INTO system_maintenance(id,mode,token_hash,actor_id,expires_at,updated_at) VALUES('global','backup','test','admin-1','9999-12-31','now')");
+const stock=f=>f.sqlite.prepare('SELECT * FROM inventory_balances ORDER BY site,channel,sku').all();
+const snapshots=f=>f.sqlite.prepare('SELECT * FROM sales_fx_snapshots ORDER BY id').all();
 
 async function setup(t){
  const f=fixture();
  t.after(()=>f.sqlite.close());
- // Only A has been approved for daily conversion. B retains its fixed IDR quote.
+ // A has an approved CNY base from a previous publication. B stays fixed in IDR.
  const prior=iso(midnight-day);
  f.sqlite.prepare('INSERT INTO wholesale_fx_rates(day,rate,provider,effective_at,applied_at) VALUES(?,?,?,?,?)')
   .run('2026-12-18','2000','ExchangeRate-API',prior,prior);
  await bindQuoteBase(f.db,'test-price-BAG-A',prior,'50','45').run();
  return f;
 }
+
 function monitor(f,clock,fetcher,onError=()=>assert.fail('unexpected monitor error')){
- const job=startWholesaleFxMonitor({DB:f.db,readExchangeRateKey:()=>apiKey},{clock,fetcher,onError});
+ const job=startWholesaleFxMonitor({DB:f.db,readExchangeRateKey:()=>assert.fail('hourly pricing does not need a sales API key')},
+  {clock,fetcher,onError});
  job.stop(); // Drive ticks explicitly. Never depend on wall time or the network.
  return job.run;
 }
 
-test('批发监控按雅加达当日及供应商发布时间更新，日内新汇率从固定人民币价格重算',async t=>{
- const f=await setup(t),urls=[];
- let now=midnight;
- const responses=[
-  quote(midnight-minute,2300,midnight+5*minute),
-  quote(midnight+5*minute,2501,midnight+10*minute),
-  quote(midnight+10*minute,2502,midnight+15*minute),
-  quote(midnight+15*minute,2502.01)
- ];
- const tick=monitor(f,()=>now,async url=>{urls.push(url);return responses.shift();});
- assert.equal((await tick()).fx,null);
- assert.equal(last(f).version,1);
- now+=4*minute;
- assert.equal((await tick()).fx,null);
- assert.equal(urls.length,1);
- now+=minute;
+async function cacheDaily(f,time,rate){
+ return loadSalesFx(f.db,{now:time,apiKey:'test_only_daily_key',fetcher:async()=>Response.json({
+  result:'success',base_code:'CNY',time_last_update_unix:time/1000,time_next_update_unix:(time+day)/1000,
+  conversion_rates:{CNY:1,IDR:rate,MYR:.6,USD:.14,VND:3500,PHP:8,THB:5}
+ })});
+}
+
+test('按雅加达整点从人民币基价重算，百位金额不变时只记录汇率，固定价及库存不受影响',async t=>{
+ const f=await setup(t),urls=[],before=stock(f),fixed=last(f,'BAG-B');
+ let now=midnight+5*minute;
+ const responses=[quote(midnight+2000,2501),quote(midnight+hour+2000,2502),quote(midnight+2*hour+2000,2502.01)];
+ const tick=monitor(f,()=>now,async(url,options)=>{
+  urls.push(String(url));
+  assert.equal(new Headers(options?.headers).has('authorization'),false);
+  return responses.shift();
+ });
  assert.equal((await tick()).changed,1);
  assert.deepEqual({...last(f)},{version:2,standard_price:125100,minimum_price:112500});
- now+=5*minute;
+ const fx=await currentWholesaleFx(f.db,now);
+ assert.equal(fx.provider,'ExchangeRate.fun');
+ assert.equal(fx.effectiveAt,iso(midnight+2000));
+ assert.equal(fx.nextUpdateAt,iso(midnight+hour));
+ now=midnight+hour-1;
+ assert.equal((await tick()).reused,true);
+ assert.equal(urls.length,1);
+ assert.equal(await currentWholesaleFx(f.db,midnight+hour),null);
+ now=midnight+hour+2000;
  assert.equal((await tick()).changed,1);
  assert.deepEqual({...last(f)},{version:3,standard_price:125100,minimum_price:112600});
- now+=5*minute;
+ now+=hour;
  assert.equal((await tick()).changed,0);
  assert.equal((await tick()).reused,true);
  assert.equal(last(f).version,3);
- assert.equal(last(f,'BAG-B').version,1);
- assert.equal((await wholesaleFxDay(f.db,'2026-12-19')).rate,'2502.01');
+ assert.deepEqual(last(f,'BAG-B'),fixed);
+ assert.deepEqual(stock(f),before);
+ assert.equal((await currentWholesaleFx(f.db,now)).rate,'2502.01');
  assert.equal(count(f,'wholesale_fx_rates'),4);
  assert.equal(count(f,'audit_logs'),3);
- assert.deepEqual(urls,Array(4).fill('https://v6.exchangerate-api.com/v6/'+apiKey+'/latest/CNY'));
+ assert.equal(count(f,'sales_fx_snapshots'),0);
+ assert.deepEqual(urls,Array(3).fill(endpoint));
 });
 
-test('并发轮询和看板只请求一次，专用接口手动刷新间隔一分钟，同一时间戳不覆盖',async t=>{
+test('跨整点返回的上一小时行情不写入报价，新一小时可以立即重试',async t=>{
+ const f=await setup(t),before=last(f);
+ let now=midnight+hour-100;
+ const tick=monitor(f,()=>now,async()=>{
+  if(now<midnight+hour){now+=3000;return quote(midnight+2000,2500);}
+  return quote(midnight+hour+2000,2501);
+ });
+ assert.equal((await tick()).fx,null);
+ assert.deepEqual(last(f),before);
+ assert.equal(count(f,'wholesale_fx_rates'),1);
+ assert.equal((await tick()).changed,1);
+ assert.equal((await currentWholesaleFx(f.db,now)).rate,'2501');
+});
+
+test('批发小时行情与销售日报缓存严格分离，同小时的历史日更快照不能充作小时行情',async t=>{
+ const f=await setup(t),now=midnight+minute;
+ const sales=await cacheDaily(f,midnight,2500);
+ assert.equal(sales.rates.IDR,2500);
+ f.sqlite.prepare('INSERT INTO wholesale_fx_rates(day,rate,provider,effective_at,applied_at) VALUES(?,?,?,?,?)')
+   .run('2026-12-19','2500','ExchangeRate-API',iso(midnight),iso(midnight));
+ const before=snapshots(f);
+ assert.equal(await currentWholesaleFx(f.db,now),null);
+ let calls=0;
+ const tick=monitor(f,()=>now,async()=>{calls++;return quote(midnight+2000,2501);});
+ assert.equal((await tick()).changed,1);
+ assert.equal(calls,1);
+ assert.equal((await currentWholesaleFx(f.db,now)).rate,'2501');
+ assert.deepEqual(snapshots(f),before);
+});
+
+test('36 小时内的日更参考值仅作偏差保护，涨跌超过 5% 均保留原价',async t=>{
+ const now=midnight+minute;
+ for(const rate of [2374.99,2625.01]){
+  const f=await setup(t),prior=last(f);
+  await cacheDaily(f,now-36*hour,2500);
+  const before=snapshots(f);
+  assert.equal((await monitor(f,()=>now,async()=>quote(now,rate))()).fx,null);
+  assert.equal(await currentWholesaleFx(f.db,now),null);
+  assert.deepEqual(last(f),prior);
+  assert.deepEqual(snapshots(f),before);
+  assert.equal(count(f,'wholesale_fx_rates'),1);
+  assert.equal(count(f,'audit_logs'),0);
+ }
+});
+
+test('日更参考价偏差恰为 5% 或参考价超过 36 小时，均按小时行情计算',async t=>{
+ const now=midnight+minute;
+ for(const [age,rate,standard] of [[36*hour,2625,131300],[36*hour+1000,2747.837628,137400]]){
+  const f=await setup(t);
+  await cacheDaily(f,now-age,2500);
+  const before=snapshots(f);
+  const result=await monitor(f,()=>now,async()=>quote(now,rate))();
+  assert.equal(result.fx.rate,String(rate));
+  assert.equal(last(f).standard_price,standard);
+  assert.deepEqual(snapshots(f),before);
+ }
+});
+
+test('监控与财务刷新并发只取一次，同小时重复请求不重复发布',async t=>{
  const f=await setup(t);
  let calls=0,now=midnight;
  const fetcher=async()=>{calls++;await new Promise(resolve=>setImmediate(resolve));return quote(now,2500);};
  const tick=monitor(f,()=>now,fetcher);
- const [first,reentrant,dashboard]=await Promise.all([tick(),tick(),loadSalesFx(f.db,{now,apiKey,fetcher})]);
- assert.equal(first.changed,1);
+ const refresh=()=>syncWholesaleFx(f.db,{now,fetcher,refresh:true,actor:f.users.finance});
+ const [first,reentrant,manual]=await Promise.all([tick(),tick(),refresh()]);
  assert.equal(reentrant,undefined);
- assert.equal(dashboard.rates.IDR,2500);
+ assert.equal(first.fx.rate,'2500');
+ assert.equal(manual.fx.rate,'2500');
  assert.equal(calls,1);
- const refresh=()=>syncWholesaleFx(f.db,{now,apiKey,refresh:true,fetcher:async()=>{
-  calls++;return calls===2?quote(midnight,2600):quote(now,2700);
- }});
- now+=minute-1;
+ now+=30*minute;
  assert.equal((await refresh()).reused,true);
  assert.equal(calls,1);
- now++;
- assert.equal((await refresh()).fx.rate,'2500');
- assert.equal(calls,2);
- now+=minute;
- assert.equal((await refresh()).changed,1);
- assert.equal(last(f).standard_price,135000);
- assert.equal(calls,3);
- assert.equal(count(f,'audit_logs'),2);
+ assert.equal(last(f).version,2);
+ assert.equal(count(f,'wholesale_fx_rates'),2);
+ assert.equal(count(f,'audit_logs'),1);
 });
 
-test('人工刷新在定时任务提交前完成时，两个任务合计只新增一次报价和审计',async t=>{
+test('另一服务进程抢先写入相同小时行情时，只保留一份调价版本和审计',async t=>{
  const f=await setup(t);
- let calls=0,winner;
- const fetcher=async()=>{calls++;return quote(midnight,2500);};
- const batch=f.db.batch;
+ const batch=f.db.batch,secondConnection={...f.db};
+ let winner;
+ const fetcher=async()=>quote(midnight,2500);
  f.db.batch=async statements=>{
-  // Interleave the manual transaction after the monitor read but before its commit.
   f.db.batch=batch;
-  winner=await syncWholesaleFx(f.db,{now:midnight,apiKey,fetcher,refresh:true,actor:f.users.finance});
+  winner=await syncWholesaleFx(secondConnection,{now:midnight,fetcher,refresh:true,actor:f.users.finance});
   return batch(statements);
  };
  const loser=await monitor(f,()=>midnight,fetcher)();
  assert.equal(winner.changed,1);
  assert.equal(loser.reused,true);
  assert.equal(loser.changed,0);
- assert.equal(calls,1);
  assert.equal(last(f).version,2);
  assert.equal(count(f,'wholesale_fx_rates'),2);
  assert.equal(count(f,'audit_logs'),1);
@@ -122,59 +182,77 @@ test('没有有效报价时定时任务不请求供应商，也不自动续期',
  assert.equal(count(f,'wholesale_fx_rates'),1);
 });
 
-test('过期、未来、无效或缺失的汇率不能改写旧价或冒充当日报价',async t=>{
+test('上一小时、未来、错币种、缺失或无效数据均不得改价，断网或限流时保持旧价',async t=>{
  for(const [reason,fetcher] of [
   ['expired',async()=>quote(midnight-8*day,2500)],
-  ['overdue',async()=>quote(midnight,2500,midnight+minute)],
-  ['future',async()=>quote(midnight+minute,2500)],
-  ['missing',async()=>quote(midnight,undefined)],
-  ['zero',async()=>quote(midnight,0)],
-  ['inverse',async()=>quote(midnight,.0004)],
+  ['previousHour',async()=>quote(midnight+hour-1000,2500)],
+  ['future',async()=>quote(midnight+hour+1000,2500)],
+  ['wrongBase',async()=>quote(midnight+hour,2500,'USD')],
+  ['missing',async()=>quote(midnight+hour,undefined)],
+  ['zero',async()=>quote(midnight+hour,0)],
+  ['inverse',async()=>quote(midnight+hour,.0004)],
+  ['missingTimestamp',async()=>Response.json({base:'CNY',rates:{IDR:2500}})],
+  ['network',async()=>{throw Error('offline');}],
+  ['rateLimit',async()=>new Response('',{status:429})],
   ['unavailable',async()=>new Response('',{status:503})]
  ]){
-  const f=await setup(t);
-  const before=last(f);
-  assert.deepEqual(await monitor(f,()=>reason==='overdue'?midnight+minute:midnight,fetcher)(),{fx:null,changed:0},reason);
+  const f=await setup(t),before=last(f),now=midnight+hour;
+  assert.deepEqual(await monitor(f,()=>now,fetcher)(),{fx:null,changed:0},reason);
+  assert.equal(await currentWholesaleFx(f.db,now),null,reason);
   assert.deepEqual(last(f),before,reason);
   assert.equal(count(f,'wholesale_fx_rates'),1,reason);
+  assert.equal(count(f,'sales_fx_snapshots'),0,reason);
   assert.equal(count(f,'audit_logs'),0,reason);
  }
 });
 
-test('刷新返回倒退时间戳时不覆盖已发布价格，故障退避后自动恢复',async t=>{
+test('跨雅加达午夜旧行情立即失效，倒退时间戳不能改价，退避后恢复最新报价',async t=>{
  const f=await setup(t);
- let calls=0,now=midnight+minute;
+ let calls=0,now=midnight-minute;
  const tick=monitor(f,()=>now,async()=>{
   calls++;
-  if(calls===1)return quote(now,2500,now+minute);
-  if(calls===2)return quote(midnight,2400);
-  return quote(now,2600);
+  if(calls===1)return quote(now,2500);
+  if(calls===2)return quote(midnight-2*minute,2400);
+  return quote(now,2502);
  });
  await tick();
  const before=last(f);
- now+=minute;
+ assert.equal((await currentWholesaleFx(f.db,now)).day,'2026-12-18');
+ now=midnight;
  assert.equal((await tick()).fx,null);
- now+=59*minute;
+ assert.equal(await currentWholesaleFx(f.db,now),null);
  await tick();
  assert.equal(calls,2);
  assert.deepEqual(last(f),before);
- now+=minute;
+ now+=5*minute;
  assert.equal((await tick()).changed,1);
- assert.equal(last(f).standard_price,130000);
- assert.equal(count(f,'sales_fx_snapshots'),2);
+ assert.equal(last(f).minimum_price,112600);
+ assert.equal((await currentWholesaleFx(f.db,now)).day,'2026-12-19');
+ assert.equal(count(f,'sales_fx_snapshots'),0);
 });
 
 test('百位取整变为零的商品保留旧报价，记录例外，其余商品仍正常更新',async t=>{
  const f=await setup(t);
- await bindQuoteBase(f.db,'test-price-BAG-B',iso(midnight-day),'0.03','0.03').run();
+ await bindQuoteBase(f.db,'test-price-BAG-B',iso(midnight-day),'0.01','0.01').run();
  const before=last(f,'BAG-B');
- const result=await monitor(f,()=>midnight,async()=>quote(midnight,1600))();
+ const result=await monitor(f,()=>midnight,async()=>quote(midnight,2500))();
  assert.deepEqual(result.skipped,['BAG-B']);
  assert.equal(result.changed,1);
- assert.equal(last(f).standard_price,80000);
+ assert.equal(last(f).standard_price,125000);
  assert.deepEqual(last(f,'BAG-B'),before);
- const log=f.sqlite.prepare("SELECT detail_json FROM audit_logs WHERE action='wholesale.fx.daily'").get();
+ const log=f.sqlite.prepare("SELECT detail_json FROM audit_logs WHERE action='wholesale.fx.hourly'").get();
  assert.deepEqual(JSON.parse(log.detail_json).skipped,['BAG-B']);
+});
+
+test('销售和供应链无权触发主动调价，未发出行情请求',async t=>{
+ const f=await setup(t);
+ let calls=0;
+ t.mock.method(globalThis,'fetch',async()=>{calls++;return quote(midnight,2500);});
+ for(const actor of [f.users.sales,f.users.supply]){
+  await assert.rejects(f.call(actor,'priceFxRefresh',{}),e=>e.status===403);
+ }
+ assert.equal(calls,0);
+ assert.equal(count(f,'audit_logs'),0);
 });
 
 test('维护期间及拉取过程中加锁均保留原价格，不写入快照或调价记录',async t=>{
@@ -183,9 +261,10 @@ test('维护期间及拉取过程中加锁均保留原价格，不写入快照�
   let errors=0,calls=0;
   if(beforeFetch)lock(f);
   const tick=monitor(f,()=>midnight,async()=>{calls++;lock(f);return quote(midnight,2500);},()=>errors++);
-  await tick();
+  const result=await tick();
   assert.equal(calls,beforeFetch?0:1);
   assert.equal(errors,beforeFetch?1:0);
+  if(!beforeFetch)assert.deepEqual(result,{fx:null,changed:0});
   assert.equal(last(f).version,1);
   assert.equal(count(f,'sales_fx_snapshots'),0);
   assert.equal(count(f,'wholesale_fx_rates'),1);

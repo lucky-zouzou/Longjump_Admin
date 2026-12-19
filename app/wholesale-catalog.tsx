@@ -16,17 +16,18 @@ type Mutate=(action:string,payload:Row)=>Promise<boolean>;
 const today=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,10);
 const validDefault=()=>new Date(Date.now()+30*86400000+7*3600000).toISOString().slice(0,10);
 const statusNames:Record<string,string>={published:'报价有效',unpriced:'待核价',withdrawn:'报价已停用',expired:'报价已过期',pending:'待审批',approved:'已批准',rejected:'已驳回'};
-// Keep an open catalog in sync with the Jakarta business day, including after phone sleep.
-function useQuoteDate(){
- const [date,setDate]=useState(today);
+// Jakarta is UTC+7, so its hourly boundaries coincide with UTC even on a phone abroad.
+const hourMs=3600000;
+const hourStart=()=>Math.floor(Date.now()/hourMs)*hourMs;
+function useQuoteHour(){
+ const [hour,setHour]=useState(hourStart);
  useEffect(()=>{
-  const refresh=()=>setDate(today());
-  const midnight=Date.parse(date+'T00:00:00+07:00')+86400000;
-  const timer=window.setTimeout(refresh,midnight-Date.now()+50);
+  const refresh=()=>setHour(hourStart());
+  const timer=window.setTimeout(refresh,hour+hourMs-Date.now()+50);
   document.addEventListener('visibilitychange',refresh);
   return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',refresh);};
- },[date]);
- return date;
+ },[hour]);
+ return hour;
 }
 function priceStatus(p:Row,date:string){
  if(canQuote(p,date))return 'published';
@@ -49,7 +50,7 @@ function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string
     {!manager&&<small>{t('请联系财务核价')}</small>}
    </>}
    {manager&&valid&&base&&<small className={issue?'wh-warning':''}>{t(issue?'换算异常，沿用原价':'随汇率更新')} · CNY {base.standardCny} / {base.minimumCny}</small>}
-   {manager&&valid&&!base&&<small>{t('固定印尼盾 · 未随汇率更新')}</small>}
+   {manager&&valid&&!base&&<small className="wh-fx-fixed-tag" title={t('固定价 · 不随汇率更新')}>{t('固定印尼盾')}</small>}
    {until&&<span className="wh-price-mobile wh-price-date">{valid&&!price.longTerm?t('有效至 {0}',[until]):until}</span>}
   </td>
   <td className="wh-catalog-validity">{until||'—'}{price.version>0&&<small>v{price.version}</small>}</td>
@@ -57,7 +58,8 @@ function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string
 }
 function Field({label,children}:{label:string;children:React.ReactNode}){const {t}=useWholesaleLanguage();return <label className="wh-field"><span>{t(label)}</span>{children}</label>;}
 export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku=''}:{initialSku?:string;data:Row;busy:boolean;mutate:Mutate;startOrder:(seed:Row)=>void}){
- const {t,money,fmt,stamp}=useWholesaleLanguage(),c=data.catalog,date=useQuoteDate();
+ const {t,money,fmt,stamp}=useWholesaleLanguage(),c=data.catalog,hour=useQuoteHour();
+ const date=new Date(hour+7*hourMs).toISOString().slice(0,10);
  const task=initialSku==='@pricing'&&c?.canManage;
  const [search,setSearch]=useState(task?'':initialSku),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),
  [scope,setScope]=useState(task?'needs':initialSku||!c?.products.some((p:Row)=>p.active)?'all':'active'),[editor,setEditor]=useState<Row|null>(null),[requestSku,setRequestSku]=useState(''),[review,setReview]=useState<Row|null>(null);
@@ -66,7 +68,8 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const [selected,setSelected]=useState(()=>new Map<string,number>()),[exporting,setExporting]=useState(false);
  useEffect(()=>{if(editor||requestSku||review)target.current?.scrollIntoView({block:'start',behavior:'smooth'});},[editor,requestSku,review]);
  if(!c)return null;
- const fx=c.canManage&&c.fx?.day===date?c.fx:null;
+ const effective=Date.parse(c.fx?.effectiveAt);
+ const fx=c.canManage&&c.fx?.day===date&&effective>=hour&&effective<hour+hourMs?c.fx:null;
  const linked=c.canManage?c.products.filter((p:Row)=>p.fxBase&&canQuote(p,date)).length:0;
  const canCreate=hasPermission(data.actor.role,'wholesale.create');
  const updateQuote=(next:Map<string,number>)=>{
@@ -111,9 +114,9 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
   {c.canManage&&<section className="wh-fx-control" aria-label={t('汇率与报价')}>
    <div className="wh-fx-summary">
     <div>
-     <strong>{fx?'1 CNY = '+fx.rate+' IDR':t('等待今日汇率，沿用原报价')}</strong>
+     <strong>{fx?'1 CNY = '+fx.rate+' IDR':t('等待本小时汇率，沿用原报价')}</strong>
      <span>{t('自动换算 {0} 款，固定印尼盾 {1} 款',[linked,priced-linked])}</span>
-     <small><a href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">ExchangeRate-API</a>
+     <small><a href="https://www.exchangerate.fun/docs/" target="_blank" rel="noreferrer">ExchangeRate.fun</a> · {t('每小时更新')}
       {fx&&<> · {t('汇率生效')} {stamp(fx.effectiveAt)}{fx.fetchedAt&&<> · {t('最近取价')} {stamp(fx.fetchedAt)}</>}
        {fx.nextUpdateAt&&<> · {t('预计下次更新')} {stamp(fx.nextUpdateAt)}</>} · {t('雅加达时间')}</>}
      </small>
@@ -183,8 +186,8 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
  const set=(key:string,value:string|boolean)=>{setDirty(true);setForm(f=>({...f,costConfirmed:false,[key]:value}));};
  const auto=form.priceCurrency==='CNY',fx=product.fx;
  const [checkedRate,setCheckedRate]=useState('');
- const rateKey=fx?fx.day+' / '+fx.rate:'';
- const checked=form.costConfirmed&&(!auto||checkedRate===rateKey);
+ const rateKey=fx?fx.effectiveAt+' / '+fx.rate:'';
+ const checked=form.costConfirmed&&(!auto||(Boolean(fx)&&checkedRate===rateKey));
  let preview=null,issue='';
  if(auto&&fx&&form.standardCny&&form.minimumCny){
   try{preview=convertCnyQuote(form.standardCny,form.minimumCny,fx.rate);}
@@ -198,7 +201,7 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
  };
  const costs=[form.purchaseCost,form.freightCost,form.taxCost,form.inboundCost],cost=costs.every(x=>/^\d+(\.\d{1,2})?$/.test(x))?costs.reduce((a,b)=>a+Math.round(Number(b)*100),0):0;
  const calc=(markup:string)=>{try{return markedPrice(cost,Math.round(Number(markup)*100),Number(form.rounding));}catch{return null;}};
- return <form className="panel wh-catalog-panel" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate('pricePublish',{...form,...identity,...(auto?{fxDay:fx.day,fxRate:fx.rate}:{}),variants:selected.map(v=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion}))})){setDirty(false);close();}}}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div><div className="wh-scope-edit"><Field label="核价 / 调整依据"><input required minLength={4} maxLength={600} value={form.reason} onChange={e=>set('reason',e.target.value)}/></Field>
+ return <form className="panel wh-catalog-panel" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate('pricePublish',{...form,...identity,...(auto?{fxDay:fx.day,fxRate:fx.rate,fxEffectiveAt:fx.effectiveAt}:{}),variants:selected.map(v=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion}))})){setDirty(false);close();}}}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div><div className="wh-scope-edit"><Field label="核价 / 调整依据"><input required minLength={4} maxLength={600} value={form.reason} onChange={e=>set('reason',e.target.value)}/></Field>
    <button className="btn" type="button" disabled={busy||form.reason.trim().length<4||selected.length>0} onClick={scopeChange}>{product.price.status==='published'?t('停用报价并移出目录'):product.active?t('移出批发目录'):t('加入目录待核价')}</button></div>
   {product.stale&&<div className="notice warn">{t('报价版本已变化，请刷新后核对')}</div>}
   <div className="wh-grid wh-fx-inputs">
@@ -211,8 +214,9 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
   {auto?<div className="wh-fx-preview-line" aria-live="polite">
    {fx?<><span>1 CNY = {fx.rate} IDR · {stamp(fx.effectiveAt)} · {t('雅加达时间')}</span>
     <strong>{preview?t('标准价 {0} · 最低价 {1}',[money(preview.standardPrice),money(preview.minimumPrice)]):t(issue||'填写两档人民币价格后预览')}</strong>
-    <small>{t('按最新汇率换算，四舍五入到 100 印尼盾。已批准订单和特批价保持不变。')}</small></>:
-    <><span>{t('等待今日汇率，沿用原报价')}</span><button type="button" className="btn" disabled={busy} onClick={()=>mutate('priceFxRefresh',{})}>{t('立即刷新汇率')}</button></>}
+    <small>{t('每小时按人民币基价换算，四舍五入到 100 印尼盾。已批准订单和特批价保持不变。')}</small>
+    {form.costConfirmed&&checkedRate!==rateKey&&<small role="alert">{t('汇率已更新，请核对换算结果并重新确认。')}</small>}</>:
+    <><span>{t('等待本小时汇率，沿用原报价')}</span><button type="button" className="btn" disabled={busy} onClick={()=>mutate('priceFxRefresh',{})}>{t('立即刷新汇率')}</button></>}
   </div>: (product.fxBase||selected.some(v=>v.fxBase))&&<p className="notice warn">{t('发布固定印尼盾价格后，所选商品将停止自动换算。')}</p>}
   {product.variants?.length>0&&<details className="wh-variants"><summary>{t('同款其他颜色')} · {selected.length} / {product.variants.length}</summary>
    <p>{t('仅勾选成本和报价相同的颜色，发布后同时加入目录。')}</p>
@@ -225,7 +229,7 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
   {old?.costNeedsReview&&<div className="notice warn">{t('成本资料或月度财务汇率有变化，请复核成本。')}</div>}
  <div className="wh-grid">{[['purchaseCost','采购成本 / 件'],['freightCost','海运费用 / 件'],['taxCost','税费 / 件'],['inboundCost','入仓费用 / 件'],['standardMarkup','标准加成 %'],['minimumMarkup','最低加成 %']].filter(([key])=>!auto||!key.includes('Markup')).map(([k,l])=><Field key={k} label={l}><input required type="number" min="0" max={k.includes('Markup')?'1000':'10000000000'} step="0.01" value={form[k as keyof typeof form] as string} onChange={e=>set(k,e.target.value)}/></Field>)}{!auto&&<Field label="报价取整"><select value={form.rounding} onChange={e=>set('rounding',e.target.value)}>{[1,100,500,1000].map(n=><option key={n} value={n}>IDR {n}</option>)}</select></Field>}<Field label="报价有效期"><select value={form.longTerm?'long':'limited'} onChange={e=>set('longTerm',e.target.value==='long')}><option value="limited">{t('限时有效')}</option><option value="long">{t('长期有效')}</option></select></Field>{!form.longTerm&&<Field label="截止日期"><input type="date" required min={today()} value={form.validUntil} onChange={e=>set('validUntil',e.target.value)}/></Field>}</div>
   {!auto&&<p className="wh-catalog-calculation">{t('到仓单位成本')} · {cost?money(cost/100):'—'} {t('建议标准 / 最低')} · {calc(form.standardMarkup)?money(calc(form.standardMarkup)):'—'} / {calc(form.minimumMarkup)?money(calc(form.minimumMarkup)):'—'}</p>}
-  <div className="wh-grid">{!auto&&[['standardPrice','核定标准报价 IDR'],['minimumPrice','核定最低报价 IDR']].map(([k,l])=><Field key={k} label={l}><input type="number" min="1" step="1" placeholder={t('留空采用建议价')} value={form[k as 'standardPrice'|'minimumPrice']} onChange={e=>set(k,e.target.value)}/></Field>)}<Field label="成本凭据 / 核价单编号"><input required minLength={4} maxLength={600} value={form.costReference} onChange={e=>set('costReference',e.target.value)}/></Field></div><label className="wh-check"><input type="checkbox" checked={checked} onChange={e=>{setCheckedRate(rateKey);set('costConfirmed',e.target.checked);}}/>{t('成本已核实，各项费用没有遗漏')}</label><div className="wh-actions"><button className="btn primary" disabled={blocked}>{t('发布并加入批发目录')} · {1+selected.length} SKU</button></div>
+  <div className="wh-grid">{!auto&&[['standardPrice','核定标准报价 IDR'],['minimumPrice','核定最低报价 IDR']].map(([k,l])=><Field key={k} label={l}><input type="number" min="1" step="1" placeholder={t('留空采用建议价')} value={form[k as 'standardPrice'|'minimumPrice']} onChange={e=>set(k,e.target.value)}/></Field>)}<Field label="成本凭据 / 核价单编号"><input required minLength={4} maxLength={600} value={form.costReference} onChange={e=>set('costReference',e.target.value)}/></Field></div><label className="wh-check"><input type="checkbox" checked={checked} disabled={auto&&!preview} onChange={e=>{setCheckedRate(rateKey);set('costConfirmed',e.target.checked);}}/>{t('成本已核实，各项费用没有遗漏')}</label><div className="wh-actions"><button className="btn primary" disabled={blocked}>{t('发布并加入批发目录')} · {1+selected.length} SKU</button></div>
   <QuoteHistory sku={product.sku} latest={old}/>
  </form>;
 }
@@ -246,7 +250,7 @@ function QuoteHistory({sku,latest}:{sku:string;latest?:Row}){
  }
  return <details><summary>{t('核价历史')} · {latest.version}</summary>
   {rows.map(h=><p key={h.id}>v{h.version} · {stamp(h.created_at)} · {h.actor_name} · {t(statusNames[h.status])} · {money(h.standard_price)} / {money(h.minimum_price)}
-   {h.fx_day&&<><br/>CNY {(h.standard_cents/100).toFixed(2)} / {(h.minimum_cents/100).toFixed(2)} · 1 CNY = {h.fx_rate} IDR</>}
+   {h.fx_day&&<><br/>CNY {(h.standard_cents/100).toFixed(2)} / {(h.minimum_cents/100).toFixed(2)} · 1 CNY = {h.fx_rate} IDR{h.fx_effective&&<> · {stamp(h.fx_effective)} · {t('雅加达时间')}</>}</>}
    <br/>{h.cost_reference} · {h.reason}</p>)}
   {before>1&&<button className="btn" type="button" onClick={more} disabled={loading}>{t(failed?'读取失败，点击重试':'查看更早报价')}</button>}
  </details>;

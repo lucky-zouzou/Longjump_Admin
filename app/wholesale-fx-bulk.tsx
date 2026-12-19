@@ -71,18 +71,18 @@ function previewBatch(input:string, products:Product[], fx:Rate) {
     } catch {fail('换算后的价格超出范围，请核对金额和汇率');}
   }
   if(!rows.length&&!issues.length)issues.push({line:0,sku:'',message:'请粘贴至少一行商品报价'});
-  return {rows,issues,day:fx.day,rate:fx.rate};
+  return {rows,issues,day:fx.day,rate:fx.rate,effectiveAt:fx.effectiveAt};
 }
 
 type Preview=ReturnType<typeof previewBatch>;
 function isStale(preview:Preview, products:Product[], fx:Rate|null) {
-  if(!fx || preview.day!==fx.day || preview.rate!==fx.rate)return true;
+  if(!fx || preview.day!==fx.day || preview.rate!==fx.rate || preview.effectiveAt!==fx.effectiveAt)return true;
   const catalog=new Map(products.map(p=>[p.sku,p]));
   return preview.rows.some(({change})=>currentQuote(catalog.get(change.sku),fx.day)?.priceVersion!==change.priceVersion);
 }
 
 export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
-  const {t,money}=useWholesaleLanguage();
+  const {t,money,stamp}=useWholesaleLanguage();
   const [input,setInput]=useState(''),[reason,setReason]=useState('');
   const [preview,setPreview]=useState<Preview|null>(null),[confirmed,setConfirmed]=useState(false);
   const [saved,setSaved]=useState(0);
@@ -97,7 +97,7 @@ export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
     if(!canSave || !preview || posting.current)return;
     posting.current=true;
     try{
-      if(await mutate('priceFxBatch',{rows:preview.rows.map(r=>r.change),fxDay:preview.day,fxRate:preview.rate,reason:reason.trim(),confirmed:true})){
+      if(await mutate('priceFxBatch',{rows:preview.rows.map(r=>r.change),fxDay:preview.day,fxRate:preview.rate,fxEffectiveAt:preview.effectiveAt,reason:reason.trim(),confirmed:true})){
         setSaved(preview.rows.length);setInput('');setReason('');setConfirmed(false);setPreview(null);
       }
     }finally{posting.current=false;}
@@ -117,7 +117,7 @@ export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
           onClick={()=>{if(fx){setPreview(previewBatch(input,products,fx));setConfirmed(false);}}}>
           {t(preview?'重新预览':'预览报价')}
         </button>
-        {!fx && <span role="status">{t('请先获取当日汇率')}</span>}
+        {!fx && <span role="status">{t('请先获取本小时汇率')}</span>}
         {saved>0 && <span role="status">{t('已保存 {0} 款人民币报价',[saved])}</span>}
       </div>
       {preview && (preview.issues.length>0 ?
@@ -125,7 +125,7 @@ export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
           <strong>{t('有 {0} 处需修改，整批尚未保存',[preview.issues.length])}</strong>
           <ul>{preview.issues.map(i=><li key={i.line}>{i.line>0 && t('第 {0} 行',[i.line])} {i.sku} · {t(i.message)}</li>)}</ul>
         </div> : <>
-          <strong>{t('预览 {0} 款 · {1} · 1 CNY = {2} IDR',[preview.rows.length,preview.day,preview.rate])}</strong>
+          <strong>{t('预览 {0} 款 · {1} · 1 CNY = {2} IDR',[preview.rows.length,stamp(preview.effectiveAt)+' '+t('雅加达时间'),preview.rate])}</strong>
           <div className="wh-fx-preview" role="region" aria-label={t('预览报价')}>
             <table>
               <thead><tr><th>SKU</th><th>{t('人民币标准价 / 最低价')}</th><th>{t('原标准价 / 最低价')}</th><th>{t('新标准价 / 最低价')}</th></tr></thead>
@@ -143,8 +143,8 @@ export default function WholesaleFxBulk({products,fx,busy,mutate}:Props) {
             <input value={reason} minLength={4} maxLength={600} disabled={busy} required onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/>
           </label>
           <label className="wh-check">
-            <input type="checkbox" checked={confirmed} disabled={busy || Boolean(stale)} onChange={e=>setConfirmed(e.target.checked)}/>
-            {t('已核对两档价格，确认每天按汇率更新并四舍五入至百位印尼盾')}
+            <input type="checkbox" checked={confirmed && !stale} disabled={busy || Boolean(stale)} onChange={e=>setConfirmed(e.target.checked)}/>
+            {t('已核对两档价格，确认每小时按汇率更新并四舍五入至百位印尼盾')}
           </label>
           <button type="submit" className="btn primary" disabled={!canSave}>{t('保存 {0} 款报价',[preview.rows.length])}</button>
         </>)}

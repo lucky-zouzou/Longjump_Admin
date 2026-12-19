@@ -6,18 +6,17 @@ import {readCatalog,readPriceHistory} from '../lib/wholesale-catalog.mjs';
 import {indonesiaDate,mutateWholesale,readWholesaleQuote} from '../lib/wholesale.mjs';
 import {syncWholesaleFx} from '../lib/wholesale-fx.mjs';
 
-const day=indonesiaDate(),start=Date.parse(day+'T00:00:00+07:00');
-const quote=(db,rate=2500,time=start)=>syncWholesaleFx(db,{now:time,apiKey:'fake_wholesale_test_123',refresh:true,
- fetcher:async()=>Response.json({result:'success',base_code:'CNY',time_last_update_unix:time/1000,time_next_update_unix:time/1000+86400,
- conversion_rates:{CNY:1,MYR:.6,IDR:rate,PHP:8,VND:3500,THB:5,USD:.14}})});
+const day=indonesiaDate(),start=Math.floor(Date.now()/3600000)*3600000,fxEffectiveAt=new Date(start).toISOString();
+const quote=(db,rate=2500,time=start)=>syncWholesaleFx(db,{now:time,
+ fetcher:async()=>Response.json({base:'CNY',timestamp:time/1000,rates:{IDR:rate}})});
 async function setup(t){
  const f=fixture();t.after(()=>f.sqlite.close());
  await quote(f.db);
  return f;
 }
 const base={sku:'BAG-A',priceVersion:1,standardCny:'60.42',minimumCny:'58.01'};
-const batch={fxDay:day,fxRate:'2500',confirmed:true,reason:'财务复核批发价',rows:[base]};
-const single={...base,priceCurrency:'CNY',fxDay:day,fxRate:'2500',reason:'按人民币维护',
+const batch={fxDay:day,fxRate:'2500',fxEffectiveAt,confirmed:true,reason:'财务复核批发价',rows:[base]};
+const single={...base,priceCurrency:'CNY',fxDay:day,fxRate:'2500',fxEffectiveAt,reason:'按人民币维护',
  purchaseCost:'80000',freightCost:'0',taxCost:'0',inboundCost:'0',standardMarkup:'25',minimumMarkup:'20',
  costConfirmed:true,standardPrice:999,minimumPrice:123,rounding:1,longTerm:true,costReference:'TEST-CNY-REF'};
 const latest=(f,sku='BAG-A')=>f.sqlite.prepare('SELECT * FROM wholesale_prices WHERE sku=? ORDER BY version DESC LIMIT 1').get(sku);
@@ -33,13 +32,14 @@ test('单品发布只信服务器汇率与人民币基价。报价、导出、�
  const f=await setup(t),{db,users,call}=f;
  const id=await f.create({saleType:'cash'});await f.approve(id);
  const order=f.orderRow(id);
- for(const patch of [{fxDay:'2001-01-01'},{fxRate:'2499'},{minimumCny:61},{standardCny:''},{priceCurrency:'USD'}])
+ for(const patch of [{fxDay:'2001-01-01'},{fxRate:'2499'},{fxEffectiveAt:new Date(start-3600000).toISOString()},{minimumCny:61},{standardCny:''},{priceCurrency:'USD'}])
   await assert.rejects(call(users.finance,'pricePublish',{...single,...patch}));
  await call(users.finance,'pricePublish',single);
  const current=latest(f);
  assert.equal(current.standard_price,151100);assert.equal(current.minimum_price,145000);
  assert.equal(current.rounding,100);assert.equal(current.valid_until,'9999-12-31');
  assert.equal((await quote(db,2600,start+3600000)).changed,1);
+ t.mock.method(Date,'now',()=>start+3600000);
  assert.equal(latest(f).standard_price,157100);
  assert.deepEqual(f.orderRow(id),order);
  assert.equal(f.sqlite.prepare('SELECT unit_price FROM wholesale_order_items WHERE order_id=?').get(id).unit_price,100000);
@@ -82,7 +82,7 @@ test('无权限、未核价、重复 SKU、错误汇率、变价与过期预览�
   await assert.rejects(readPriceHistory(db,actor,base.sku,2),e=>e.status===403);
  }
  for(const patch of [{rows:[base,base]},{rows:[base,{...base,sku:'missing'}]},{rows:[base,{...base,sku:'BAG-B',priceVersion:0}]},
-  {confirmed:false},{fxRate:'1'},{fxDay:'2020-01-01'},{rows:[base,{...base,sku:'BAG-B',minimumCny:99}]}])
+  {confirmed:false},{fxRate:'1'},{fxDay:'2020-01-01'},{fxEffectiveAt:undefined},{rows:[base,{...base,sku:'BAG-B',minimumCny:99}]}])
   await assert.rejects(call(users.admin,'priceFxBatch',{...batch,...patch}));
  assert.equal(latest(f).version,1);
  const write=db.batch;
@@ -96,7 +96,7 @@ test('日内已过供应商预计更新时间，旧价可售但不能再用于�
  const f=await setup(t);
  await f.call(f.users.finance,'priceFxBatch',batch);
  const before=latest(f);
- f.sqlite.prepare('UPDATE sales_fx_snapshots SET next_update_at=?').run(new Date(start).toISOString());
+ t.mock.method(Date,'now',()=>start+3600000);
  assert.equal((await readCatalog(f.db,f.users.finance)).fx,null);
  assert.equal((await readWholesaleQuote(f.db,f.users.sales)).products[0].standardPrice,before.standard_price);
  await assert.rejects(f.call(f.users.finance,'pricePublish',{...single,priceVersion:2}),e=>e.status===409);
