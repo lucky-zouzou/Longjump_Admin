@@ -9,6 +9,7 @@ import {treasuryClosureChecks} from '../lib/treasury.mjs';
 import {readWebsiteLeads} from '../lib/website-leads.mjs';
 import {withReadSnapshot} from './sqlite-read-snapshot.mjs';
 import {releaseGaps} from './release-gaps.mjs';
+import {currentPriceSql,currentWholesaleFx,jakartaDay} from '../lib/wholesale-fx.mjs';
 const sql=new DatabaseSync(resolve(process.env.LOONGJUMP_DATA_DIR||'./data','business.sqlite'),{readOnly:true});
 class Statement{constructor(query,args=[]){this.query=query;this.args=args;}bind(...args){return new Statement(this.query,args);}async first(){return sql.prepare(this.query).get(...this.args)||null;}async all(){return {success:true,results:sql.prepare(this.query).all(...this.args)};}}
 const db={prepare:query=>new Statement(query)};
@@ -18,6 +19,7 @@ try{
  if(!actor)throw Error('Missing active administrator for read-only release verification');
  const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
  requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql','0115_wholesale_return_proofs.sql','0116_campaign_stock_authority.sql');
+ requiredMigrations.push('0117_wholesale_daily_fx.sql');
  for(const name of requiredMigrations){
   if(!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name))throw Error('Missing release migration '+name);
  }
@@ -31,6 +33,13 @@ try{
  const treasuryChecks=await treasuryClosureChecks(db);
  const closureRelease={migrations:requiredMigrations.length,treasuryChecksReadable:true,treasuryPending:treasuryChecks.length,physicalMirror:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_physical_stock GROUP BY state').all(),outboundMatches:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_outbound_matches GROUP BY state').all()};
  closureRelease.readable={websiteLeadQueues:true,outboundReferences:true,offsiteBalance:true};
+ // Existing IDR prices stay fixed until finance supplies each CNY base.
+ // A provider can publish later than Jakarta midnight, even on a healthy release.
+ const now=Date.now(),fx=await currentWholesaleFx(db,now);
+ const counts=sql.prepare('SELECT COUNT(*) AS published,COUNT(f.price_id) AS automatic'+currentPriceSql+
+  " LEFT JOIN wholesale_price_fx f ON f.price_id=p.id WHERE p.status='published' AND p.valid_until>=?").get(jakartaDay(now));
+ closureRelease.wholesaleFx={...counts,provider:fx?.provider??null,effectiveAt:fx?.effectiveAt??null,
+  fetchedAt:fx?.fetchedAt??null,nextUpdateAt:fx?.nextUpdateAt??null};
  const yesterday=new Date(Date.now()+8*3600000-86400000).toISOString().slice(0,10),report=await readOperatingFinance(db,actor,{month:yesterday.slice(0,7),to:yesterday});
  closureRelease.gaps=releaseGaps(report,treasuryChecks);
  let storage=false;try{materialConfig(process.env);storage=true;}catch{/* Unconfigured private storage remains unavailable. */}

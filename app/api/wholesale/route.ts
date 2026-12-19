@@ -1,4 +1,4 @@
-import {CatalogError} from '../../../lib/wholesale-catalog.mjs';
+import {CatalogError,readPriceHistory} from '../../../lib/wholesale-catalog.mjs';
 import {ConflictError} from "../../../lib/atomic.mjs";
 import { database, ensureSchema } from "../../../lib/database";
 import { HttpError, requireActor } from "../../../lib/auth";
@@ -12,7 +12,8 @@ function errorResponse(error:unknown){
 export async function GET(request:Request){try{
   await ensureSchema();
   const actor=await requireActor(request), params=new URL(request.url).searchParams;
-  const result=params.get("view")==="quote"?await readWholesaleQuote(database(),actor):
+  const result=params.get("view")==="priceHistory"?await readPriceHistory(database(),actor,params.get("sku"),Number(params.get("before"))):
+    params.get("view")==="quote"?await readWholesaleQuote(database(),actor):
     await readWholesale(database(),actor,params.get("month")||indonesiaDate().slice(0,7));
   return Response.json(result,{headers:{"Cache-Control":"private, no-store"}});
 }catch(error){return errorResponse(error);}}
