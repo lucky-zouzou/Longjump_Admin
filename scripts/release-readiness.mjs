@@ -34,9 +34,10 @@ try{
  const closureRelease={migrations:requiredMigrations.length,treasuryChecksReadable:true,treasuryPending:treasuryChecks.length,physicalMirror:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_physical_stock GROUP BY state').all(),outboundMatches:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_outbound_matches GROUP BY state').all()};
  closureRelease.readable={websiteLeadQueues:true,outboundReferences:true,offsiteBalance:true};
  // Existing IDR prices stay fixed until finance supplies each CNY base.
- // A provider can publish later than Jakarta midnight, even on a healthy release.
+ // The provider may still be publishing this hour's data during deployment.
  const now=Date.now(),fx=await currentWholesaleFx(db,now);
- const counts=sql.prepare('SELECT COUNT(*) AS published,COUNT(f.price_id) AS automatic'+currentPriceSql+
+ const counts=sql.prepare(`SELECT COUNT(*) AS published,COUNT(f.price_id) AS automatic,
+  COUNT(CASE WHEN p.standard_price%100<>0 OR p.minimum_price%100<>0 THEN 1 END) AS unrounded`+currentPriceSql+
   " LEFT JOIN wholesale_price_fx f ON f.price_id=p.id WHERE p.status='published' AND p.valid_until>=?").get(jakartaDay(now));
  closureRelease.wholesaleFx={...counts,provider:fx?.provider??null,effectiveAt:fx?.effectiveAt??null,
   fetchedAt:fx?.fetchedAt??null,nextUpdateAt:fx?.nextUpdateAt??null};
