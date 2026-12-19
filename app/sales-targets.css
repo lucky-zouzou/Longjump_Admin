@@ -29,3 +29,10 @@
 @media(max-width:720px){.sales-targets .st-filter label{min-width:calc(50% - 6px)}.st-task-progress{gap:8px}.st-mode .btn{width:100%}}
 .sales-targets .st-allocation{display:grid;gap:5px;margin:12px 0;font-size:12px;color:#4a6359}
 .sales-targets .st-allocation small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;font:inherit}
+.st-reconciliation{margin:0 0 18px;color:#344c48;font-size:13px}
+.st-reconciliation summary{color:#8c4e0a;cursor:pointer;font-weight:600;line-height:1.8}
+.st-reconciliation summary span{display:inline-block;font-weight:400;margin-inline-start:12px}
+.st-reconciliation ul{list-style:none;padding:0;margin:8px 0 0;max-height:340px;overflow:auto}
+.st-reconciliation li{display:grid;grid-template-columns:1fr 1fr 1.2fr 1.2fr;gap:8px 16px;border-top:1px solid #dce5df;padding:12px 0;overflow-wrap:anywhere}
+.st-reconciliation small{display:block;margin-top:4px;font-size:12px;font-variant-numeric:tabular-nums}
+@media(max-width:800px){.st-reconciliation li{grid-template-columns:1fr 1fr}.st-reconciliation summary span{display:block;margin:0}}

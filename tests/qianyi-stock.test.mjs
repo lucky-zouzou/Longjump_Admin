@@ -4,6 +4,7 @@ import {fixture} from './fixtures.mjs';
 import {createQianyiStock,aggregateQianyiStock} from '../server/qianyi-stock.mjs';
 import {createQianyiSync} from '../server/qianyi-sync.mjs';
 import {reversalStatements} from '../lib/inventory-guard.mjs';
+import {absorptionTimeSql,stockProgress} from '../lib/clearance-progress.mjs';
 import {inventoryValuation} from '../lib/finance-inventory.mjs';
 const now=()=>new Date('2026-12-04T06:00:00Z');
 const warehouse={id:1,name:'TEST WAREHOUSE',country:'ID',status:'UNLOCK'};
@@ -70,6 +71,15 @@ test('financial reversal does not restock an external report or a sale absorbed 
   f.stock.apply(f.users.admin);const source={id:'OLD',site:'印尼',channel:'TikTok',created_at:'2026-12-01T00:00:00Z'};
   f.sqlite.prepare('INSERT INTO sales_imports(id,import_key,business_date,site,channel,row_count,total_qty,actor_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(source.id,'OLD-KEY','2026-12-01',source.site,source.channel,1,3,f.users.admin.id,source.created_at);
   await f.db.batch(reversalStatements(f.db,{source,records:[{sku:'BAG-A',name:'TEST',qty:3}],reason:'TEST REVERSE',actorId:f.users.admin.id,timestamp:now().toISOString()}));assert.equal(f.qty('TikTok'),51);
+  f.sqlite.exec("UPDATE qianyi_stock_pools SET applied_at='2026-12-05T06:00:00Z'");
+  const reversal=f.sqlite.prepare(`SELECT m.*,${absorptionTimeSql} absorbed_at FROM inventory_movements m WHERE reference_id='OLD'`).get();
+  assert.equal(reversal.absorbed_at,now().toISOString());
+  const sale={import_id:source.id,qty:3,business_date:'2026-12-01',reversed_at:now().toISOString()};
+  const headers=new Map([[source.id,{...source,...sale}]]);
+  const matches=proof=>stockProgress([sale],[{reference_id:source.id,reference_type:'销售导入',qty_delta:-3},proof],headers).stockMatched;
+  assert(matches(reversal));
+  assert(!matches({...reversal,absorbed_at:'2026-12-05T06:00:00Z'}));
+  assert(!matches({...reversal,absorbed_at:null}));
  }finally{f.sqlite.close();}
 });
 test('external sales import succeeds despite negative legacy balance and never deducts it twice',async()=>{

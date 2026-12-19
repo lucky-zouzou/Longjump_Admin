@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
 import {systemFixture,svc,race} from './system-fixture.mjs';
 import {readSalesTargets,saveSalesTarget,salesTargetHistory} from '../lib/sales-targets.mjs';
-import {monthWindow} from '../lib/sales-target-model.mjs';
+import {monthWindow,buildTargetReport} from '../lib/sales-target-model.mjs';
+import {reconcileShopReport,shopDifferences} from '../lib/shop-target-attribution.mjs';
 import {navigationForRole} from '../lib/permissions.mjs';
 import {createBackup,restoreBackup} from '../server/backup.mjs';
 import {openDatabase,fileBucket} from '../server/storage.mjs';
@@ -22,6 +23,34 @@ function report(f,date='2026-10-01',more={}){
  return id;
 }
 function spend(f,date,amount=10000,currency='IDR'){f.sqlite.prepare('INSERT INTO sales_ad_spend(id,business_date,site,channel,currency,amount,note,actor_id,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(crypto.randomUUID(),date,'印尼','TikTok',currency,amount,'店铺总费用',f.users.indonesia.id,date);}
+test('逐日对账保留互相抵消的差异，汇率换算与跨店分组不影响原币比较',()=>{
+ const scope={site:'印尼',channel:'TikTok'},a={...scope,shopId:'a'},b={...scope,shopId:'b'};
+ const day=(r,date,qty)=>({...r,date,qty,revenue:qty*10000,costMissing:1,revenueMissing:0,currency:'IDR'});
+ const base={...opts,month:'2026-10',spend:[],inventory:[],coverage:[],targets:[],users:[]};
+ const raw=[day(scope,'2026-10-01',5),day(scope,'2026-10-02',1)];
+ const detail=[day(a,'2026-10-01',1),day(b,'2026-10-02',5)];
+ const team=buildTargetReport({...base,scopes:[scope],raw}),shops=buildTargetReport({...base,scopes:[a,b],raw:detail});
+ assert.deepEqual(reconcileShopReport(team,shops),{qtyDelta:0,revenueDelta:0});
+ assert.deepEqual(shopDifferences(team,raw,detail).map(d=>[d.date,d.teamQty,d.shopQty,d.teamAmount,d.shopAmount]),[
+  ['2026-10-02',1,5,10000,50000],['2026-10-01',5,1,50000,10000]
+ ]);
+ const split=[day(a,'2026-10-01',2),day(b,'2026-10-01',3),day(a,'2026-10-02',1)];
+ assert.deepEqual(shopDifferences(team,raw,split),[]);
+ split[1].revenueMissing=1;
+ assert.equal(shopDifferences(team,raw,split)[0].shopAmount,null);
+ split[1].currency='USD';
+ const issues=shopDifferences(team,raw,split);
+ assert.deepEqual(issues.map(d=>[d.currency,d.issue,d.teamQty,d.shopQty]),[['IDR','数量不一致',5,2],['USD','仅店铺有记录',null,3]]);
+});
+test('历史团队日报可查到发货日和原币，缺店铺明细不作零，不含已撤销和未结束日期，个人无公司差异',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ report(f);const reversed=report(f,'2026-10-02');report(f,'2026-10-03');
+ f.sqlite.prepare('UPDATE sales_records SET reversed_at=? WHERE id=?').run('reversed',reversed);
+ f.sqlite.prepare('UPDATE sales_imports SET reversed_at=? WHERE id=?').run('reversed',reversed);
+ const r=await read(f);
+ assert.deepEqual(r.shopDifferences,[{date:'2026-10-01',site:'印尼',channel:'TikTok',currency:'IDR',review:false,issue:'仅团队有记录',teamQty:2,shopQty:null,teamAmount:200000,shopAmount:null}]);
+ assert.equal((await read(f,f.users.indonesia)).shopDifferences,undefined);
+});
 test('管理员分配月度任务；同月同站平台唯一，调整保留历史与独立审计',async()=>{const f=fixture();try{
  const p=target(f),s=await saveSalesTarget(f.db,f.users.admin,p),r=(await read(f)).rows.find(r=>r.key==='印尼|TikTok');assert.equal(r.target.revenue_cny,1000);assert.equal(r.ownerName,'印尼运营');
  await assert.rejects(saveSalesTarget(f.db,f.users.admin,p),e=>e.status===409);

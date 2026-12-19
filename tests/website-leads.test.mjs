@@ -258,3 +258,40 @@ test('customer handoff moves linked inquiry and ordering permission together',as
   assert.ok((await f.call(f.users.sales2,'orderCreate',p)).id);
  }finally{f.sqlite.close();}
 });
+
+test('印尼询盘、手工建档及客户编辑按同名同号防重，已有编号仅经核实关联',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const details={name:'Toko Test',contact:'Sari',phone:'(0812) 3456-789',city:'Jakarta',address:'Test 1'};
+ for(const phone of ['', '   ', '() -', '00000000']){
+   await assert.rejects(f.call(f.users.sales,'customerCreate',{...details,phone}),/请完整填写客户/);
+ }
+ const existing=await f.call(f.users.sales,'customerCreate',details);
+ const code=f.sqlite.prepare('SELECT code FROM wholesale_customers WHERE id=?').get(existing.id).code;
+ const {leadId}=await receiveWebsiteInquiry(f.db,sample());await assign(f,leadId);await complete(f,leadId);
+ await assert.rejects(convert(f,leadId),/已有同名同电话/);
+ assert.equal(row(f,leadId).customer_id,null);
+ await assert.rejects(f.call(f.users.sales2,'customerCreate',{...details,name:'TOKO TEST',phone:'628123456789'}),/已有同名同电话/);
+ const other=await f.call(f.users.sales,'customerCreate',{...details,name:'Toko Two',phone:'+628123456789'});
+ const modify={...details,phone:'+62 812-3456-789',customerId:other.id,version:1,reason:'更新客户资料'};
+ await assert.rejects(f.call(f.users.sales,'customerUpdate',{...modify,phone:'---'}),/电话/);
+ await assert.rejects(f.call(f.users.sales,'customerUpdate',modify),/已有同名同电话/);
+ await f.call(f.users.sales,'customerUpdate',{...modify,phone:'+628123456788'});
+ assert.equal((await convert(f,leadId,{customerId:existing.id})).customerId,existing.id);
+ assert.equal(f.sqlite.prepare('SELECT code FROM wholesale_customers WHERE id=?').get(existing.id).code,code);
+ assert.equal(count(f,'wholesale_customers'),2);
+});
+
+test('客户编辑提交时再次核对同名同号码，防止并发创建绕过初查',async t=>{
+ const f=fixture();t.after(()=>f.sqlite.close());
+ const details={contact:'Sari',city:'Jakarta',address:'Test 1',name:'Toko Test',phone:'08123456789'};
+ const existing=await f.call(f.users.sales,'customerCreate',{...details,name:'Before'});
+ const batch=f.db.batch;
+ f.db.batch=async statements=>{
+   f.db.batch=batch;
+   await f.call(f.users.sales,'customerCreate',{...details,phone:'+62 812-3456-789'});
+   return batch(statements);
+ };
+ await assert.rejects(f.call(f.users.sales,'customerUpdate',{...details,customerId:existing.id,version:1,reason:'更新客户资料'}),e=>e.status===409);
+ assert.equal(f.sqlite.prepare('SELECT name FROM wholesale_customers WHERE id=?').get(existing.id).name,'Before');
+ assert.equal(count(f,'wholesale_customers'),2);
+});

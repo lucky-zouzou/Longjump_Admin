@@ -309,3 +309,34 @@ test('delivered credit keeps collection reminder until actual bank receipt',asyn
   await f.receipt();assert(!(await reminders()).some(t=>t.title==='跟进客户约定回款'));
  }finally{f.sqlite.close();}
 });
+
+test('批发取消后退款和票据冲销按单跟进，部分办理更新剩余金额，全部办完再消除',async t=>{
+ const f=await setup('prepaid',{invoiceRequired:true});t.after(()=>f.sqlite.close());
+ const book=(kind,amount)=>f.change(f.users.finance,f.id,'financeAdd',{kind,amount,reference:crypto.randomUUID(),businessDate:indonesiaDate(),note:'TEST 核实原始单据和金额'});
+ const reminders=async(actor=f.users.finance)=>(await wholesaleTasks(f.db,actor)).filter(r=>r.entity===f.id);
+ await f.approve();await f.receipt(100000);await book('invoice',300000);
+ assert.equal((await reminders()).length,0);
+ await f.change(f.users.admin,f.id,'orderCancel',{reason:'TEST 客户取消尚未发货订单'});
+ const tasks=await reminders();
+ assert.equal(tasks.length,1);assert.equal(tasks[0].tab,'wholesale');assert.equal(tasks[0].view,'orders');
+ assert.match(tasks[0].detail,/待退款 IDR 100,000/);assert.match(tasks[0].detail,/待冲销 IDR 300,000/);
+ for(const actor of [f.users.supply,f.users.sales,f.users.sales2])assert.equal((await reminders(actor)).length,0);
+ await book('refund',40000);await book('invoice_void',300000);
+ const [remaining]=await reminders(f.users.admin);
+ assert.match(remaining.detail,/待退款 IDR 60,000/);assert.doesNotMatch(remaining.detail,/待冲销/);
+ await book('refund',60000);assert.equal((await reminders()).length,0);
+});
+
+test('批发实物退回后仅按超收和多开部分提醒财务，核销后不再提示',async t=>{
+ const f=await setup('prepaid',{invoiceRequired:true});t.after(()=>f.sqlite.close());
+ await f.approve();await f.confirm();await f.receipt();await f.assign();await f.pack();await f.ship();
+ const book=(kind,amount)=>f.change(f.users.finance,f.id,'financeAdd',{kind,amount,reference:crypto.randomUUID(),businessDate:indonesiaDate(),note:'TEST 核对退货退款及开票'});
+ await book('invoice',400000);
+ const item=f.sqlite.prepare('SELECT id FROM wholesale_order_items WHERE order_id=?').get(f.id);
+ await f.change(f.users.supply2,f.id,'orderReturn',{itemId:item.id,qty:2,businessDate:indonesiaDate(),reason:'客户退回两件商品',proofRef:'RETURN-TEST-001',receivedConfirmed:true,resellable:false});
+ const reminders=async()=>(await wholesaleTasks(f.db,f.users.finance)).filter(r=>r.entity===f.id);
+ const [task]=await reminders();assert.match(task?.detail||'',/待退款 IDR 200,000/);assert.match(task.detail,/待冲销 IDR 100,000/);
+ await book('refund',200000);
+ const [remaining]=await reminders();assert.match(remaining.detail,/待冲销 IDR 100,000/);assert.doesNotMatch(remaining.detail,/待退款/);
+ await book('invoice_void',100000);assert.equal((await reminders()).length,0);
+});

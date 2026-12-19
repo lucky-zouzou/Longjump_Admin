@@ -11,7 +11,7 @@ import {qianyiDate,qianyiShops,qianyiDayGroups,sanitizeQianyiOrder,sanitizeQiany
 import {saveOutboundRef,saveWarehouseAlias} from './qianyi-outbound-refs.mjs';
 import {readOutboundHistory,verifyLogWindows} from './qianyi-log-history.mjs';
 import {localOutbound,persistInventoryLogs} from './qianyi-outbound.mjs';
-import {createQianyiStock,validateWarehouseRules} from './qianyi-stock.mjs';
+import {createQianyiStock,validateWarehouseRules,warehouseRuleReview} from './qianyi-stock.mjs';
 import {qianyiSkuMatcher,resolveQianyiRows,qianyiMatchingReport} from '../lib/qianyi-matching.mjs';
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -227,8 +227,13 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
      if(external)try{validateWarehouseRules(warehouses,JSON.parse(s.warehouse_rules_json));}
      catch(e){
       // Keep the paired snapshot available for an administrator to confirm
-      // the updated warehouse directory. Do not apply unverified stock.
-      verified=false;failure('inventory',e);
+      // the updated warehouse directory. A changed country's former total
+      // may include a retired warehouse, so it cannot authorize a new hold.
+      const {sites}=warehouseRuleReview(warehouses,JSON.parse(s.warehouse_rules_json));
+      const suspend=db.prepare("UPDATE qianyi_physical_stock SET state='missing',checked_at=?,checked_run=? WHERE site=?");
+      const checkedAt=iso();
+      for(const site of sites)suspend.run(checkedAt,runId,site);
+      verified=false;failure('inventory',qianyiError(409,e.message,'WAREHOUSE_REVIEW'));
      }
      if(verified&&logBatch){
       db.exec('SAVEPOINT inventory_logs');
@@ -289,8 +294,9 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   return {history:errors.find(e=>e.resource==='outboundHistory'),logs:errors.find(e=>e.resource==='inventoryLogs'),inventory:errors.find(e=>e.resource==='inventory')};
  }
  function stockStatus(){
-  const {logs,inventory,history}=lastInventoryErrors();
-  return {...stock.status(),historyError:history?.message||'',inventoryError:inventory?.message||'',logError:logs?.message||'',logCode:logs?.code||'',
+  const {logs,inventory,history}=lastInventoryErrors(),state=stock.status();
+  const inventoryError=inventory?.code==='WAREHOUSE_REVIEW'&&state.plan?'仓库已核定，请点击「刷新库存与出库」读取最新库存。':inventory?.message||'';
+  return {...state,historyError:history?.message||'',inventoryError,logError:logs?.message||'',logCode:logs?.code||'',
    logRead:db.prepare("SELECT fetched_at,run_id,from_date,to_date FROM qianyi_snapshots WHERE kind='inventoryLogs' AND scope='status'").get()||null};
  }
  function status(a,{summary=false}={}){const u=actor(a),admin=u.role==='管理员',finance=['管理员','财务'].includes(u.role),scope=x=>u.role!=='运营'||x.site===u.site&&x.channel===u.channel;
