@@ -9,12 +9,33 @@ const channels=['TikTok','Shopee'];
 const key=(site,sku)=>JSON.stringify([site,sku]);
 const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const quantities=['total','available','allocated','unavailable'];
+// Keep an approved allocation for an unchanged ID and country, but always
+// propose the live directory labels. A move across countries needs a new choice.
+export function warehouseRuleReview(warehouses,rules){
+ const prior=new Map(rules.map(r=>[String(r.id),r])),sites=new Set(),changes=[];
+ const next=warehouses.map(w=>{
+  const id=String(w.id),site=qianyiCountries[w.country]||'',old=prior.get(id);
+  prior.delete(id);
+  if(!old||old.site!==site||old.name!==w.name){
+   const label=(country,name)=>(country||'国家待核对')+' · '+name;
+   changes.push((old?label(old.site,old.name)+' → ':'新增 ')+label(site,w.name));
+   if(old)sites.add(old.site);
+   if(site)sites.add(site);
+  }
+  return {id,name:w.name,site,allocation:old&&old.site!==site?'':old?.allocation||'shared'};
+ });
+ for(const old of prior.values()){
+  sites.add(old.site);
+  changes.push('不在本次启用清单内 · '+old.site+' · '+old.name);
+ }
+ return {rules:next,changes,sites:[...sites]};
+}
 export function validateWarehouseRules(warehouses,rules){
  if(!warehouses.length||!Array.isArray(rules)||rules.length!==warehouses.length)throw qianyiError(409,'请逐一核对当前全部仓库归属');
  const ids=new Set();
  return warehouses.map(w=>{
   const r=rules.find(r=>String(r.id)===String(w.id));
-  if(!r||ids.has(String(w.id))||r.name!==w.name||r.site!==qianyiCountries[w.country]||!['shared','TikTok','Shopee'].includes(r.allocation))throw qianyiError(409,'仓库清单或国家归属变化，请重新核对');
+  if(!r||!String(w.id??'').trim()||!String(w.name??'').trim()||!qianyiCountries[w.country]||ids.has(String(w.id))||r.name!==w.name||r.site!==qianyiCountries[w.country]||!['shared','TikTok','Shopee'].includes(r.allocation))throw qianyiError(409,'仓库清单或国家归属变化，请重新核对');
   ids.add(String(w.id));return {id:String(w.id),name:w.name,site:r.site,allocation:r.allocation};
  });
 }
@@ -54,7 +75,13 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const excluded=new Set(JSON.parse(setting.excluded_skus_json)),included=s.inventory.filter(r=>!excluded.has(r.sku));
   const grouped=aggregateQianyiStock(s.warehouses,included,rules,catalog),old=all('SELECT * FROM qianyi_stock_pools'),map=new Map(old.map(p=>[key(p.site,p.sku),p]));
   const canonical=qianyiSkuMatcher(catalog),seen=new Set(included.map(r=>key(String(r.warehouseId),canonical(r.sku).sku))),incomplete=new Set();
-  for(const r of all('SELECT * FROM qianyi_warehouse_stock_seen'))if(!seen.has(key(r.warehouse_id,r.sku))&&!excluded.has(r.sku))incomplete.add(key(r.site,r.sku));
+  // Only the verified roster contributes to this run. Preserve retired IDs
+  // in history so that a reactivated warehouse must supply the SKU again.
+  const active=new Map(rules.map(r=>[String(r.id),r.site]));
+  for(const r of all('SELECT warehouse_id,sku FROM qianyi_warehouse_stock_seen')){
+   const site=active.get(r.warehouse_id);
+   if(site&&!seen.has(key(r.warehouse_id,r.sku))&&!excluded.has(r.sku))incomplete.add(key(site,r.sku));
+  }
   const matching=outboundMatches(db,{runId:s.snapshot.run_id,readCursor,startedAt:s.startedAt,at:now().toISOString(),persist:persistMatches,
    current:(warehouseId,site,sku)=>seen.has(key(warehouseId,sku))&&!incomplete.has(key(site,sku))});
   const balances=all("SELECT * FROM inventory_balances WHERE channel IN ('TikTok','Shopee')"),byBalance=new Map(balances.map(b=>[key(b.site,b.sku)+b.channel,b]));
@@ -133,7 +160,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
    }
    const src=source(),canonical=qianyiSkuMatcher(all('SELECT sku FROM sku_settings'));
    const rulesById=new Map(JSON.parse(one('SELECT warehouse_rules_json FROM qianyi_settings WHERE id=1').warehouse_rules_json).map(w=>[String(w.id),w]));
-   const markSeen=db.prepare('INSERT INTO qianyi_warehouse_stock_seen VALUES(?,?,?,?) ON CONFLICT(warehouse_id,sku) DO UPDATE SET last_seen_run=excluded.last_seen_run');
+   const markSeen=db.prepare('INSERT INTO qianyi_warehouse_stock_seen VALUES(?,?,?,?) ON CONFLICT(warehouse_id,sku) DO UPDATE SET site=excluded.site,last_seen_run=excluded.last_seen_run');
    for(const raw of src.inventory){
     const sku=canonical(raw.sku).sku,rule=rulesById.get(String(raw.warehouseId));
     if(sku&&rule)markSeen.run(String(raw.warehouseId),rule.site,sku,p.runId);
@@ -168,7 +195,8 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const setting=one('SELECT * FROM qianyi_settings WHERE id=1'),warehouses=JSON.parse(one("SELECT payload_json FROM qianyi_snapshots WHERE kind='warehouses' AND scope='all'")?.payload_json||'[]').map(w=>({...w,site:qianyiCountries[w.country]||''}));
   const pools=all('SELECT * FROM qianyi_stock_pools ORDER BY status DESC,site,sku');
   let plan=null,error='';if(setting.stock_source==='qianyi')try{plan=preview({allowStale:true});}catch(e){error=e.status?e.message:'库存核对暂不可用';}
-  return {source:setting.stock_source,directory:adminDirectory(db),warehouses,rules:JSON.parse(setting.warehouse_rules_json),pools,plan,error};
+  const rules=JSON.parse(setting.warehouse_rules_json);
+  return {source:setting.stock_source,directory:adminDirectory(db),warehouses,rules,warehouseReview:warehouseRuleReview(warehouses,rules),pools,plan,error};
  }
  return {cursor,preview,apply,status,source};
 }

@@ -39,6 +39,23 @@ function TeamAllocation({row}:{row:R}){
   return <small key={name}>{name} {format(allocated)}{rest!=null&&<span className={rest<0?'st-warning':''}>{rest<0?'超出 '+format(-rest):rest>0?'待分配 '+format(rest):'已分齐'}</span>}</small>;
  })}</div>;
 }
+function ShopDifferences({rows,delta}:{rows:R[];delta?:R}){
+ const net=delta&&(!!delta.revenueDelta||!!delta.qtyDelta)
+  ?'已知合计差（团队减店铺） '+money(delta.revenueDelta)+' · '+units(delta.qtyDelta):'';
+ if(!rows.length)return net?<p className="st-help">{net}。请核对原币金额缺失项和分组折算尾差。</p>:null;
+ const amount=(qty:number|null,value:number|null,currency:string)=>qty==null?'未见明细':
+  units(qty)+' · '+(value==null?'金额待核实':n(value)+' '+(currency==='UNKNOWN'?'币种待核实':currency));
+ return <details className="st-reconciliation">
+  <summary>团队与店铺有 {n(rows.length)} 组明细待核对{net&&<span>{net}</span>}</summary>
+  <p className="st-help">按发货日、站点、平台和原币逐组比对。先复核有变更的千易日报，再核对原单和店铺明细。差异不自动分给个人，可导出 Excel 查看。</p>
+  <ul>{rows.map(r=><li key={[r.date,r.site,r.channel,r.currency].join('|')}>
+   <div><b>{r.site} · {r.channel}</b><small>{r.date} · {r.currency==='UNKNOWN'?'币种待核实':r.currency}</small></div>
+   <div><b>{r.issue}</b>{r.review&&<small className="st-warning">日报待复核</small>}</div>
+   <div>团队<small>{amount(r.teamQty,r.teamAmount,r.currency)}</small></div>
+   <div>店铺<small>{amount(r.shopQty,r.shopAmount,r.currency)}</small></div>
+  </li>)}</ul>
+ </details>;
+}
 function Detail({row,month}:{row:R;month:string}){
  const [history,setHistory]=useState<R[]|null>(null),[error,setError]=useState('');
  return <details className="st-detail"><summary>销售来源、库存与调整记录</summary>
@@ -85,6 +102,11 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  const byShop=data.shopRows||(data.rows[0]?.shopId?data.rows:[]);
  if(byShop.length)add('店铺任务',taskRows(byShop));
  if(data.rows.length&&!data.rows[0].shopId)add('团队任务',taskRows(data.rows));
+ if(data.shopDifferences?.length)add('团队店铺差异',data.shopDifferences.map((r:R)=>({
+  '发货日':r.date,'站点':r.site,'平台':r.channel,'原币':r.currency==='UNKNOWN'?'待核实':r.currency,'差异类型':r.issue,
+  '团队销量':r.teamQty,'店铺销量':r.shopQty,'团队原币金额':r.teamAmount,'店铺原币金额':r.shopAmount,
+  '日报待复核':r.review?'是':'否','说明':'空白为缺记录或金额不全，差异不自动分给个人'
+ })));
  if(data.shopRows?.length){
   add('团队目标分配',data.rows.map((r:R)=>({'月份':month,'站点':r.site,'平台':r.channel,
    '销售目标CNY':r.target?.revenue_cny,'店铺目标CNY':r.shopAllocation?.revenue,'未分配金额CNY':allocationBalance(r.target?.revenue_cny,r.shopAllocation?.revenue),
@@ -125,9 +147,9 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
    <button aria-pressed={!team} className={!team?'active':''} onClick={()=>switchScope(false)}>店铺与个人</button>
    <button aria-pressed={team} className={team?'active':''} onClick={()=>switchScope(true)}>站点团队</button>
   </div>
-  {delta&&(!!delta.revenueDelta||!!delta.qtyDelta)&&<small className="st-warning">团队减店铺 {money(delta.revenueDelta)} · {units(delta.qtyDelta)}，可能含未归店日报或折算尾差</small>}
   {tab==='tasks'&&data.canManage&&!edit&&<ShopTargetAllocation data={data} filters={{owner,site,channel,pending:!team&&pending}} onSaved={async count=>{setMessage('已保存 '+count+' 家店铺的月度目标。');await load();}}/>}
  </div>}
+ {!(personal&&tab==='board')&&<ShopDifferences rows={data.shopDifferences||[]} delta={delta}/>}
  {personal&&tab==='board'&&<OnlineSalesCompass data={data} month={month} details={()=>{setTeams(false);openTasks();}} navigate={onNavigate}/>}
  {!(personal&&tab==='board')&&<>
  <div className="st-kpis">
@@ -157,7 +179,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
   <span>日报 <b>{t.completeDays}/{t.expectedDays}</b>{!shopMode&&<> · 费用 <b>{t.adDays}/{t.expectedDays}</b></>}</span>
   <span>{data.fx.status==='unavailable'?'外币暂未折算':(data.fx.effectiveAt?.slice(0,10)||'')+(data.fx.status==='stale'?' 缓存汇率':' 参考汇率')}</span>
   {t.inventoryAnomalies>0&&<span className="st-warning">{t.inventoryAnomalies} 条库存异常待核对</span>}
-  {t.reviewDays>0&&<span className="st-warning">{t.reviewDays} 条日报待复核</span>}
+  {t.reviewDays>0&&<span className="st-warning">{t.reviewDays} 批日报待复核{shopMode?' · 同日同站同平台计一批':''}</span>}
   {tab==='board'&&data.canManage&&report.rows.some((r:R)=>!r.readOnly&&!r.target)&&<button className="pc-order-link" onClick={()=>{openTasks();setPending(true);}}>查看待下达目标 →</button>}
  </div>
  </>}
@@ -206,7 +228,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
     </td>
     <td><b>{pct(r.revenueShare)}</b><small>销量 {pct(r.quantityShare)}</small></td>
     <td>{r.sharedInventory?'渠道共享':<><b>{units(r.held)}</b><small>{pct(r.inventoryShare)} · 可售 {n(r.available)}</small></>}</td>
-    <td><Quality row={r}/>{r.reviewDays>0&&<small className="st-warning">{r.reviewDays} 条日报待复核</small>}</td>
+    <td><Quality row={r}/>{r.reviewDays>0&&<small className="st-warning">{r.reviewDays} 批日报待复核</small>}</td>
    </tr>)}</tbody>
   </table></div>
  </section>

@@ -5,6 +5,10 @@ import {supplyTimelineCsv} from '../lib/supply-timeline-export.mjs';
 import {fixture} from './fixtures.mjs';
 import {ROLE_PERMISSIONS,navigationForActor,hasPermission} from '../lib/permissions.mjs';
 import {scopedFinanceRequestAllowed} from '../lib/finance-scope.mjs';
+import {svc,seedMonthly,systemFixture} from './system-fixture.mjs';
+import {managePlan} from '../lib/plan-changes.mjs';
+import {workspaceTasks} from '../lib/workspace-tasks.mjs';
+import {REQUIRED_MONTHLY_SCOPES} from '../lib/rules.mjs';
 const t=n=>`2026-11-${String(n).padStart(2,'0')}T00:00:00Z`;
 function data(){return {month:'2026-11',users:[{id:'ops',name:'运营甲'},{id:'supply',name:'供应链甲'},{id:'factory',name:'工厂甲'},{id:'admin',name:'管理员甲'}],submissions:[{id:'sub',month:'2026-11',site:'印尼',channel:'TikTok',total_qty:10,actor_id:'ops',submitted_at:t(1)}],approvals:[{id:'a',month:'2026-11',status:'approved',creator_id:'supply',approved_by:'admin',created_at:t(2),version:1,payload_json:JSON.stringify({cost:999,items:[{sku:'A',total:10,allocations:[{site:'印尼',channel:'TikTok',qty:10}]}]})}],purchases:[{id:'p',approval_id:'a',creator_id:'supply',assigned_supply_user_id:'supply',created_at:t(3),supplier_confirmed_at:t(4),document_json:JSON.stringify({approvedAt:t(3),bankAccount:'SECRET-ACCOUNT',totalCost:99999})}],orders:[{id:'o',purchase_order_id:'p',month:'2026-11',series_name:'测试系列',factory_name:'工厂甲',status:'completed',total_planned_qty:10,total_produced_qty:10,assigned_user_id:'factory',created_at:t(3),started_at:t(5),completed_at:t(7),qc_status:'passed',qc_at:t(8),evidence_json:JSON.stringify([{stage:'production_completed',at:t(7),by:'工厂甲',note:'SECRET-NOTE',reference:'SECRET-PROOF'}])}],items:[{id:'i',production_order_id:'o',sku:'A',name:'测试商品',planned_qty:10,produced_qty:10}],purchaseItems:[{purchase_order_id:'p',allocations_json:JSON.stringify([{site:'印尼',channel:'TikTok',qty:10}])}],notices:[],transport:[],legacy:[],audits:[]};}
 function notice(qty=10,extra={}){return {id:'n',notice_no:'FH-1',production_order_id:'o',factory_user_id:'factory',supply_user_id:'supply',created_at:t(8),approval_at:t(9),approval_status:'approved',status:'confirmed',packing_json:JSON.stringify({rows:[{itemId:'i',qty}],submittedAt:t(10),reviewedAt:t(11),shippedDate:'2026-11-10',submittedBy:'工厂甲',trackingNo:'SECRET-TRACKING'}),...extra};}
@@ -42,3 +46,60 @@ test('全员可看只读进度，真实SQL查询支持空月和活跃账号，�
 test('历史已完工但缺时间时保持完成状态，耗时不借用当前时间',()=>{const d=data();d.orders[0].started_at=null;d.orders[0].completed_at=null;d.orders[0].evidence_json='[]';const r=projectSupplyTimeline(d,t(20)).rows[0];assert.equal(r.stages[2].state,'done');assert.equal(r.stages[2].duration,null);assert.equal(r.stages[3].state,'done');assert.equal(r.stages[3].duration,null);assert.equal(r.current,'dispatch');});
 
 test('导出保留日期精度和共享阶段键，不把按日发货伪装成小时记录',()=>{const d=data();d.notices=[notice()];const rows=projectSupplyTimeline(d,t(20)).rows;rows[0].title='=危险公式';const csv=supplyTimelineCsv(rows);assert.equal(csv.split('\r\n').length,6);assert.ok(csv.includes('2026-11-10（按日）'));assert.ok(!csv.includes('2026/11/10 08:00'));assert.ok(csv.includes('approval:a'));assert.ok(csv.includes('\t=危险公式'));assert.ok(!csv.includes('SECRET'));assert.equal(supplyTimelineCsv([]).split('\r\n').length,1);});
+
+test('全站确认零需求后审批即结案，空白、缺载荷和待审不推断为零',async t=>{
+ const f=systemFixture();t.after(()=>f.sqlite.close());
+ const month='2026-09',read=async()=> (await readSupplyTimeline(f.db,f.users.sales,{month})).rows[0];
+ for(const scope of REQUIRED_MONTHLY_SCOPES)await svc.monthlySubmit({...f.users.indonesia,...scope},{...scope,month,zeroDemand:true,zeroReason:'本月库存充足无需采购'});
+ const {approvalId}=await (await svc.submitPlan(f.users.supply,{month})).json();
+ assert.equal((await read()).current,'approval');
+ await svc.decideApproval(f.users.admin,{approvalId,version:1,decision:'approve',comment:'确认本月无需备货'});
+ const r=await read();
+ assert.equal(r.current,'done');assert.equal(r.zeroDemand,true);assert.ok(r.end);assert.equal(r.end,r.stages[1].end);
+ assert.equal(r.scopes.length,REQUIRED_MONTHLY_SCOPES.length);
+ assert.deepEqual(r.stages.map(s=>s.state),['done','done','skipped','skipped','skipped']);
+ assert.ok(r.stages.slice(2).every(s=>s.duration===null));
+ assert.match(supplyTimelineCsv([r]),/零需求已结案/);
+ const d=data();d.orders=[];d.purchases=[];d.approvals[0].payload_json='{"items":[]}';d.submissions[0].total_qty=0;
+ assert.notEqual(projectSupplyTimeline(d).rows[0].current,'done');
+ d.submissions[0].zero_demand=1;d.approvals[0].payload_json='{}';
+ assert.notEqual(projectSupplyTimeline(d).rows[0].current,'done');
+});
+
+test('变更审批待办只到可审批人，核准后替换草稿，排产从本次核准起算，原单停止计时',async t=>{
+ const f=systemFixture();t.after(()=>f.sqlite.close());
+ const approvalId=seedMonthly(f),{admin,supply,sales}=f.users,month='2026-09',ctx={buildSeriesOrders:svc.buildSeriesOrders};
+ await svc.decideApproval(admin,{approvalId,version:1,decision:'approve',comment:'核准原始备货'});
+ const original=f.sqlite.prepare('SELECT id FROM series_production_orders').get();
+ const {id}=await managePlan(f.db,supply,{action:'planChangeSubmit',approvalId,version:2,reason:'按已核实需求追加',rows:[{sku:'BAG-A',site:'印尼',channel:'TikTok',qty:15}]},ctx);
+ const pending=async actor=>(await workspaceTasks(f.db,actor)).filter(task=>task.entity===id);
+ assert.deepEqual((await pending(admin)).map(r=>[r.tab,r.month]),[['monthly',month]]);
+ assert.deepEqual(await pending(supply),[]);
+ await managePlan(f.db,admin,{action:'planChangeDecide',changeId:id,version:1,reason:'核准修订后计划',decision:'approve',supplyUserId:supply.id},ctx);
+ assert.deepEqual(await pending(admin),[]);
+ const approved=f.sqlite.prepare('SELECT updated_at FROM plan_changes WHERE id=?').get(id);
+ const rows=(await readSupplyTimeline(f.db,sales,{month})).rows;
+ assert.equal(rows.length,1);assert.notEqual(rows[0].id,original.id);assert.equal(rows[0].plannedQty,15);
+ assert.equal(rows[0].source,'月度备货');assert.equal(rows[0].stages[1].key,'approval:'+approvalId);
+ assert.equal(rows[0].stages[2].start,approved.updated_at);assert.equal(rows[0].splits[0].id,'amendment');
+ assert.ok(!supplyTimelineCsv(rows).includes(original.id));
+ const again=await managePlan(f.db,admin,{action:'planChangeSubmit',approvalId,version:3,reason:'二次调整待另人审核',rows:[{sku:'BAG-A',site:'印尼',channel:'TikTok',qty:18}]},ctx);
+ assert.ok(!(await workspaceTasks(f.db,admin)).some(task=>task.entity===again.id));
+});
+
+test('老生产单按可执行动作登记完工，质检只分派有权限岗位，取消采购不再发待办',async t=>{
+ const f=systemFixture();t.after(()=>f.sqlite.close());
+ const approvalId=seedMonthly(f),factory={id:'factory-1',name:'工厂甲',role:'工厂'};
+ await svc.decideApproval(f.users.admin,{approvalId,version:1,decision:'approve',comment:'开始备货生产'});
+ const {id}=f.sqlite.prepare('SELECT id FROM series_production_orders').get();
+ const tasks=async actor=>(await workspaceTasks(f.db,actor)).filter(t=>t.entity===id&&t.tab==='fulfillment').map(t=>t.title);
+ f.sqlite.exec("UPDATE series_production_orders SET status='pending'");
+ assert.deepEqual(await tasks(factory),['登记生产完成']);
+ f.sqlite.exec("UPDATE series_production_orders SET status='completed',qc_status='pending'");
+ for(const a of [factory,f.users.admin,f.users.supply,f.users.finance]){
+  assert.equal((await tasks(a)).includes('确认生产质检'),hasPermission(a.role,'production.qc'));
+ }
+ f.sqlite.exec("UPDATE series_purchase_orders SET status='cancelled'");
+ assert.deepEqual(await tasks(f.users.supply),[]);
+ assert.deepEqual((await readSupplyTimeline(f.db,f.users.sales,{month:'2026-09'})).rows,[]);
+});

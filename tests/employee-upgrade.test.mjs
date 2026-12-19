@@ -21,6 +21,8 @@ test('常见岗位问题先核对台账或手册，切换到新问题时不沿�
   assert.ok(!assistantHome(users.admin,'overview').suggestions.some(g=>g.id==='performance-diagnosis'));
   for(const [actor,question,id] of [
     [users.admin,'从哪里给店铺下达销售目标？','targets'],
+    [users.admin,'我该怎么把本月的指标派给各位同事？','targets'],
+    [users.sales,'我想把几个款式的图和单价整理到同一份文件里，在哪操作？','id-quote-export'],
     [users.admin,'店铺归属为什么跟个人业绩对不上？','shop-performance'],
     [users.admin,'千易本次未返回是什么意思？','qy-stock-basis'],
     [users.admin,'归集申请编号找不到怎么办？','shop-collection'],

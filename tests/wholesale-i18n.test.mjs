@@ -109,6 +109,12 @@ test("所有线下表单和对账组件使用印尼语渲染，选项值保持�
   const render=(Component,props,language="id")=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language,setLanguage:()=>{}}},React.createElement(Component,props)));
   for(const name of ["CustomerForm","CreateOrder","OrderDetail","PendingOrderRevision","ShipmentForm","FinanceForm","ReturnForm"]){const html=render(ui[name],common);assert.ok(!/[\u3400-\u9fff]/.test(html),`${name} still contains Chinese UI text`);}
   assert.ok(!/[\u3400-\u9fff]/.test(render(ui.FinanceReconciliation,{report,exporting:false,download:()=>{}})));
+  const returned={...o,payable:300000,outstanding:0,invoiced:400000,refundDue:200000};
+  const refund=render(ui.FinanceForm,{...common,order:returned});
+  assert.match(refund,/value="refund" selected/);assert.match(refund,/value="200000"/);
+  const invoice=render(ui.FinanceForm,{...common,order:{...returned,refundDue:0}});
+  assert.match(invoice,/value="invoice_void" selected/);assert.match(invoice,/value="100000"/);
+  assert.doesNotMatch(invoice,/value="400000"/);
   const consignmentOrder={...o,sale_type:"consignment",consignmentSales:[]};
   for(const name of ["ConsignmentPanel","ReturnForm"]){const html=render(ui[name],{...common,order:consignmentOrder,editable:true});assert.ok(!/[\u3400-\u9fff]/.test(html),name+" contains Chinese");}
   const financeDetail=render(ui.OrderDetail,{...common,order:{...o,status:"pending",sale_type:"cash"},data:{...data,actor:{id:"finance1",role:"财务"}}});assert.ok(financeDetail.includes("Persetujuan keuangan"));assert.ok(financeDetail.includes("Setujui"));

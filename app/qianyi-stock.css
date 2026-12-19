@@ -2,7 +2,7 @@
 .qys .qys-heading, .qys .qys-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin:16px 0; }
 .qys small { display:block; color:#536c69; font-size:12px; line-height:1.6; margin-top:4px; }
 .qys-heading label { display:flex; align-items:center; gap:6px; font-size:13px; }
-.qys .qys-warn { background:#fff6e7; color:#814f0c; border-radius:10px; padding:10px 14px; font-size:14px; }
+.qy-panel .qys-warn { background:#fff6e7; color:#814f0c; border-radius:10px; padding:10px 14px; font-size:14px; }
 .qys-toolbar { scroll-margin-top:150px; }
 .qys-toolbar > div { display:flex; flex-wrap:wrap; gap:4px 10px; }
 .qys-toolbar > div button,.qys .qys-link { color:#526865; font-size:13px; background:transparent; box-shadow:none; padding:9px 3px; border:0; border-bottom:2px solid transparent; border-radius:0; cursor:pointer; }

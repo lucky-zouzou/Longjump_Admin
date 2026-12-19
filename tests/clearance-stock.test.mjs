@@ -61,5 +61,30 @@ test('stock ledger missing or wrong is exposed per batch without writing a compe
  const r=await f.item(id);assert.equal(r.progress.stockMatched,false);assert.equal(r.progress.batches[0].matched,false);assert.equal(r.progress.knownRemaining,null);assert.equal(r.progress.completionPct,null);assert(r.alerts.some(s=>s.includes('扣库流水')));assert.equal(f.stockQty(),7);
 });
 test('concurrent duplicate import cannot double count clearance or stock',async t=>{const f=setup(t),id=f.plan(),p=payload();const results=await race(f,()=>svc.salesImport(f.users.indonesia,p),()=>svc.salesImport(f.users.indonesia,p));assert.equal(results.filter(r=>r.ok).length,1);const r=await f.item(id);assert.equal(r.progress.qty,3);assert.equal(r.stock.available,7);assert(r.progress.stockMatched);});
-test('daily export preserves missing as blank and includes batch IDs, reversal and stock values',async t=>{const f=setup(t),id=f.plan();await svc.salesImport(f.users.indonesia,payload());const data=await f.read(),sheets=clearanceExport(data),daily=sheets.find(s=>s.name==='每日销量扣库核对'),sources=sheets.find(s=>s.name==='销售扣库批次凭据');assert.equal(daily.rows[1][4],3);assert.equal(daily.rows[2][4],null);assert.equal(sources.rows[1][4],data.items[0].progress.batches[0].id);assert.equal(sheets.find(s=>s.name==='销售与库存联动').rows[1][10],7);});
+test('daily export preserves missing as blank and includes batch IDs, reversal and stock values',async t=>{const f=setup(t);f.plan();await svc.salesImport(f.users.indonesia,payload());const data=await f.read(),sheets=clearanceExport(data),daily=sheets.find(s=>s.name==='每日销量扣库核对'),sources=sheets.find(s=>s.name==='销售扣库批次凭据');assert.equal(daily.rows[1][4],3);assert.equal(daily.rows[2][4],null);assert.equal(sources.rows[1][4],data.items[0].progress.batches[0].id);assert.equal(sheets.find(s=>s.name==='销售与库存联动').rows[1][10],7);});
 test('read rejects a concurrent sales/stock revision instead of returning a mixed snapshot',async t=>{const f=setup(t);f.plan();const prepare=f.db.prepare;let reads=0;f.db.prepare=sql=>{if(sql==='SELECT * FROM inventory_balances'&&++reads===1)f.sqlite.prepare("UPDATE inventory_balances SET qty=qty+1 WHERE site='印尼' AND channel='TikTok' AND sku='BAG-A'").run();return prepare(sql);};await assert.rejects(f.read(),e=>e.status===409);});
+
+test('ERP sales advance clearance without local deduction. A second local deduction is flagged even after reversal',async t=>{
+ const f=setup(t),id=f.plan(),s=f.sqlite;
+ s.exec(`INSERT INTO sales_imports(id,import_key,site,channel,business_date,row_count,total_qty,report_kind,actor_id,created_at,inventory_effect)
+  VALUES('external','QIANYI:test','印尼','TikTok','2026-11-03',1,3,'complete','admin-1','2026-11-04','external');
+  INSERT INTO sales_records(id,import_id,site,channel,business_date,sku,qty,currency,reported_amount,actor_id,created_at)
+  VALUES('erp-row','external','印尼','TikTok','2026-11-03','BAG-A',3,'IDR',300,'admin-1','2026-11-04');`);
+ const r=await f.item(id);
+ assert.equal(r.progress.stockMatched,true);
+ assert.equal(r.progress.externalQty,3);
+ assert.equal(r.progress.netDeductedQty,0);
+ assert.equal(r.progress.knownRemaining,5);
+ assert.equal(f.stockQty(),10);
+ const sheets=clearanceExport(await f.read());
+ assert.match(sheets.find(x=>x.name==='销售扣库批次凭据').rows[1].at(-1),/千易接管/);
+ s.exec("UPDATE sales_imports SET reversed_at='2026-11-04' WHERE id='external'");
+ assert.equal((await f.item(id)).progress.stockMatched,false);
+ s.exec("UPDATE sales_records SET reversed_at='2026-11-04' WHERE import_id='external'");
+ const corrected=(await f.item(id)).progress;
+ assert.equal(corrected.stockMatched,true);
+ assert.equal(corrected.externalQty,0);
+ s.exec(`INSERT INTO inventory_movements(id,site,channel,sku,name,movement_type,qty_delta,balance_after,reference_type,reference_id,note,actor_id,created_at)
+  VALUES('err','印尼','TikTok','BAG-A','A','销售导入',-3,7,'销售导入','external','','admin-1','2026-11-04')`);
+ assert.equal((await f.item(id)).progress.stockMatched,false);
+});

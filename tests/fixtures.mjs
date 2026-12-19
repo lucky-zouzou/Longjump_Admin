@@ -1,15 +1,18 @@
-import test from "node:test";
-import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync,readFileSync } from "node:fs";
-import { allocateAverage,canWholesale,indonesiaDate,mutateWholesale,readWholesale,wholesaleTasks,wholesaleSalesSummary } from "../lib/wholesale.mjs";
-import { countStatements,reversalStatements } from "../lib/inventory-guard.mjs";
-import { loadWholesaleExportSnapshot } from "../lib/wholesale-export.mjs";
-import { wholesaleExportSheets } from "../lib/wholesale-finance.mjs";
+import { indonesiaDate,mutateWholesale } from "../lib/wholesale.mjs";
 
+// Migrate once per test worker. Only the empty schema and migration seeds are
+// reused. Each test still gets a separate in-memory database and transactions.
+// Older Node 24 builds without SQLite serialization run the full migrations.
+let migratedSchema;
 export function fixture({catalogPrices=true,workflowVersion=1}={}){
   const sqlite=new DatabaseSync(":memory:");sqlite.exec("PRAGMA foreign_keys=ON");
-  for(const file of readdirSync(new URL("../drizzle/",import.meta.url)).filter(f=>f.endsWith(".sql")).sort())sqlite.exec(readFileSync(new URL(`../drizzle/${file}`,import.meta.url),"utf8"));
+  if(migratedSchema)sqlite.deserialize(migratedSchema);
+  else{
+    for(const file of readdirSync(new URL("../drizzle/",import.meta.url)).filter(f=>f.endsWith(".sql")).sort())sqlite.exec(readFileSync(new URL(`../drizzle/${file}`,import.meta.url),"utf8"));
+    if(typeof sqlite.serialize==='function'&&typeof sqlite.deserialize==='function')migratedSchema=sqlite.serialize();
+  }
   class Statement{constructor(sql,args=[]){this.sql=sql;this.args=args;}bind(...args){return new Statement(this.sql,args);}async first(){return sqlite.prepare(this.sql).get(...this.args)??null;}async all(){return {results:sqlite.prepare(this.sql).all(...this.args),success:true,meta:{}};}async run(){const r=sqlite.prepare(this.sql).run(...this.args);return {success:true,meta:{changes:Number(r.changes)}};}}
   const db={prepare:sql=>new Statement(sql),batch:async statements=>{sqlite.exec("BEGIN IMMEDIATE");try{const result=[];for(const s of statements)result.push(await (/^\s*SELECT/i.test(s.sql)?s.all():s.run()));sqlite.exec("COMMIT");return result;}catch(error){sqlite.exec("ROLLBACK");throw error;}}};
   const users={sales:{id:"sales-1",role:"销售",name:"印尼销售甲",site:"印尼"},sales2:{id:"sales-2",role:"销售",name:"印尼销售乙",site:"印尼"},admin:{id:"admin-1",role:"管理员",name:"管理员"},supply:{id:"supply-1",role:"供应链",name:"供应链甲"},supply2:{id:"supply-2",role:"供应链",name:"供应链乙"},finance:{id:"finance-1",role:"财务",name:"财务"},malaysia:{id:"my-ops",role:"运营",name:"马来运营",site:"马来西亚",channel:"TikTok"},indonesia:{id:"id-ops",role:"运营",name:"印尼运营",site:"印尼",channel:"TikTok"}};

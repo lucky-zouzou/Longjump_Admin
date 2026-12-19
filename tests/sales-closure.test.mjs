@@ -201,6 +201,25 @@ test('已归属但未设目标也有个人业绩；真实店名、原单、双�
  assert.equal(held.total.qty,2);assert.equal(held.total.achievement,null);assert.equal(held.total.revenueGap,null);
  assert.equal(held.rows[0].reviews[0].pendingQty,9);
 });
+test('同一千易日报影响两店只计一批，保留两店复核提示和目标暂停，核准后恢复',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());const {admin,malaysia,finance}=f.users;
+ for(const id of ['1','2']){
+  assignShop(f,id,malaysia);
+  await saveSalesTarget(f.db,admin,shopGoal(id,malaysia));
+ }
+ const state=await f.revise(9),company=await f.targets(admin),mine=await f.targets(malaysia);
+ assert.equal(company.total.reviewDays,1);
+ for(const s of [company.shopSummary,company.shopSites[0],company.shopGroups[0],company.people[0],mine.total]){
+  assert.equal(s.reviewDays,1);assert.equal(s.achievement,null);
+ }
+ assert.deepEqual(company.shopDifferences,[]);
+ assert.equal(mine.shopDifferences,undefined);
+ assert.deepEqual(mine.rows.map(s=>[s.reviews.length,s.reviews[0].pendingQty,s.achievement]),[[1,9,null],[1,7,null]]);
+ f.svc.dailyReview(finance,f.request(state));
+ const after=await f.targets(admin);
+ assert.equal(after.shopSummary.reviewDays,0);assert.equal(after.shopSummary.achievement,1.6);
+ assert.deepEqual(after.shopDifferences,[]);
+});
 test('一人两店按指标计算目标，批量保存整批成功或回滚，站点目标不与分店叠加',async t=>{
  const f=await prepare();t.after(()=>f.sqlite.close());const {admin,malaysia}=f.users;
  assignShop(f,'1',malaysia);assignShop(f,'2',malaysia);

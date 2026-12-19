@@ -6,6 +6,7 @@ import {zeroSalesCandidateExport} from '../lib/clearance-zero-export.mjs';
 import {mutateClearance,readClearance} from '../lib/clearance.mjs';
 import {shiftDay} from '../lib/promotion-model.mjs';
 import {zeroSalesNotifications} from '../lib/zero-sales-notifications.mjs';
+import {readPromotions,campaignMetrics} from '../lib/promotions.mjs';
 import {zeroSalesAlert,zeroSalesAlertSite} from '../lib/zero-sales-alert-model.mjs';
 import {workspaceTasks} from '../lib/workspace-tasks.mjs';
 import {readWorkspaceRoute,workspaceUrl} from '../lib/workspace-model.mjs';
@@ -46,6 +47,15 @@ test('proposal transaction rejects a concurrent newly imported sale',async t=>{c
 test('legacy overlapping other-SKU sales invalidate zero-day completeness for this SKU',async t=>{const f=setup(t);f.zero();f.zero('印尼','Shopee');for(const tr of f.sqlite.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='sales_records'").all().filter(t=>t.sql.includes('sales_summary_overlap')))f.sqlite.exec('DROP TRIGGER '+tr.name);
  for(const i of [1,2]){const id='TEST-overlap-'+i;f.sqlite.prepare("INSERT INTO sales_imports(id,import_key,business_date,site,channel,row_count,total_qty,actor_id,created_at,report_kind) VALUES(?,?,'2026-11-03','印尼','TikTok',1,1,'id-ops','2026-11-03','partial')").run(id,id);f.sqlite.prepare("INSERT INTO sales_records(id,import_id,business_date,site,channel,sku,qty,currency,actor_id,created_at) VALUES(?,?,'2026-11-03','印尼','TikTok','BAG-B',1,'IDR','id-ops','2026-11-03')").run(id,id);}
  const r=await f.item();assert.equal(r.status,'pending');assert.equal(r.channels[0].coverage,29);assert.equal(r.channels[0].recentQty,null);assert.equal(r.channels[0].canApply,false);const d=await f.read(f.users.indonesia,now,{site:'印尼',channel:'TikTok',sku:'BAG-A'});assert.equal(d.progress.daily.find(d=>d.date==='2026-11-03').status,'overlap');
+ const alerts=await zeroSalesNotifications(f.db,f.users.indonesia,now);
+ assert.equal(alerts[0].alert.total,1);
+ assert.equal(alerts[0].alert.pending,1);
+ assert.equal(alerts[0].alert.confirmed,0);
+ const promo=await readPromotions(f.db,f.users.indonesia,now);
+ assert.equal(promo.alerts.find(r=>r.sku==='BAG-A').coverage,29);
+ const scope={site:'印尼',channel:'TikTok',sku:'BAG-A',data:{start:'2026-11-03',stop:{date:'2026-11-03'},end:'2026-11-03',price:1,original:2,qty:5,budget:10}};
+ assert.equal((await campaignMetrics(f.db,scope,now)).coverage,0);
+ assert.equal((await campaignMetrics(f.db,{...scope,channel:'Shopee'},now)).coverage,1);
 });
 
 function notificationsFixture(t){const f=setup(t);f.sqlite.exec('UPDATE inventory_balances SET qty=0');f.stock('BAG-A',10,10);return f;}
