@@ -79,3 +79,14 @@
   .wh-catalog .wh-stock-table td.wh-catalog-available:before{margin:0;font-size:13px}
   .wh-catalog-row-actions .btn{white-space:normal;overflow-wrap:anywhere;min-width:0}
 }
+.wh-fx-control { min-width:0; padding:16px 20px; background:#fff; border:1px solid #dbe6e0; border-radius:14px }
+.wh-fx-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+.wh-fx-summary strong { color:#175d51; font-size:19px; font-variant-numeric:tabular-nums }
+.wh-fx-summary span { display:inline-block; font-size:13px; margin-inline-start:14px }
+.wh-fx-summary small,.wh-fx-preview-line small { display:block; font-size:12px; color:#526c65; margin-top:5px; line-height:1.6 }
+.wh-fx-summary a { color:inherit; text-decoration:underline; text-underline-offset:3px }
+.wh-fx-control details.wh-fx-bulk { margin-top:14px; padding-top:12px; border-top:1px solid #e2eae7 }
+.wh-fx-inputs { margin:18px 0 10px }
+.wh-fx-preview-line { display:grid; justify-items:start; gap:5px; background:#eff8f4; padding:14px 16px; border-radius:10px; font-size:13px; margin-bottom:16px }
+.wh-fx-preview-line strong { color:#165949; font-size:18px; font-variant-numeric:tabular-nums }
+@media(max-width:760px){.wh-fx-summary span{display:block;margin:6px 0 0}.wh-fx-control{padding:14px}.wh-fx-preview-line strong{font-size:16px}}

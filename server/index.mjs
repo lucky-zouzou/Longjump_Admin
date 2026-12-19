@@ -6,6 +6,7 @@ import {createConnectionsHandler} from './connections-http.mjs';
 import {scheduleAgentPilot} from './agent-pilot-monitor.mjs';
 import {createRequestMetrics} from './request-metrics.mjs';
 import {startWholesaleReservationMonitor} from './wholesale-reservation-monitor.mjs';
+import {startWholesaleFxMonitor} from './wholesale-fx-monitor.mjs';
 import {scheduleForecastMonitor} from './forecast-monitor.mjs';
 import {scheduleFeishuReminders} from './feishu-reminder-monitor.mjs';
 import {scheduleFeishuAttendance} from './feishu-attendance-monitor.mjs';
@@ -133,12 +134,13 @@ schedulePromotionMonitor(env.DB);
 scheduleBusinessActionMonitor(env.DB);
 scheduleForecastMonitor(env.DB);
 const wholesaleReservationMonitor=startWholesaleReservationMonitor(env.DB);
+const wholesaleFxMonitor=startWholesaleFxMonitor(env);
 const feishuMonitor=scheduleFeishuAttendance(env);
 const feishuReminderMonitor=scheduleFeishuReminders(env);
 const agentPilotMonitor=scheduleAgentPilot(env.DB);
 const executionMonitor=scheduleExecutionMonitor(env);
 const qianyiMonitor=scheduleQianyi(qianyiSync);
-server.on('close',()=>{wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
+server.on('close',()=>{wholesaleFxMonitor.stop();wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
 
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(()=>{db.close();process.exit(0)}));
 
