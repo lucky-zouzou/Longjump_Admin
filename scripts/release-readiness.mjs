@@ -27,6 +27,7 @@ try{
  const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
  requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql','0115_wholesale_return_proofs.sql','0116_campaign_stock_authority.sql');
  requiredMigrations.push('0117_wholesale_daily_fx.sql');
+ requiredMigrations.push('0118_finance_feeds.sql','0119_whatsapp.sql','0120_biteship.sql','0121_xendit.sql','0122_document_sources.sql');
  for(const name of requiredMigrations){
   if(!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name))throw Error('Missing release migration '+name);
  }
@@ -37,9 +38,14 @@ try{
  sql.prepare('SELECT shipment_key,bill_number,log_date FROM qianyi_outbound_refs LIMIT 1').get();
  sql.prepare('SELECT available FROM wholesale_offsite_balance LIMIT 1').get();
  sql.prepare('SELECT proof_key,proof_line FROM wholesale_returns INDEXED BY uq_wh_return_proof WHERE proof_key IS NOT NULL LIMIT 1').get();
+ // Resolve the integration views and tables without retrieving business rows or contacting providers.
+ const integrationSources=['finance_feed_entries','finance_feed_decisions','finance_feed_runs','finance_active_ads_bindings',
+  'whatsapp_events','biteship_bookings','biteship_events','biteship_deliveries','biteship_latest','biteship_progress',
+  'xendit_links','xendit_inbox','xendit_events','xendit_order_holds','document_sync_events'];
+ for(const source of integrationSources)sql.prepare('SELECT 1 FROM '+source+' LIMIT 0').get();
  const treasuryChecks=await treasuryClosureChecks(db);
  const closureRelease={migrations:requiredMigrations.length,treasuryChecksReadable:true,treasuryPending:treasuryChecks.length,physicalMirror:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_physical_stock GROUP BY state').all(),outboundMatches:sql.prepare('SELECT state,COUNT(*) rows FROM qianyi_outbound_matches GROUP BY state').all()};
- closureRelease.readable={websiteLeadQueues:true,outboundReferences:true,offsiteBalance:true};
+ closureRelease.readable={websiteLeadQueues:true,outboundReferences:true,offsiteBalance:true,integrationSources:integrationSources.length};
  // Existing IDR prices stay fixed until finance supplies each CNY base.
  // The provider may still be publishing this hour's data during deployment.
  const now=Date.now(),fx=await currentWholesaleFx(db,now);

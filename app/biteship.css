@@ -1,0 +1,19 @@
+.bs-logistics{display:grid;gap:16px;color:#24403c;line-height:1.6;min-width:0;overflow-wrap:anywhere}
+.bs-logistics>*{min-width:0}
+.bs-logistics h3,.bs-logistics h4,.bs-logistics p{margin:0}
+.bs-logistics h4{font-size:1.05rem}
+.bs-logistics p,.bs-logistics small,.bs-fill small{font-size:.89rem;color:#506b65}
+.bs-logistics a{color:#196655;text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.bs-logistics label{display:grid;gap:5px;min-width:0;font-size:.9rem}
+.bs-logistics input:not([type=checkbox],[type=radio]),.bs-logistics select{display:block;width:100%;min-height:42px;max-width:100%;border:1px solid #c6d8d3;border-radius:8px;padding:8px 12px;background:white;color:inherit;font:inherit;min-width:0}
+.bs-logistics input[type=checkbox],.bs-logistics input[type=radio]{width:18px;height:18px;flex:none;accent-color:#206656}
+.bs-logistics fieldset{display:grid;gap:14px;padding:0;border:0;margin:12px 0;min-width:0}
+.bs-logistics .btn{justify-self:start}
+.bs-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,176px),1fr));gap:12px;margin:8px 0}
+.bs-line,.bs-fill,.bs-logistics .bs-option{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.bs-line>label,.bs-line>h3,.bs-line>span,.bs-option span{flex:1 1 150px}
+.bs-line:has(label){align-items:flex-end}
+.bs-logistics .bs-option{padding:10px 0;cursor:pointer}
+.bs-history,.bs-logistics>section{display:grid;gap:7px;border-top:1px solid #dce7e3;padding-top:16px}
+.bs-logistics .bs-warn{color:#954915}
+@media(max-width:600px){.bs-logistics{gap:12px}.bs-fields{grid-template-columns:1fr 1fr}.bs-line>label{flex:1 1 100%}.bs-history small{font-size:12px}.bs-logistics .bs-option{gap:6px}}

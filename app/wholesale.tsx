@@ -11,6 +11,12 @@ import SkuLabel from './sku-label';
 import {validOrderDraft} from "../lib/workspace-model.mjs";
 import {useVisibleRefresh,useDirtyGuard,useLocalDraft} from "./workspace-hooks";
 import WholesaleCatalog from "./wholesale-catalog";
+import {DocumentReader} from './document-tools';
+import {Suspense,lazy} from 'react';
+const WhatsAppSales=lazy(()=>import('./whatsapp-sales'));
+const Biteship=lazy(()=>import('./biteship'));
+const BiteshipFill=lazy(()=>import('./biteship').then(m=>({default:m.BiteshipFill})));
+const Xendit=lazy(()=>import('./xendit'));
 import CustomerProfiles from "./wholesale-customer-profiles";
 import WebsiteLeads from "./website-leads";
 
@@ -77,6 +83,7 @@ export default function Wholesale(props:WholesaleProps){
 function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:WholesaleProps){
   const {t,language,fmt,money,stamp}=useWholesaleLanguage();
   const leadView=route.view==="leads";
+  const independent=leadView||route.view==='xendit'||route.view==='biteship';
   const leave=useDirtyGuard(false);
   const surface=useRef<HTMLDivElement>(null);
   useEffect(()=>{surface.current?.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>("input,select,textarea").forEach(field=>field.setCustomValidity(""));},[language]);
@@ -84,6 +91,14 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
   const clearValidation=(event:React.FormEvent<HTMLDivElement>)=>{const field=event.target as HTMLInputElement;if(typeof field.setCustomValidity==="function")field.setCustomValidity("");};
   const [month,updateMonth]=useState(route.month||today().slice(0,7)),[data,setData]=useState<Row|null>(null),[view,updateView]=useState(route.view||""),[selected,updateSelected]=useState(route.entity||""),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[loading,setLoading]=useState(true),[search,updateSearch]=useState(route.search||""),[status,updateStatus]=useState(route.status||"all"),[create,setCreate]=useState(false),[customerForm,setCustomerForm]=useState(false),[catalogSeed,setCatalogSeed]=useState<Row|null>(null);
   const [lastSync,setLastSync]=useState(""),[syncError,setSyncError]=useState(""),[openedOrder,setOpenedOrder]=useState<Row|null>(null);
+  const hasLedger=Boolean(data);
+  useEffect(()=>{
+    const current=surface.current?.querySelector<HTMLElement>('.wh-tabs > button[aria-selected="true"]');
+    const bar=current?.parentElement;
+    if(!bar||!current||bar.scrollWidth<=bar.clientWidth)return;
+    const viewport=bar.getBoundingClientRect(),tab=current.getBoundingClientRect();
+    if(tab.left<viewport.left||tab.right>viewport.right)bar.scrollLeft+=tab.left-viewport.left+(tab.width-viewport.width)/2;
+  },[view,hasLedger,language]);
   const setMonth=(month:string)=>{if(navigate({month},true))updateMonth(month);};
   const setView=(view:string)=>{if(navigate({view,entity:""}))updateView(view);};
   const setSelected=(entity:string)=>{if(navigate({entity}))updateSelected(entity);};
@@ -107,13 +122,13 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
   // Opening an order from that board already fetches a current ledger before navigation.
   const preloadedMonth=useRef("");
   useEffect(()=>{
-    if(!leadView){
+    if(!independent){
       if(preloadedMonth.current!==month)void load().catch(e=>setNotice(e.message));
       preloadedMonth.current="";
     }
     return()=>{sequence.current++;};
-  },[load,leadView,month]);
-  useVisibleRefresh(load,15000,!leadView&&!busy);
+  },[load,independent,month]);
+  useVisibleRefresh(load,15000,!independent&&!busy);
   const refreshDetail=async()=>{if(!leave())return;const fresh=await load();setOpenedOrder(fresh.orders.find((o:Row)=>o.id===selected)||null);};
   const mutate:Mutate=async(action,payload)=>{
     sequence.current++;setBusy(true);setNotice("");const key=JSON.stringify({action,...payload});if(retry.current?.key!==key)retry.current={key,id:crypto.randomUUID()};
@@ -125,20 +140,34 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
       try{const fresh=await load();if(["orderRevise","orderResubmit"].includes(action)){setSelected(result.id);setOpenedOrder(fresh.orders.find((o:Row)=>o.id===result.id)||null);setOrderFeedback({orderId:result.id,kind:"success",message});}else if(payload.orderId===selected)setOpenedOrder(fresh.orders.find((o:Row)=>o.id===selected)||null);await onChanged();}catch{const message="操作已保存，列表刷新暂时失败，请点击刷新核对。";setNotice(message);feedback("success",message);}return true;
     }catch(e){const message=e instanceof Error?e.message:"保存失败，请保留填写内容后重试";setNotice(message);feedback("error",message);return false;}finally{setBusy(false);}
   };
-  const actor=leadView?workspaceActor:data?.actor||workspaceActor;
+  const actor=independent?workspaceActor:data?.actor||workspaceActor;
   const canSeeLeads=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼")||actor.role==="运营"&&actor.site==="印尼";
-  const issueCount=leadView?undefined:data?.checks.issues.length;
+  const chat=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼");
+  const pay=canSeeLeads||actor.role==="财务"&&actor.financeMode!=="scoped";
+  const ship=pay||actor.role==="供应链"||actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch");
+  const issueCount=independent?undefined:data?.checks.issues.length;
   const tabs=<div className="wh-tabs" role="tablist" aria-label={t("线下批发视图")}>
     {[
       ["catalog","库存与批发报价"],
       ...(canSeeLeads?[["leads","网站询盘"]]:[]),
+      ...(chat?[["whatsapp","WhatsApp"]]:[]),
+      ...(pay?[["xendit","在线收款"]]:[]),
+      ...(ship?[["biteship","物流与取件"]]:[]),
       ...(["管理员","财务","供应链","销售"].includes(actor.role)?[["field","外勤与贡献"]]:[]),
       ["orders","全部订单"],["completed","完成订单"],["customers","客户档案"],
       ["dashboard","月度销售看板"],["finance","财务月度对账"],
       ["checks",t("业务检查")+(issueCount?" · "+issueCount:"")],
     ].map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""}
-      onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");setSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}
+      onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");updateSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}
   </div>;
+  if(route.view==="xendit"||route.view==="biteship"){
+    return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"}>
+      <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
+      <Suspense fallback={<p role="status">{t("正在读取批发订单…")}</p>}>
+        {route.view==="xendit"&&pay?<Xendit key={route.entity||'all'} orderId={route.entity||undefined}/>:route.view==="biteship"&&ship?<Biteship key={route.entity||'all'} month={month} orderId={route.entity||undefined}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
+      </Suspense>
+    </div>;
+  }
   if(leadView){
     const openOrder=async(entity:string,lead?:Row)=>{
       if(!leave())return;
@@ -154,7 +183,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     };
     return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
       {tabs}
-      {canSeeLeads?<WebsiteLeads actor={workspaceActor} onOrder={lead=>openOrder("",lead)} onOpenOrder={id=>openOrder(id)}/>:
+      {canSeeLeads?<WebsiteLeads initialId={route.entity||''} actor={workspaceActor} onOrder={lead=>openOrder("",lead)} onOpenOrder={id=>openOrder(id)}/>:
         <p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
     </div>;
   }
@@ -175,6 +204,9 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
       {label==="本月交付件数"&&<small>{t("仓库 {0} 件 · 直转 {1} 件",[fmt(d.warehouseQty),fmt(d.transferQty)])}</small>}</article>)}</div>
     </>}
     {view==="field"&&<FieldSales month={month}/> }
+    {view==="whatsapp"&&!create&&(chat?<Suspense fallback={<p role="status">{t("正在读取批发订单…")}</p>}>
+      <WhatsAppSales data={data} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true)}}/>
+    </Suspense>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>)}
     {view==="catalog"&&!create&&<WholesaleCatalog key={selected} initialSku={selected} data={data} busy={busy} mutate={mutate} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true);}}/>}
     {create&&<CreateOrder seed={catalogSeed} data={data} busy={busy} mutate={mutate} done={()=>setCreate(false)} newCustomer={()=>{setCustomerForm(true);setView("customers");setCreate(false);}}/>}
     {order&&data.orders.find((o:Row)=>o.id===order.id)?.version!==order.version&&<p className="notice warn" role="status">{t("此订单已有更新，填写内容已保留。请核对最新版本后再操作。")}<button className="btn" onClick={()=>void refreshDetail().catch(e=>setNotice(e.message))}>{t("读取最新订单")}</button></p>}
@@ -254,7 +286,14 @@ function CreateOrder({data,busy,mutate,done,newCustomer,seed}:{seed?:Row|null;da
   };
   const changed=items.filter(stale);
   const blocked=busy||!skuLimit||needsQuote.length>0||changed.length>0;
-  return <Panel title={t("销售出库申请")} action={<button className="btn" onClick={()=>{if(leave())done()}}>{t("关闭")}</button>}><form className="wh-form" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate("orderCreate",{...form,site:"印尼",items})){draft.clear();done();}}}>{seed?.websiteLeadId&&<div className="wh-catalog-seed"><p>{t("网站询盘")} {seed.externalId} · {t("请核对客户后带入，商品与报价需单独填写。")}</p><button type="button" className="btn" onClick={()=>setForm({...form,customerId:seed.customerId,websiteLeadId:seed.websiteLeadId,websiteInquiryId:seed.externalId})}>{t("带入询盘客户")}</button></div>}{form.websiteLeadId&&<p className="notice">{t("关联网站询盘")}: {form.websiteInquiryId} <button className="btn" type="button" onClick={()=>setForm({...form,websiteLeadId:"",websiteInquiryId:""})}>{t("解除关联")}</button></p>}{seed?.sku&&<div className="wh-catalog-seed"><p><SkuLabel sku={seed.sku}/> · {money(seed.unitPrice)} · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p><button type="button" className="btn" onClick={()=>draft.setValue(value=>({...value,form:{...value.form,customerId:seed.customerId||value.form.customerId,websiteLeadId:"",websiteInquiryId:""},items:[{sku:seed.sku,qty:String(seed.qty),unitPrice:String(seed.unitPrice),productColor:"",productSize:"",priceRequestId:seed.priceRequestId||"",priceVersion:seed.priceRequestId?undefined:seed.priceVersion}]}))}>{t("带入选定报价")}</button></div>}<p className={draft.error?"notice warn":"wh-copy"} role="status">{draft.error?t(draft.error):t("草稿已保存到本机，仅当前账号可恢复")+" · "+draft.saved}</p><div className="wh-grid"><Field label={t("客户")}><select required value={form.customerId} onChange={e=>setForm({...form,customerId:e.target.value,websiteLeadId:"",websiteInquiryId:""})}><option value="">{t("选择客户")}</option>{data.customers.filter((c:Row)=>data.actor.role==="管理员"||c.sales_user_id===data.actor.id).map((c:Row)=><option key={c.id} value={c.id}>{c.company_short_name||c.name} · {c.phone}</option>)}</select></Field><Field label={t("客户档案")}><button className="btn" type="button" onClick={()=>{if(leave())newCustomer()}}>{t("新增客户")}</button></Field><Field label={t("订单日期")}><input required type="date" max={today()} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field><Field label={t("业务类型")}><select required value={form.saleType} onChange={e=>setForm({...form,saleType:e.target.value,paymentTerms:e.target.value==="consignment"?"credit":"prepaid",settlementMode:e.target.value==="consignment"?"consignment":"prepaid"})}><option value="">{t("请选择业务类型")}</option>{Object.entries(SALE_TYPES).map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></Field><Field label={t("业务代码")}><input maxLength={40} value={form.businessCode} onChange={e=>setForm({...form,businessCode:e.target.value})} placeholder={t("可选，填写已约定的业务代码")}/></Field><Field label={t("结算方式")}><select value={form.settlementMode||"prepaid"} onChange={e=>setForm({...form,settlementMode:e.target.value,paymentTerms:e.target.value==="prepaid"?"prepaid":"credit",saleType:e.target.value==="consignment"?"consignment":form.saleType==="consignment"?"cash":form.saleType})}><option value="prepaid">{t("先款后货")}</option><option value="credit">{t("赊销")}</option><option value="consignment">{t("寄卖")}</option></select></Field><Field label={t("合同 / 确认依据")}><input value={form.contractReference||""} onChange={e=>setForm({...form,contractReference:e.target.value})}/></Field>{(form.settlementMode||"prepaid")!=="prepaid"&&<Field label={t("约定回款 / 对账日期")}><input required type="date" min={form.businessDate} value={form.dueDate} onChange={e=>setForm({...form,dueDate:e.target.value})}/></Field>}<Field label={t("客户是否需要开票")}><select value={String(form.invoiceRequired)} onChange={e=>setForm({...form,invoiceRequired:e.target.value==="true"})}><option value="false">{t("不需要")}</option><option value="true">{t("需要")}</option></select></Field></div>
+  return <Panel title={t("销售出库申请")} action={<button className="btn" onClick={()=>{if(leave())done()}}>{t("关闭")}</button>}><form className="wh-form" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate("orderCreate",{...form,site:"印尼",items})){draft.clear();done();}}}>{seed?.whatsappItems&&<div className="wh-catalog-seed"><p>WhatsApp · {seed.whatsappItems.length} SKU · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p>
+      <button type="button" className="btn" onClick={()=>{
+        if(!data.customers.some((c:Row)=>c.id===seed.customerId&&c.active&&(data.actor.role==="管理员"||c.sales_user_id===data.actor.id))||
+           seed.whatsappItems.some((line:DraftLine)=>{const price=catalog.get(line.sku)?.price;return price?.status!=="published"||price.version!==line.priceVersion||Number(line.unitPrice)!==price.standardPrice})){
+          window.alert(t("原报价已失效或客户不在当前范围，请重新报价"));return
+        }
+        draft.setValue(value=>({...value,form:{...value.form,customerId:seed.customerId,websiteLeadId:seed.websiteLeadId||"",websiteInquiryId:seed.websiteInquiryId||"",note:seed.note||""},items:seed.whatsappItems}));
+      }}>{t("带入 WhatsApp 报价并替换当前草稿明细")}</button></div>}{seed?.websiteLeadId&&!seed?.whatsappItems&&<div className="wh-catalog-seed"><p>{t("网站询盘")} {seed.externalId} · {t("请核对客户后带入，商品与报价需单独填写。")}</p><button type="button" className="btn" onClick={()=>setForm({...form,customerId:seed.customerId,websiteLeadId:seed.websiteLeadId,websiteInquiryId:seed.externalId})}>{t("带入询盘客户")}</button></div>}{form.websiteLeadId&&<p className="notice">{t("关联网站询盘")}: {form.websiteInquiryId} <button className="btn" type="button" onClick={()=>setForm({...form,websiteLeadId:"",websiteInquiryId:""})}>{t("解除关联")}</button></p>}{seed?.sku&&<div className="wh-catalog-seed"><p><SkuLabel sku={seed.sku}/> · {money(seed.unitPrice)} · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p><button type="button" className="btn" onClick={()=>draft.setValue(value=>({...value,form:{...value.form,customerId:seed.customerId||value.form.customerId,websiteLeadId:"",websiteInquiryId:""},items:[{sku:seed.sku,qty:String(seed.qty),unitPrice:String(seed.unitPrice),productColor:"",productSize:"",priceRequestId:seed.priceRequestId||"",priceVersion:seed.priceRequestId?undefined:seed.priceVersion}]}))}>{t("带入选定报价")}</button></div>}<p className={draft.error?"notice warn":"wh-copy"} role="status">{draft.error?t(draft.error):t("草稿已保存到本机，仅当前账号可恢复")+" · "+draft.saved}</p><div className="wh-grid"><Field label={t("客户")}><select required value={form.customerId} onChange={e=>setForm({...form,customerId:e.target.value,websiteLeadId:"",websiteInquiryId:""})}><option value="">{t("选择客户")}</option>{data.customers.filter((c:Row)=>data.actor.role==="管理员"||c.sales_user_id===data.actor.id).map((c:Row)=><option key={c.id} value={c.id}>{c.company_short_name||c.name} · {c.phone}</option>)}</select></Field><Field label={t("客户档案")}><button className="btn" type="button" onClick={()=>{if(leave())newCustomer()}}>{t("新增客户")}</button></Field><Field label={t("订单日期")}><input required type="date" max={today()} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field><Field label={t("业务类型")}><select required value={form.saleType} onChange={e=>setForm({...form,saleType:e.target.value,paymentTerms:e.target.value==="consignment"?"credit":"prepaid",settlementMode:e.target.value==="consignment"?"consignment":"prepaid"})}><option value="">{t("请选择业务类型")}</option>{Object.entries(SALE_TYPES).map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></Field><Field label={t("业务代码")}><input maxLength={40} value={form.businessCode} onChange={e=>setForm({...form,businessCode:e.target.value})} placeholder={t("可选，填写已约定的业务代码")}/></Field><Field label={t("结算方式")}><select value={form.settlementMode||"prepaid"} onChange={e=>setForm({...form,settlementMode:e.target.value,paymentTerms:e.target.value==="prepaid"?"prepaid":"credit",saleType:e.target.value==="consignment"?"consignment":form.saleType==="consignment"?"cash":form.saleType})}><option value="prepaid">{t("先款后货")}</option><option value="credit">{t("赊销")}</option><option value="consignment">{t("寄卖")}</option></select></Field><Field label={t("合同 / 确认依据")}><input value={form.contractReference||""} onChange={e=>setForm({...form,contractReference:e.target.value})}/></Field>{(form.settlementMode||"prepaid")!=="prepaid"&&<Field label={t("约定回款 / 对账日期")}><input required type="date" min={form.businessDate} value={form.dueDate} onChange={e=>setForm({...form,dueDate:e.target.value})}/></Field>}<Field label={t("客户是否需要开票")}><select value={String(form.invoiceRequired)} onChange={e=>setForm({...form,invoiceRequired:e.target.value==="true"})}><option value="false">{t("不需要")}</option><option value="true">{t("需要")}</option></select></Field></div>
     <TableImport kind="order" busy={busy} maxRows={skuLimit} templateRows={data.skus.map((s:Row)=>({sku:s.sku,qty:"",unitPrice:""}))} description="每个文件对应当前客户的一张出库申请，SKU数量以系统已建档数量为上限；同一SKU合并为一行，核对客户和账期后再提交审批。" onApply={rows=>{if(rows.length>skuLimit)throw Error(`每单SKU数量不能超过系统已建档的${skuLimit}个SKU`);for(const row of rows)if(!data.skus.some((s:Row)=>s.sku===row.sku))throw Error(`第${row._row}行：SKU ${row.sku} 未建档`);setItems(rows.map(row=>({sku:row.sku,qty:String(row.qty),unitPrice:String(row.unitPrice),productColor:String(row.productColor||""),productSize:String(row.productSize||""),priceRequestId:""})));return true;}}/>
     <div className="table-wrap"><table><thead><tr><th>{t("SKU / 商品")}</th><th>{t("件数")}</th><th>{t("成交单价 IDR")}</th><th>{t("金额")}</th><th>{t("两平台当前可用")}</th><th/></tr></thead><tbody>{items.map((r,i)=><tr key={i}><td><select aria-label={t("第{0}行SKU",[i+1])} required value={r.sku} onChange={e=>update(i,"sku",e.target.value)}><option value="">{t("选择 SKU")}</option>{data.skus.map((s:Row)=><option key={s.sku} value={s.sku} disabled={s.sku!==r.sku&&selectedSkus.has(s.sku)}>{s.sku} · {s.name}</option>)}</select><input aria-label={t("第{0}行颜色",[i+1])} placeholder={t("产品颜色（可选）")} maxLength={80} value={r.productColor} onChange={e=>update(i,"productColor",e.target.value)}/><input aria-label={t("第{0}行尺寸",[i+1])} placeholder={t("产品尺寸（可选）")} maxLength={80} value={r.productSize} onChange={e=>update(i,"productSize",e.target.value)}/></td><td><input aria-label={t("第{0}行数量",[i+1])} type="number" min="1" step="1" required value={r.qty} onChange={e=>update(i,"qty",e.target.value)}/></td><td><input aria-label={t("第{0}行单价",[i+1])} type="number" min="1" step="1" required value={r.unitPrice} onChange={e=>update(i,"unitPrice",e.target.value)}/></td><td>{money(Number(r.qty)*Number(r.unitPrice))}</td><td>{r.sku?(()=>{const p=catalog.get(r.sku);return <><strong>{p?.available==null?t("待核实"):fmt(p.available)}</strong>{p?.available!=null&&p.available<Number(r.qty)&&<small>{t("审批时可核对仓外退货。")}</small>}<small>{r.priceRequestId?t("使用客户特批价"):p?.price.status==="published"?t("最低报价")+" "+money(p.price.minimumPrice):t("待核价")}</small>{!r.priceRequestId&&(p?.price.status!=="published"||Number(r.unitPrice)<p.price.minimumPrice)&&<small className="wh-warning">{p?.price.status!=="published"?t("请在库存与批发报价申请特批价或联系财务核价"):t("需价格例外审核")}</small>}</>;})():"—"}</td><td>{items.length>1&&<button className="btn" type="button" onClick={()=>setItems(items.filter((_,n)=>n!==i))}>{t("移除")}</button>}</td></tr>)}</tbody></table></div><div className="wh-actions"><button type="button" className="btn" disabled={busy||items.length>=skuLimit} onClick={()=>setItems(current=>current.length<skuLimit?[...current,blankLine()]:current)}>＋ SKU</button><span role="status">{t("订单明细 {0} / {1} 行；同一 SKU 只需填写一行。",[items.length,skuLimit])}</span><strong>{t("订单商品金额")}{money(total)}</strong></div><Field label={t("销售备注及开票抬头资料")} wide><textarea value={form.note} onChange={e=>setForm({...form,note:e.target.value})} placeholder={t("收货要求、约定账期；需开票时填写抬头等资料")}/></Field><p className="wh-copy">{t("同一订单使用一种结算方式。供应链核对并预留库存后由销售确认客户意见；先款后货须财务确认实际到账，才能签发出库指令。")}</p>{needsQuote.length>0&&<p role="status" className="wh-warning">{needsQuote.map(r=>r.sku).join(" / ")} · {t("请在库存与批发报价申请特批价或联系财务核价")}</p>}
     {changed.length>0&&<div className="notice warn" role="alert">
@@ -295,6 +334,10 @@ export function OrderDetail({order:o,data,busy,mutate,close,refresh,notice,feedb
   return <Panel title={`${o.order_no} · ${t(orderStatusLabel(o))}`} action={<button className="btn" onClick={close}>{t("收起")}</button>}>
     <div className="wh-detail"><div><strong>{o.customer.company_short_name||o.customer.name}</strong>{Boolean(o.distributor_order)&&<p>{t("客户自助下单")}</p>}<p>{o.customer.contact} · {o.customer.phone}</p><p>{o.customer.city} · {o.customer.address}</p><p>{t("销售：")}{o.sales_name} {t("供应链：")}{o.supply_name||t("待分配")}</p></div><div><strong>{money(o.total_amount)}</strong><p>{t(o.workflow?.mode==="credit"?"账期销售":saleTypeLabel(o.sale_type))}</p><p>{o.sale_type==="consignment"?t("客户实际售出后结算"):o.payment_terms==="prepaid"?t("先款后货"):t("赊销，到期日 {0}",[o.due_date])}</p><p>{t("净回款")}{money(o.paid)} {t("合同待收")}{money(o.outstanding)} {t("待退款")}{money(o.refundDue)}</p><p>{t("确认销售额")}{money(o.financial.salesAmount)} {t("· 已出库待收")}{money(o.financial.receivable)}</p><p>{t("开票：")}{t(o.invoiceStatus)} {t("有效金额")}{money(o.invoiced)}</p>
       {invoiceExcess>0&&<p className="wh-warning">{t("待冲销")} {money(invoiceExcess)}</p>}</div></div>
+    {(active||o.status==='completed')&&<div className="wh-actions">
+      {active&&['销售','运营','财务','管理员'].includes(actor.role)&&<a className="btn" href={'/?'+new URLSearchParams({page:'wholesale',view:'xendit',entity:o.id})}>{t("在线收款")} ↗</a>}
+      <a className="btn" href={'/?'+new URLSearchParams({page:'wholesale',view:'biteship',entity:o.id,month:o.business_date?.slice(0,7)||''})}>{t("物流与取件")} ↗</a>
+    </div>}
     {!o.workflow&&active&&["管理员","财务","供应链"].includes(actor.role)&&<div className="wh-action-box"><h5>{t("下一步：通知仓库备货")}</h5><p>{t("导出未发余量，发送仓库安排备货。此单不作为付款或实际出库凭证。")}</p><button className="btn primary" disabled={busy||exporting} onClick={download}>{t("导出仓库备货单Excel")}</button></div>}
     {o.cancelled_amount>0&&<p className="wh-copy">{t("已取消未发商品金额")}{money(o.cancelled_amount)}{t("；剩余有效应收")}{money(o.payable)}。</p>}
     {o.note&&<p className="wh-copy">{t("销售备注：")}{o.note}</p>}{o.decision_note&&<p className="wh-copy">{t("审批 / 调整说明：")}{o.decision_note}</p>}
@@ -356,6 +399,11 @@ function ShipmentBatch({order:o,data,busy,mutate,refresh,notice,batch,transfer}:
     ...(transfer?{transfer:true}:{warehouse:form.warehouse,erpBillNumber:form.erpBillNumber,...shipmentWarehouse(data.outboundDirectory,form.warehouse,form.erpWarehouse)}),
     proofIds,items:batch.filter((i:Row)=>Number(quantities[i.id])>0).map((i:Row)=>({itemId:i.id,qty:Number(quantities[i.id])}))});}}><h5>{t(transfer?"仓外退货直转":"仓库实际发货登记")}</h5><p className="wh-copy">{t(o.workflow?"可分批发货；未发的 SKU 填 0。须有打包照片和物流单号；Lalamove 也须填写订单号。":"可分批发货；未发的 SKU 填 0。物流单号与出库照片／视频至少提供一种。上传凭证本身不会改变发货状态。")}</p>{o.payment_terms==="prepaid"&&o.outstanding>0&&<p className="wh-warning">{t("先款后货订单仍待收")}{money(o.outstanding)}{t("；财务确认前无法提交发货。")}</p>}{!transfer&&<TableImport kind="shipment" busy={busy||uploading} maxRows={batch.length} contextKey={`${o.id}:${o.version}`} templateRows={batch.map((i:Row)=>({itemId:i.id,sku:i.sku,qty:""}))} description="导入当前订单的实际发货数量；未出现在文件中的SKU不会发货。核对仓库、物流及实际交付后再确认扣库。" onApply={rows=>{const matched=matchImportItems(rows,batch);setQuantities(Object.fromEntries(matched.map((r:Row)=>[r.itemId,String(r.qty)])));return true;}}/>}<div className="wh-grid">{batch.map((i:Row)=><Field key={i.id} label={t("{0} · 剩余 {1} 件",[i.sku,i.remaining])}><input type="number" min="0" max={i.remaining} step="1" value={quantities[i.id]??""} onChange={e=>setQuantities({...quantities,[i.id]:e.target.value})}/></Field>)}{!transfer&&<Field label={t("实际发货仓库")}><DispatchWarehouseInput directory={data.outboundDirectory} value={form.warehouse} readOnly={!!o.workflow}
      onChange={warehouse=>setForm({...form,warehouse,erpWarehouse:data.outboundDirectory?.enabled?"":form.erpWarehouse})}/></Field>}
+    <Suspense fallback={null}><BiteshipFill orderId={o.id} transfer={!!transfer} onUse={(carrier,trackingNo,counts)=>{setForm({...form,carrier,trackingNo});setQuantities(counts)}}/></Suspense>
+    <DocumentReader kind="shipping" busy={busy} onApply={v=>{
+      if(!v.carrier&&!v.trackingNo)throw Error(t("请核对物流公司和运单号"));
+      setForm({...form,carrier:v.carrier||form.carrier,trackingNo:v.trackingNo||form.trackingNo});
+    }}/>
     {[["carrier","承运商 / 自提方式"],["trackingNo",o.workflow?"物流单号 / Lalamove 订单号":"物流单号（与出库影像二选一）"]].map(([key,label])=><Field key={key} label={label}><input required={!!o.workflow||key!=="trackingNo"} value={String(form[key as keyof typeof form])} onChange={e=>setForm({...form,[key]:e.target.value})}/></Field>)}
     {!transfer&&<OutboundFields directory={data.outboundDirectory} localName={form.warehouse} warehouse={form.erpWarehouse} bill={form.erpBillNumber} disabled={busy||uploading} onChange={(key,value)=>setForm({...form,[key]:value})}/>}
     <Field label={t(transfer?"实际交接日期":"实际出库日期")}><input required type="date" max={today()} min={minimumShipDate} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field></div>{!o.workflow&&<><div className="wh-upload"><Field label={t("出库照片或视频 · 每份不超过20MB")}><span className="wh-file-control"><span>{t("选择照片或视频")}</span><span className="wh-file-name">{file?.name||t("未选择文件")}</span><input type="file" aria-label={t("选择照片或视频")} accept="image/jpeg,image/png,image/webp,video/mp4,video/webm,video/quicktime" onChange={e=>setFile(e.target.files?.[0]||null)}/></span></Field><button type="button" className="btn" disabled={!file||uploading||busy} onClick={upload}>{uploading?t("上传中…"):t("上传凭证")}</button></div><div>{o.files.map((f:Row)=><label className="wh-check" key={f.id}><input type="checkbox" checked={proofIds.includes(f.id)} onChange={e=>setProofIds(e.target.checked?[...proofIds,f.id]:proofIds.filter(id=>id!==f.id))}/>{f.name}</label>)}</div></>}{o.workflow&&<div><p>{t("本批发货沿用已确认的打包照片，不能重复使用之前批次的凭据。")}</p>{(o.workflow.packProofs||[]).map((f:Row)=><a className="btn" key={f.id} href={workspaceResourceUrl(`/api/wholesale/files?id=${encodeURIComponent(f.id)}&lang=${language}`)} target="_blank" rel="noreferrer">{t("查看")}{f.name}</a>)}</div>}<label className="wh-check"><input type="checkbox" checked={form.handoverConfirmed} onChange={e=>setForm({...form,handoverConfirmed:e.target.checked})}/>{t(transfer?"已与保管人核实，本批退货已实际交付承运人或客户":"已与仓库核实，货物已实际交付承运人或客户，数量与本次登记一致")}</label><button className="btn primary" disabled={busy||uploading||!batch.some(i=>Number(quantities[i.id])>0)||!form.handoverConfirmed||(o.payment_terms==="prepaid"&&o.outstanding>0)}>{t(transfer?"确认直转交接":"确认本次发货并扣库存")}</button></form>;
@@ -451,6 +499,13 @@ function ReturnForm({order:o,busy,mutate}:{order:Row;busy:boolean;mutate:Mutate}
       <Field label={t("存放点")}><input required maxLength={160} value={location} onChange={e=>setLocation(e.target.value)}/></Field>
       <Field label={t("保管人")}><input required maxLength={100} value={custodian} onChange={e=>setCustodian(e.target.value)}/></Field>
     </div>}
+    <DocumentReader kind="returns" busy={busy} onApply={v=>{
+      if(v.customer&&![o.customer?.name,o.customer?.company_short_name,o.customer?.code].includes(v.customer))throw Error(t("客户与原单不符，请先核对"));
+      if(!v.sku||!v.qty||!v.proofRef)throw Error(t("请核对 SKU、数量和凭证编号"));
+      const r=matchReturn([{_row:1,sku:v.sku,qty:Number(v.qty),proofRef:v.proofRef,proofLine:v.proofLine||"1"}]);
+      setChecked(false);setForm({...form,itemId:r.itemId,qty:v.qty,businessDate:v.businessDate||form.businessDate,
+        proofRef:v.proofRef,proofLine:String(r.proofLine),reason:v.reason||"",receivedConfirmed:false,resellable:false,consignmentSoldQty:""});
+    }}/>
     <TableImport kind="returns" busy={busy} contextKey={`${o.id}:${o.version}:${offsite}`}
       description="每次导入一条退货明细。凭证行号默认 1，同一明细分批退货时按原凭证填写不同行号。"
       validate={matchReturn} onApply={rows=>{

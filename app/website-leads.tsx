@@ -43,6 +43,7 @@ async function json(response: Response) {
 }
 
 type LeadProps = {
+  initialId?: string;
   sourceMode?: 'applications' | 'website';
   actor: Row;
   onOrder: (lead: Row) => Promise<void>;
@@ -133,7 +134,7 @@ function CopyText({ value, label }: { value: string; label: string }) {
   );
 }
 
-export default function WebsiteLeads({ actor, onOrder, onOpenOrder, sourceMode = 'website' }: LeadProps) {
+export default function WebsiteLeads({ actor, onOrder, onOpenOrder, sourceMode = 'website', initialId = '' }: LeadProps) {
   const { language, stamp, setLanguage } = useWholesaleLanguage(),
     id = language === 'id',
     tr = (zh: string, indo: string) => (id ? indo : zh);
@@ -141,7 +142,7 @@ export default function WebsiteLeads({ actor, onOrder, onOpenOrder, sourceMode =
     admin = actor.role === '管理员';
   const source = applications ? applicationSource : 'website',
     states = applications ? applicationStates : stateNames;
-  const [filters, setFilters] = useState(initial),
+  const [filters, setFilters] = useState(() => ({ ...initial, id: initialId })),
     [query, setQuery] = useState(''),
     [composing, setComposing] = useState(false);
   const [data, setData] = useState<Row | null>(null),

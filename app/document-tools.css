@@ -1,0 +1,22 @@
+.doc-trigger.btn{align-self:center;justify-self:start;font-size:13px;min-height:38px}
+dialog.doc-reader{width:min(620px,94vw);max-height:min(88dvh,860px);padding:0;border:1px solid #ccdcd6;border-radius:18px;color:#183832;background:white;overscroll-behavior:contain;margin:auto;text-align:left;font-family:inherit}
+.doc-reader::backdrop{background:rgba(9,31,37,.4);backdrop-filter:blur(3px)}
+.doc-reader>header{display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;padding:14px 22px;background:white;border-bottom:1px solid #e0e9e5;z-index:1}
+.doc-reader h3{margin:0;font-size:19px}
+.doc-reader>header button{border:none;border-radius:50%;font-size:24px;line-height:1;color:#294840;background:#eef5f2;width:38px;height:38px;cursor:pointer}
+.doc-view,.doc-capture{display:grid;gap:15px;grid-template-columns:minmax(0,1fr)}
+.doc-view{padding:20px 22px 25px;font-size:14px}
+.doc-view p,.doc-storage span{font-size:13px;line-height:1.65;color:#536d66;margin:0;overflow-wrap:anywhere}
+.doc-view .doc-alert{color:#854311;background:#fff6e1;border-radius:9px;padding:10px 14px}
+.doc-reader .btn{justify-self:start}
+.doc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.doc-view label{display:grid;gap:7px;font-size:13px}
+.doc-view input:not([type=checkbox]),.doc-view textarea{display:block;min-width:0;width:100%;background:#fff;color:#243c39;box-sizing:border-box;border:1px solid #bdcfc9;border-radius:8px;font:inherit;font-size:15px;line-height:1.5;padding:9px 11px}
+.doc-view textarea{resize:vertical}
+.doc-view .doc-accept,.doc-storage,.doc-report{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.doc-view .doc-accept{flex-wrap:nowrap;cursor:pointer}
+.doc-accept input{width:19px;height:19px;flex-shrink:0;accent-color:#206857}
+.doc-capture img{display:block;max-height:320px;max-width:100%;object-fit:contain;margin:auto}
+.doc-report{justify-content:space-between;border-top:1px solid #e1eae7;padding-top:14px;overflow-wrap:anywhere}
+.doc-storage{margin:12px 0}
+@media(max-width:500px){.doc-grid{grid-template-columns:minmax(0,1fr)}.doc-view{padding:14px}.doc-reader>header{padding:10px 14px}.doc-reader .btn{width:100%}.doc-view input:not([type=checkbox]),.doc-view textarea{font-size:16px}}
