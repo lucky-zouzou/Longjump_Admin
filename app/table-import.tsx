@@ -1,4 +1,5 @@
 "use client";
+import {DrivePicker} from './document-tools';
 import SkuLabel from './sku-label';
 import {useWholesaleLanguage} from "./wholesale-language";
 import {useEffect,useId,useRef,useState} from 'react';
@@ -67,7 +68,7 @@ export default function TableImport({kind,busy=false,maxRows,defaults={},context
   };
   return <section className="table-import" aria-label={t("{0}导入",[t(schema.title)])}>
     <div className="import-heading"><div><strong>{t(schema.title)} · {t("Excel / CSV 导入")}</strong><p>{t(description||'下载模板填写，选择文件后预览；确认导入会替换当前表单明细，提交后才写入系统。')}</p></div><button className="btn" type="button" disabled={saving||loading} onClick={download}>{t("下载导入模板")}</button></div>
-    <div className="import-controls"><label htmlFor={inputId}>{t("选择导入文件")}<input id={inputId} type="file" accept=".xlsx,.xls,.csv" disabled={busy||loading||saving} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void readFile(f);}}/></label>{book&&book.SheetNames.length>1&&<label>{t("工作表")}<select value={sheet} disabled={saving||loading} onChange={e=>void changeSheet(e.target.value)}>{book.SheetNames.map(n=><option key={n}>{n}</option>)}</select></label>}{meta&&<span>{meta.fileName}</span>}</div>
+    <div className="import-controls"><DrivePicker key={String(kind)+contextKey} target={String(kind)} busy={busy||loading||saving} onFile={readFile}/><label htmlFor={inputId}>{t("选择导入文件")}<input id={inputId} type="file" accept=".xlsx,.xls,.csv" disabled={busy||loading||saving} onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void readFile(f);}}/></label>{book&&book.SheetNames.length>1&&<label>{t("工作表")}<select value={sheet} disabled={saving||loading} onChange={e=>void changeSheet(e.target.value)}>{book.SheetNames.map(n=><option key={n}>{n}</option>)}</select></label>}{meta&&<span>{meta.fileName}</span>}</div>
     {loading&&<p role="status">{t("正在解析文件…")}</p>}{message&&<p className="notice info" role="status">{t(message)}</p>}
     {errors.length>0&&<div className="notice warn" role="alert"><strong>{t("发现 {0} 行错误，整份文件暂不导入。",[errors.length])}</strong><ul>{errors.slice(0,10).map((e,i)=><li key={i}>{t("第{0}行：{1}",[e.row,t(e.message)])}</li>)}</ul><button className="btn" type="button" onClick={exportErrors}>{t("下载全部错误")}</button></div>}
     {warnings.length>0&&<div className="notice warn" role="alert"><strong>导入前请核对</strong><ul>{warnings.map(w=><li key={w.code}>{w.message}</li>)}</ul><label className="report-toggle"><input type="checkbox" checked={acknowledged===warningKey} onChange={e=>setAcknowledged(e.target.checked?warningKey:'')}/>我已核对以上金额、广告费与币种，确认按此数据导入</label></div>}

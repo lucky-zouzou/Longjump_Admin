@@ -11,6 +11,7 @@ import {saveGuideFeedback} from '../../../lib/employee-learning.mjs';
 import {recentKnowledge} from '../../../lib/employee-knowledge.mjs';
 import {answerWithKnowledge,assistantHome,maxGuideSteps} from '../../../lib/employee-assistant.mjs';
 import {validWholesaleSku} from '../../../lib/employee-wholesale.mjs';
+import {validBriefingContext} from '../../../lib/employee-briefing.mjs';
 
 import {currentHandbook,importHandbook} from '../../../lib/employee-handbook-store.mjs';
 
@@ -85,6 +86,7 @@ export async function POST(request:Request) {
       (input.decisionContext!==undefined&&!validDecisionContext(input.decisionContext))||
       (input.productionContext!==undefined&&!validProductionContext(input.productionContext))||
       (input.wholesaleSku!==undefined&&!validWholesaleSku(input.wholesaleSku))||
+      (input.briefingContext!==undefined&&!validBriefingContext(input.briefingContext))||
       (input.previousStep!==undefined&&(!Number.isInteger(input.previousStep)||input.previousStep<0||input.previousStep>maxGuideSteps))||
       (input.mode!==undefined&&!['auto','internal','public'].includes(input.mode))||
       (input.knowledgeId!==undefined&&(typeof input.knowledgeId!=='string'||!/^[0-9a-f]{64}$/.test(input.knowledgeId))))throw new HttpError(400,'无效的知识查询');

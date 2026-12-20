@@ -1,4 +1,5 @@
 "use client";
+import {DocumentReader} from './document-tools';
 import QianyiStockView from './qianyi-stock-view';
 import {OperatorWorkspaceProvider,OperatorWorkspaceSelect} from "./operator-workspaces";
 import {lazyWorkspace,WorkspaceBoundary,WorkspacePending} from "./workspace-boundary";
@@ -352,7 +353,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const openArea=(area:typeof activeArea)=>{const target=area.id===activeArea?.id&&activeEntry?activeEntry:area.entries[0];return setTab(target.page,{view:target.view});};
   const wake= wakeQuestion(navQuery);
   const openAssistant=(question="")=>{setMore(false);setNavQuery("");setAssistant({question,scope:actorScope(actor)});};
-  const startCollapsed=tab==="wholesale"&&route.view==="leads";
+  const startCollapsed=tab==="wholesale"&&["leads","whatsapp","biteship","xendit"].includes(route.view||"");
   const reminder=<LoginTaskReminder key={JSON.stringify([actorScope(actor),identity.loginVisit,tab,startCollapsed])} startCollapsed={startCollapsed}
     scope={actorScope(actor)} visit={identity.loginVisit} name={actor.name} allowed={roleNav} tasks={data.myTasks}
     ready={data.module===selectedTab && !data.tasksDeferred && !connectionError} failed={Boolean(connectionError)}
@@ -1026,6 +1027,14 @@ function TransportReceipt({leg,act,busy,close}:{leg:Row;act:Act;busy:boolean;clo
   const items=leg.items.filter((item:Row)=>Number(item.qty)>Number(item.received_qty||0)).map((item:Row)=>({...item,remaining:Number(item.qty)-Number(item.received_qty||0)}));
   const submit=async()=>{setError("");const result=await act("receiveTransportLeg",{legId:leg.id,version:leg.version,...form,items:items.filter((item:Row)=>Number(draft[item.id]?.qty)>0).map((item:Row)=>({id:item.id,receivedQty:Number(draft[item.id]?.qty),quarantineQty:Number(draft[item.id]?.quarantine||0)}))},"到仓已登记：合格品进入待上架，异常品进入隔离",setError);if(result)close();};
   return <div ref={target} style={{scrollMarginTop:90}}><Panel context title={`到仓登记 · ${leg.leg_no}`} desc={`${leg.site} · ${leg.channel} · ${leg.warehouse_name}`} action={<button type="button" className="btn" disabled={busy} onClick={close}>关闭</button>}>
+    <DocumentReader kind="receipt" busy={busy} hint="按到仓明细逐款识别，批次写入说明。提交前请核对实收、隔离数量和到仓凭证。" onApply={v=>{
+      if(!v.sku||!v.qty)throw Error("请核实 SKU 和实收数量");
+      const [r]=matchImportItems([{sku:v.sku,qty:Number(v.qty),_row:1}],items);
+      if(Number(draft[r.itemId]?.quarantine||0)>Number(v.qty))throw Error("隔离数量超过本次实收，请核实");
+      setDraft(prev=>({...prev,[r.itemId]:{qty:v.qty,quarantine:prev[r.itemId]?.quarantine||"0"}}));
+      const batch=v.batchNo&&v.sku+" 批次 "+v.batchNo;
+      setForm({...form,receiptNo:v.proofRef||form.receiptNo,note:batch&&!form.note.includes(batch)?[form.note,batch].filter(Boolean).join(" · "):form.note});
+    }}/>
     <TableImport kind="receipt" busy={busy} contextKey={leg.id} templateRows={items.map((item:Row)=>({itemId:item.id,sku:item.sku,qty:"",quarantineQty:0}))} description="导入当前目的地的实收和隔离数量；同SKU有多条明细时请保留明细编号。导入后核对单号及凭证再提交。" onApply={rows=>{const matched=matchImportItems(rows,items);setDraft(Object.fromEntries(matched.map((row:Row)=>[row.itemId,{qty:String(row.qty),quarantine:String(row.quarantineQty)}])));return true;}}/>
     <div className="form-grid"><Field label="到仓单号"><input value={form.receiptNo} onChange={e=>setForm({...form,receiptNo:e.target.value})}/></Field><Field label="到仓凭证"><input value={form.proofRef} onChange={e=>setForm({...form,proofRef:e.target.value})}/></Field><Field label="说明" span={2}><input value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></Field></div>
     <div className="table-wrap"><table><thead><tr><th>SKU</th><th>剩余可收</th><th>本次实收</th><th>其中隔离 / 破损</th></tr></thead><tbody>{items.map((item:Row)=><tr key={item.id}><td><SkuLabel sku={item.sku}/></td><td>{item.remaining}</td><td><input aria-label={`${item.sku}实收数量`} type="number" min="0" max={item.remaining} step="1" value={draft[item.id]?.qty||""} onChange={e=>setDraft({...draft,[item.id]:{qty:e.target.value,quarantine:draft[item.id]?.quarantine||"0"}})}/></td><td><input aria-label={`${item.sku}隔离数量`} type="number" min="0" max={draft[item.id]?.qty||0} step="1" value={draft[item.id]?.quarantine||"0"} onChange={e=>setDraft({...draft,[item.id]:{qty:draft[item.id]?.qty||"",quarantine:e.target.value}})}/></td></tr>)}</tbody></table></div>

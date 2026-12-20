@@ -8,15 +8,17 @@ import {assistantName,wakeQuestion} from '../lib/employee-wake.mjs';
 type Entry={id:string;title:string};
 type Topic={scope:'internal'|'public';key:string;title:string};
 type Mode='auto'|'internal'|'public';
-type Home={connection?:{provider:string;model:string;label:string;region:string;configured:boolean};edition?:string;revision?:string;role:string;intro:string;dailyGuide?:string;suggestions?:Entry[];guides:Entry[];recent:Topic[]};
+type Home={briefing?:{title:string;preview:string}|null;connection?:{provider:string;model:string;label:string;region:string;configured:boolean};edition?:string;revision?:string;role:string;intro:string;dailyGuide?:string;suggestions?:Entry[];guides:Entry[];recent:Topic[]};
 type Citation={start:number;end:number;url:string;title:string};
 type DecisionContext={month:string;channel:string;site:string;metric:string;order:string;selectedSites?:string[];aggregate?:boolean;byPlatform?:boolean;targetRanking?:boolean};
 type SalesContext={range:string;sites:string[];channel:string;compare:string;from?:string;to?:string};
 type PlanContext={site:string;channel:string;month:string};
 type ProductionContext={site:string;channel:string;sku:string};
-type Answer={wholesaleSku?:string;salesContext?:SalesContext;learnable?:boolean;personalMatch?:boolean;planContext?:PlanContext;brief?:{period:string;details:string[]};productionContext?:ProductionContext;decisionContext?:DecisionContext;ledger?:{page:string;label:string;view?:string;month?:string;entity?:string}|null;questions?:string[];topic?:Topic;saved?:boolean;verifiedAt?:string;citations?:Citation[];choices?:Entry[];step?:number;answer:string;notice:string;source:string;intent:string;guide:(Entry & {steps:string[];next:string;page:string;view?:string;bahasaSummary?:string})|null};
+type BriefItem={title:string;reason:string;owner:string;status:string;next:string;url:string};
+type BriefSection={topic:string;title:string;basis:string;total:number|null;note?:string;empty:string;items:BriefItem[];url:string};
+type Answer={briefingContext?:string[];briefing?:{sections:BriefSection[];at:string;focus:string};wholesaleSku?:string;salesContext?:SalesContext;learnable?:boolean;personalMatch?:boolean;planContext?:PlanContext;brief?:{period:string;details:string[]};productionContext?:ProductionContext;decisionContext?:DecisionContext;ledger?:{page:string;label:string;view?:string;month?:string;entity?:string}|null;questions?:string[];topic?:Topic;saved?:boolean;verifiedAt?:string;citations?:Citation[];choices?:Entry[];step?:number;answer:string;notice:string;source:string;intent:string;guide:(Entry & {steps:string[];next:string;page:string;view?:string;bahasaSummary?:string})|null};
 type Turn={id:string;question:string;reply:Answer;encouragement:string};
-type AskOptions={wholesaleSku?:string;salesContext?:SalesContext;planContext?:PlanContext;productionContext?:ProductionContext;decisionContext?:DecisionContext;previous?:string;previousStep?:number;guideId?:string;mode?:Mode;knowledgeId?:string};
+type AskOptions={briefingContext?:string[];wholesaleSku?:string;salesContext?:SalesContext;planContext?:PlanContext;productionContext?:ProductionContext;decisionContext?:DecisionContext;previous?:string;previousStep?:number;guideId?:string;mode?:Mode;knowledgeId?:string};
 const sources:Record<string,string>={'learned-guide':'学过的问法 · 岗位手册','ledger':'业务台账','conversation':'小品同学','unavailable':'小品同学','knowledge':'公司知识库','openai':'模型匹配 · 岗位手册','qwen':'千问匹配 · 岗位手册','public-data':'公开数据源','public-web':'公开网页检索','public-unavailable':'外部资料查询'};
 function currentStep(reply?:Answer){
   if(reply?.intent!=='step'||!reply.guide)return 0;
@@ -74,7 +76,7 @@ function starters(home:Home,page:string) {
 
 function followOptions(reply:Answer|undefined,mode:Mode,sku?:string):AskOptions {
   if(mode==='public')return {mode};
-  return {mode,salesContext:reply?.salesContext,planContext:reply?.planContext,decisionContext:reply?.decisionContext,
+  return {mode,briefingContext:reply?.briefingContext,salesContext:reply?.salesContext,planContext:reply?.planContext,decisionContext:reply?.decisionContext,
     productionContext:reply?.productionContext,previous:reply?.guide?.id||(reply?.ledger?.page==='suggestions'?'production-basis':undefined),
     previousStep:currentStep(reply),wholesaleSku:sku&&sku===reply?.wholesaleSku?sku:undefined};
 }
@@ -263,6 +265,12 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
           <p>{home.intro}</p>
           <span className="employee-breeze" aria-hidden="true"><i/><i/><i/></span>
         </div>
+        {home.briefing&&<button className="employee-digest-entry" disabled={busy}
+          onClick={()=>void submit('我的经营简报',{mode:'internal'})}>
+          <WorkspaceIcon name="business-actions"/>
+          <span><b>{home.briefing.title}</b><small>{home.briefing.preview}</small></span>
+          <WorkspaceIcon name="chevron"/>
+        </button>}
         <section className="employee-start">
           <h3>{pageTitle||'常用问题'} · {home.role}</h3>
           <div className="employee-shortcuts">{suggestions.slice(0,2).map(item=><button key={item.question} disabled={busy} onClick={()=>start(item)}>
@@ -302,7 +310,25 @@ export default function EmployeeAssistant({initialQuestion,page,pageTitle,close,
         {reply.guide?.bahasaSummary&&reply.intent==='steps'&&<details lang="id" className="employee-brief" open={!/\p{Script=Han}/u.test(question)}>
           <summary>Bahasa Indonesia</summary><p>{reply.guide.bahasaSummary}</p>
         </details>}
-        <CitedAnswer reply={reply}/>
+        {reply.briefing?<div className="employee-digest" data-focus={reply.briefing.focus}>
+          <small>本次查询于 {new Date(reply.briefing.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})} · 北京时间</small>
+          {reply.briefing.sections.map(s=><section key={s.topic}>
+            <h4>{s.title}{s.total!==null&&s.total>0&&<strong>{s.total} 项</strong>}
+              <a href={s.url} target="_blank" rel="noopener noreferrer">查看来源 ↗</a></h4>
+            <small>{s.basis}</small>
+            {s.empty&&<p role={s.total===null?'status':undefined}>{s.empty}</p>}
+            {s.items.map((r,i)=><div key={i} className="employee-digest-row">
+              <b>{r.title}</b><span>{r.status}</span>
+              <p>{r.reason}</p>
+              <small>跟进人 · {r.owner}</small>
+              <a className="employee-link" href={r.url} target="_blank" rel="noopener noreferrer">{r.next} ↗</a>
+            </div>)}
+            {s.note&&<small>{s.note}</small>}
+            {s.total!==null&&s.total>s.items.length&&(reply.briefing!.sections.length>1?
+              <button className="employee-link" disabled={busy} onClick={()=>follow('查看'+s.title,reply)}>展开更多 · 已列 {s.items.length} / {s.total} 项</button>:
+              <a className="employee-link" href={s.url} target="_blank" rel="noopener noreferrer">已列前 {s.items.length} 项，去台账查其余记录 ↗</a>)}
+          </section>)}
+        </div>:<CitedAnswer reply={reply}/>}
         {reply.ledger&&<button className="employee-link" onClick={()=>go(reply.ledger!.page,reply.ledger!.view,reply.ledger!.month,reply.ledger!.entity)}>{reply.ledger.label} →</button>}
         {!!reply.questions?.length&&<div className="employee-picks">{followQuestions(reply,question).map(q=><button key={q} disabled={busy} onClick={()=>follow(q,reply)}>{q}</button>)}</div>}
         {!!reply.choices?.length&&<div className="employee-picks">{reply.choices.map(g=><button key={g.id} disabled={busy} onClick={()=>openGuide(g)}>{guideQuestion(g.title)}</button>)}</div>}

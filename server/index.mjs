@@ -1,3 +1,5 @@
+import {startFeedMonitor} from './finance-feed-sync.mjs';
+import {handleWhatsAppWebhook} from '../lib/whatsapp-webhook.mjs';
 import {scheduleExecutionMonitor} from './execution-monitor.mjs';
 import {createQianyiSync,scheduleQianyi} from './qianyi-sync.mjs';
 import {createQianyiHandler} from './qianyi-http.mjs';
@@ -80,6 +82,18 @@ const server=http.createServer(async(req,res)=>{const started=performance.now();
   if(!await tryServeStatic(req,res,resolve('dist-node/client'),url.pathname,true,undefined,{'Cache-Control':'public, no-cache'})){res.writeHead(404);res.end();}
   return;
  }
+ if(['/api/integrations/xendit','/api/whatsapp/webhook','/api/biteship/webhook'].includes(url.pathname)){
+  // Only these provider-specific endpoints can bypass browser login. Each authenticates the provider itself.
+  if(req.method!=='POST'&&!(url.pathname==='/api/whatsapp/webhook'&&req.method==='GET')){res.writeHead(405);res.end();return}
+  if(Number(req.headers['content-length'])>2*1024*1024){res.writeHead(413);res.end();return}
+  const headers=new Headers();
+  for(const [name,value] of Object.entries(req.headers))if(value!=null&&!name.startsWith('oai-')&&!name.startsWith('x-local-')&&!['cookie','x-forwarded-host','x-forwarded-proto','transfer-encoding','connection'].includes(name))headers.set(name,Array.isArray(value)?value.join(','):value);
+  const request=new Request(url,{method:req.method,headers,...(req.method==='POST'?{body:Readable.toWeb(req),duplex:'half'}:{})});
+  const response=url.pathname==='/api/integrations/xendit'?await env.xendit.webhook(request):
+    url.pathname==='/api/whatsapp/webhook'?await handleWhatsAppWebhook(request,env):
+    typeof handler==='function'?await handler(request):await handler.fetch(request,env,{waitUntil:p=>p.catch(()=>{}),passThroughOnException(){}});
+  await sendWebResponse(response,req,res,true);return;
+ }
  if(url.pathname==='/api/integrations/website-inquiries'){
   const request=new Request(url,{method:req.method,headers:req.headers,...(req.method==='POST'?{body:Readable.toWeb(req),duplex:'half'}:{})});
   await sendWebResponse(await handleWebsiteInquiry(request,env.DB,process.env.LOONGJUMP_INQUIRY_SYNC_SECRET,process.env.LOONGJUMP_INQUIRY_SOURCE||'loongjump-website'),req,res,true);return;
@@ -134,13 +148,25 @@ schedulePromotionMonitor(env.DB);
 scheduleBusinessActionMonitor(env.DB);
 scheduleForecastMonitor(env.DB);
 const wholesaleReservationMonitor=startWholesaleReservationMonitor(env.DB);
+const feedMonitor=startFeedMonitor(env.financeFeeds);
+const xenditMonitor=env.xendit.start();
+function readMonitor(enabled,service,label){
+ if(!enabled)return;
+ const read=()=>Promise.resolve().then(()=>service.tick()).catch(()=>console.warn(label+' 定时读取失败'));
+ const first=setTimeout(read,60000),interval=setInterval(read,30*60000);
+ first.unref();interval.unref();
+ server.on('close',()=>{clearTimeout(first);clearInterval(interval)});
+}
+readMonitor(process.env.LOONGJUMP_DOCUMENTS_FILE,env.documents,'Google Drive');
+readMonitor(process.env.LOONGJUMP_BITESHIP_FILE,env.biteship,'Biteship');
+server.on('close',()=>xenditMonitor.stop());
 const wholesaleFxMonitor=startWholesaleFxMonitor(env);
 const feishuMonitor=scheduleFeishuAttendance(env);
 const feishuReminderMonitor=scheduleFeishuReminders(env);
 const agentPilotMonitor=scheduleAgentPilot(env.DB);
 const executionMonitor=scheduleExecutionMonitor(env);
 const qianyiMonitor=scheduleQianyi(qianyiSync);
-server.on('close',()=>{wholesaleFxMonitor.stop();wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
+server.on('close',()=>{feedMonitor.stop();wholesaleFxMonitor.stop();wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
 
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(()=>{db.close();process.exit(0)}));
 

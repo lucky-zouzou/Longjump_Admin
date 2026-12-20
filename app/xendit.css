@@ -1,0 +1,15 @@
+.xnd-panel { display:grid; gap:16px; min-width:0; color:var(--ink,#1c3e36); }
+.xnd-panel h3,.xnd-panel p { margin:0; }
+.xnd-panel header p,.xnd-panel small { color:#536e68; line-height:1.6; display:block; margin-top:5px; }
+.xnd-panel .xnd-note { color:#825018; background:#fff6e9; padding:12px 15px; border-radius:10px; }
+.xnd-tools,.xnd-confirm { display:flex; flex-wrap:wrap; align-items:center; gap:10px; min-width:0; }
+.xnd-tools button[aria-pressed] { border:0; border-radius:0; border-bottom:2px solid transparent; color:#506862; background:none; padding:10px 6px; cursor:pointer; }
+.xnd-tools button[aria-pressed=true] { color:#146e5d; border-color:currentColor; font-weight:650; }
+.xnd-tools input,.xnd-confirm input:not([type=checkbox]),.xnd-confirm select { min-width:0; flex:1 1 180px; max-width:100%; }
+.xnd-order { padding:17px 0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.76fr) minmax(0,1.48fr); gap:16px; border-top:1px solid #dae6e2; overflow-wrap:anywhere; }
+.xnd-order>div { min-width:0; }
+.xnd-order .xnd-tools { margin-top:10px; }
+.xnd-confirm { grid-column:1/-1; padding:14px; background:#f1f8f5; border-radius:10px; overflow-wrap:anywhere; }
+.xnd-confirm label { display:flex; flex:1 0 100%; align-items:center; gap:10px; }
+.xnd-confirm input[type=checkbox] { flex:none; width:18px; height:18px; }
+@media(max-width:880px) { .xnd-order { grid-template-columns:minmax(0,1fr); gap:8px; } .xnd-panel .btn { white-space:normal; } }

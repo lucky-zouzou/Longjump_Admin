@@ -39,7 +39,7 @@ test('菲律宾十一月从待批到排产，连续追问读取当天台账，�
   await svc.decideApproval(f.users.admin,{approvalId:id,version:1,decision:'approve',comment:'测试批准'});
   const mo=f.sqlite.prepare('SELECT * FROM series_production_orders').get();
   assert.match((await ask(f,'生产了多少？',pending.planContext)).answer,/完工 0 件/);
-  await svc.confirmPurchaseOrder(f.users.supply,{purchaseOrderId:mo.purchase_order_id,orderRef:'TEST-PO',expectedCompletionDate:localDay()});
+  await svc.confirmPurchaseOrder(f.users.supply,{purchaseOrderId:mo.purchase_order_id,orderRef:'TEST-PO',expectedCompletionDate:localDay(new Date(),'菲律宾')});
   const item=f.sqlite.prepare('SELECT id FROM series_production_order_items').get();
   f.sqlite.prepare("UPDATE series_production_orders SET status='in_production',progress_pct=90,promised_completion_date='2026-11-25' WHERE id=?").run(mo.id);
   const progress=await ask(f,'那什么时候可以到？',pending.planContext);assert.match(progress.answer,/粗估/);assert.match((await ask(f,'生产了多少？',pending.planContext)).answer,/完工 0 件/);
@@ -63,7 +63,7 @@ test('正常工作区入口只为已下发单排序，月度与工厂一致、�
   const mo=f.sqlite.prepare('SELECT * FROM series_production_orders').get();
   const snapshot=async(page,actor)=>{svc.setActor(actor);const r=await svc.GET(new Request('http://localhost/api/system?navigation=page&module='+page));assert.equal(r.status,200,JSON.stringify(await r.clone().json()));return r.json();};
   assert.equal((await snapshot('monthly',f.users.admin)).productionOrders[0].priority,undefined);
-  await svc.confirmPurchaseOrder(f.users.supply,{purchaseOrderId:mo.purchase_order_id,orderRef:'TEST-PO',expectedCompletionDate:localDay()});
+  await svc.confirmPurchaseOrder(f.users.supply,{purchaseOrderId:mo.purchase_order_id,orderRef:'TEST-PO',expectedCompletionDate:localDay(new Date(),'菲律宾')});
   const factory={role:'工厂',id:'factory-1'};
   assert.equal((await snapshot('fulfillment',factory)).productionOrders[0].priority.level,'verify');
   const today=localDay(new Date(),'菲律宾');f.stock('BAG-A',2,20,'菲律宾');

@@ -1,0 +1,29 @@
+.wa-sales,.wa-sales * { box-sizing:border-box; min-width:0; overflow-wrap:anywhere }
+.wa-sales header,.wa-inline { display:flex; align-items:center; gap:10px; flex-wrap:wrap; justify-content:space-between }
+.wa-sales p { font-size:14px; line-height:1.6; margin:6px 0 12px; color:#506a64; white-space:pre-line }
+.wa-sales [role=alert] { color:#a43a28 }
+.wa-sales [role=status],.wa-sales a,.wa-sales summary { color:#106955 }
+.wa-sales summary { padding-block:8px; cursor:pointer }
+.wa-layout { display:grid; grid-template-columns:minmax(218px,29%) 1fr; gap:24px; margin-top:16px }
+.wa-sales :is(select,textarea,input:not([type=checkbox])) { width:100%; margin:6px 0; padding:10px; border-radius:8px; color:#1e4037; border:1px solid #ccdcd6; background:white }
+.wa-sales label,.wa-sales form { display:block; margin-top:12px }
+.wa-sales .wa-inline { display:flex; margin:10px 0 }
+.wa-sales .wa-inline :is(input,select) { flex:1 1 148px; width:auto }
+.wa-contacts,.wa-timeline { overflow-y:auto; overscroll-behavior:contain }
+.wa-contacts { max-height:540px }
+.wa-contacts button { display:grid; text-align:left; width:100%; gap:5px; padding:14px 10px; border:0; border-bottom:1px solid #e8eeeb; background:transparent; cursor:pointer }
+.wa-contacts button[aria-pressed=true],.wa-preview { background:#eef7f2 }
+.wa-contacts strong,.wa-sales strong { color:#153930 }
+.wa-sales small { color:#5b726d }
+.wa-timeline { max-height:248px; margin:16px 0; border-block:1px solid #dce7e1 }
+.wa-event { padding:12px 0 }
+.wa-event+.wa-event { border-top:1px solid #edf2ef }
+.wa-preview { margin:16px 0; padding:16px; border-radius:10px }
+.wa-preview img { object-fit:contain; border-radius:5px }
+.wa-sales fieldset { border:0; margin:0; padding:0 }
+@media(max-width:840px) {
+ .wa-layout { grid-template-columns:1fr; gap:16px }
+ .wa-contacts { max-height:156px }
+ .wa-sales .btn { white-space:normal; max-width:100% }
+ .wa-sales select { text-overflow:ellipsis }
+}
