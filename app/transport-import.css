@@ -1,0 +1,101 @@
+.ti-import {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ti-import .ti-toolbar,
+.ti-import .ti-line,
+.ti-import .ti-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+}
+.ti-import .ti-toolbar {
+  justify-content: space-between;
+  margin: 10px 0;
+}
+.ti-import .ti-toolbar :where(h4,p,.transport-actions) { margin: 0; }
+.ti-import .ti-toolbar h4 { font-size: 19px; }
+.ti-import p { font-size: 14px; line-height: 1.65; }
+.ti-import .ti-tabs { gap: 0 20px; border-bottom: 1px solid var(--line,#d9e5e1); }
+.ti-import .ti-tabs button {
+  background: none;
+  color: var(--muted,#526960);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  min-height: 44px;
+  padding: 8px 0;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.ti-import .ti-tabs [aria-pressed=true] { color: #176450; border-color: currentColor; font-weight: 650; }
+.ti-import .ti-result,
+.ti-import .ti-request,
+.ti-import #offline-transport-review { scroll-margin-top: 108px; }
+.ti-import .ti-issues {
+  max-height: min(60vh,640px);
+  overflow: auto;
+  padding: 0 14px;
+  background: var(--card,#fff);
+  border-radius: 10px;
+}
+.ti-import .ti-issues article { padding: 16px 0; }
+.ti-import .ti-issues article+article,
+.ti-import .ti-orders .ti-line { border-top: 1px solid var(--line,#d9e5e1); }
+.ti-import .ti-toolbar [role=alert] { color: #963326; }
+.ti-import p.ti-reason { margin: 6px 0; color: #8a490e; }
+.ti-import .ti-reason a { color: #176450; margin-left: 12px; text-decoration: underline; }
+.ti-import .ti-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.ti-import .ti-fields label { min-width: 0; font-size: 13px; }
+.ti-import .ti-fields :where(input,select),
+.ti-import .transport-form-grid select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  background: var(--card,#fff);
+  border: 1px solid var(--line,#d9e5e1);
+  border-radius: 8px;
+  color: var(--ink,#1e3935);
+  font-size: 14px;
+  min-height: 42px;
+  box-sizing: border-box;
+}
+.ti-import .ti-fields :where(input,select) { margin: 5px 0; }
+.ti-import .ti-fields small,.ti-import .ti-line small { color: #176450; font-size: 12px; }
+.ti-import .ti-fields span small { margin-left: 8px; color: var(--muted,#526960); }
+.ti-import .ti-orders { margin: 14px 0; }
+.ti-import .ti-orders details,
+.ti-import .ti-request {
+  margin: 8px 0;
+  background: var(--card,#fff);
+  border: 1px solid var(--line,#d9e5e1);
+  border-radius: 10px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+.ti-import summary { padding: 14px 0; cursor: pointer; line-height: 1.7; }
+.ti-import summary span { margin-left: 14px; color: var(--muted,#526960); }
+.ti-import .ti-orders .ti-line { padding: 10px 0; }
+.ti-import .ti-orders .ti-line strong { margin-left: auto; }
+.ti-import .ti-orders .ti-line small { flex-basis: 100%; }
+.ti-import .transport-actions { align-items: center; }
+@media (max-width: 680px) {
+  .ti-import .ti-tabs { gap: 0 12px; }
+  .ti-import .ti-tabs button { font-size: 13px; }
+  .ti-import .ti-toolbar .transport-actions { width: 100%; }
+  .ti-import .ti-toolbar .btn,.ti-import .transport-actions .btn { white-space: normal; min-width: 110px; }
+  .ti-import summary span { display: block; margin-left: 0; }
+  .ti-import .ti-issues { max-height: none; }
+  .ti-import .ti-fields { grid-template-columns: minmax(0,1fr); }
+  .ti-import .ti-orders details,.ti-import .ti-request { padding: 0 10px; }
+  .ti-import .ti-orders .ti-line { gap: 8px; }
+  .ti-import .ti-line .sku-label { min-width: 0; max-width: 100%; }
+}

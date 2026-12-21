@@ -2,6 +2,7 @@ import {transportCapacityGuards} from "../../../lib/transport-capacity.mjs";
 import {salesShopScope,salesReadAccess,personalRecords,personalImports,shopDays} from "../../../lib/sales-shop-scope.mjs";
 import {currentInventory,planningInventory} from "../../../lib/qianyi-inventory-view.mjs";
 import {businessScopes,businessDailyScopes} from "../../../lib/business-directory.mjs";
+import {checkedTransportImport,listOfflineTransport,submitOfflineTransport,reviewOfflineTransport} from "../../../lib/transport-offline.mjs";
 import {previewTransportImport} from "../../../lib/transport-import.mjs";
 import {cancelTransportLeg} from "../../../lib/transport-cancel.mjs";
 import {stockProductionQty,stockReadyQty,productionStockStatements} from "../../../lib/factory-stock.mjs";
@@ -16,7 +17,7 @@ import {localDay} from "../../../lib/promotion-model.mjs";
 import {overlapMessage} from "../../../lib/sales-completeness.mjs";
 import {workspaceTasks} from "../../../lib/workspace-tasks.mjs";
 import {purchaseDocumentsForSubmission,FactoryDocumentError,keyOf} from "../../../lib/purchase-documents.mjs";
-import {packingTransportContext} from "../../../lib/factory-documents.mjs";
+import {packingTransportContext,mergedPackingTransportContext} from "../../../lib/factory-documents.mjs";
 import {cardSummaries} from "../../../lib/best-tracking-auto.mjs";
 import {moduleSnapshot,MODULE_FIELDS,mobileModules,hasIndependentLedger} from "../../../lib/workspace-model.mjs";
 import {readHistory,historyCsv,HistoryError} from "../../../lib/history-query.mjs";
@@ -242,7 +243,11 @@ export async function GET(request:Request) {
         LEFT JOIN users u ON u.id=r.creator_id LEFT JOIN users d ON d.id=r.decided_by
         WHERE (r.status='pending' OR r.id IN (SELECT id FROM inventory_count_requests ORDER BY created_at DESC LIMIT 300))
         ${actor.role==="运营"?"AND r.site=? AND r.channel=?":""} ORDER BY r.created_at DESC`,actor.role==="运营"?[actor.site,actor.channel]:[]) : all("SELECT * FROM inventory_count_requests WHERE 1=0"),
-      !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_batches WHERE status<>'completed' OR id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200) ORDER BY updated_at DESC") : all("SELECT * FROM transport_batches WHERE 1=0"),
+      !transport ? [] : canReadDomain(actor.role,"transport") ? all(`SELECT b.*${hasPermission(actor.role,"transport.create")?`,
+          r.shipped_date offlineShippedDate,r.packing_no offlinePackingNo,
+          (SELECT group_concat(n.packing_no,'、') FROM factory_dispatch_notices n WHERE n.transport_batch_id=b.id) packingNumbers
+          FROM transport_batches b LEFT JOIN offline_transport_requests r ON r.batch_id=b.id`:" FROM transport_batches b"}
+        WHERE b.status<>'completed' OR b.id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200) ORDER BY b.updated_at DESC`) : all("SELECT * FROM transport_batches WHERE 1=0"),
       !(transport||production) ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_batch_items WHERE batch_id IN (SELECT id FROM transport_batches WHERE status<>'completed' OR id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200)) ORDER BY updated_at DESC") : all("SELECT * FROM transport_batch_items WHERE 1=0"),
       !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT l.*,v.id void_id,v.kind void_kind,v.reason void_reason,v.discrepancy_reason void_discrepancy_reason,v.history_json void_history_json,v.actor_name void_actor_name,v.created_at void_created_at FROM transport_legs l LEFT JOIN transport_leg_voids v ON v.leg_id=l.id WHERE l.stage NOT IN ('on_shelf','voided') OR l.id IN (SELECT id FROM transport_legs ORDER BY updated_at DESC LIMIT 400) ORDER BY l.updated_at DESC") : all("SELECT * FROM transport_legs WHERE 1=0"),
       !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_leg_items WHERE leg_id IN (SELECT id FROM transport_legs WHERE stage NOT IN ('on_shelf','voided') OR id IN (SELECT id FROM transport_legs ORDER BY updated_at DESC LIMIT 400)) ORDER BY updated_at DESC") : all("SELECT * FROM transport_leg_items WHERE 1=0"),
@@ -380,7 +385,7 @@ export async function GET(request:Request) {
       const source=transportBatchItemById.get(item.batch_item_id)??{};
       const rows=transportLegItemsByLeg.get(item.leg_id)??[];
       const production=productionItemById.get(source.production_order_item_id),purchase=purchaseItemById.get(production?.purchase_order_item_id),order=purchaseById.get(purchase?.purchase_order_id),leg=transportLegRows.find(l=>l.id===item.leg_id);
-      rows.push({...item,writeoffRequest:holdReviews.get(item.id),quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
+      rows.push({...item,orderRef:hasPermission(actor.role,"transport.create")||actor.role==="海运"?order?.order_ref:undefined,writeoffRequest:holdReviews.get(item.id),quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
       transportLegItemsByLeg.set(item.leg_id,rows);
     }
     const roleVisibleTransportLegs=transportLegRows.filter((leg)=>{
@@ -604,6 +609,7 @@ export async function POST(request:Request) {
     const payload = await body(request);
     const action = cleanText(payload.action, 40);
     if(action === "checkPlanApproval") return await checkPlanApproval(actor,payload);
+    if(action === "listOfflineTransport") return Response.json(await listOfflineTransport(database(),actor));
     if(action === "transportVoidCandidates") return Response.json(await transportVoidCandidates(database(),actor,payload));
     await assertWritable(database());
     if (action === "bulkImport") return await bulkImport(actor,payload);
@@ -639,10 +645,15 @@ export async function POST(request:Request) {
     if (action === "createTransportBatch") return await createTransportBatch(actor,payload);
     if (action === "previewTransportImport") return Response.json(await previewTransportImport(database(),actor,payload));
     if (action === "importTransportBatch") {
-      const preview=await previewTransportImport(database(),actor,payload);
-      if(!preview.ok)throw new HttpError(409,preview.errors.map((e:AnyRow)=>`第${e.row}行：${e.message}`).join("；"));
-      if(preview.sourceKey!==payload.sourceKey)throw new HttpError(409,"订单数量或装箱状态已变化，请重新匹配文件");
-      return createTransportBatch(actor,{...payload,...preview.payload});
+      if(payload.mode!=null&&payload.mode!=="standard")throw new HttpError(409,"线下已发货请提交补录，管理员审核后才能生成批次");
+      const preview=await checkedTransportImport(database(),actor,"standard",payload.rows,payload.sourceKey);
+      const {batchNo,carrierName,billNo,containerNo,note}=payload;
+      return await createTransportBatch(actor,{batchNo,carrierName,billNo,containerNo,note,items:preview.payload.items},{notices:preview.payload.notices});
+    }
+    if (action === "submitOfflineTransport") return Response.json(await submitOfflineTransport(database(),actor,payload));
+    if (action === "reviewOfflineTransport") {
+      const result=await reviewOfflineTransport(database(),actor,payload,(fields:AnyRow,offline:AnyRow)=>createTransportBatch(actor,fields,{offline}));
+      return result instanceof Response ? result : Response.json(result);
     }
     if (action === "cancelTransportLeg") return Response.json(await cancelTransportLeg(database(),actor,payload));
     if (action === "voidTransportLeg") return Response.json(await voidTransportLeg(database(),actor,payload));
@@ -1225,13 +1236,15 @@ async function confirmProductionQc(actor:Actor,payload:AnyRow){
   return Response.json({ok:true,qcStatus});
 }
 
-async function createTransportBatch(actor:Actor,payload:AnyRow){
+// Only the server can provide approved history or re-resolved notice references.
+async function createTransportBatch(actor:Actor,payload:AnyRow,{offline,notices}:{offline?:AnyRow;notices?:AnyRow[]}={}){
   requireBusinessPermission(actor,"transport.create");
-  const packing=await packingTransportContext(database(),actor,payload);
+  const packing=offline?null:notices?.length?await mergedPackingTransportContext(database(),actor,notices):await packingTransportContext(database(),actor,payload);
   if(packing)payload={...payload,items:packing.items};
   const batchNo=cleanText(payload.batchNo,100).toUpperCase(),containerNo=cleanText(payload.containerNo,100).toUpperCase(),billNo=cleanText(payload.billNo,100).toUpperCase(),carrierName=cleanText(payload.carrierName,120),note=cleanText(payload.note,500);
   if(batchNo.length<3||!carrierName) throw new HttpError(400,"请填写运输主批次号和承运商");
   const db=database();
+  if(!offline&&await db.prepare("SELECT id FROM offline_transport_requests WHERE batch_no=? AND status='pending'").bind(batchNo).first()) throw new HttpError(409,"该主批次号已有待审的线下补录，请先核对补录记录");
   if(await db.prepare("SELECT id FROM transport_batches WHERE batch_no=?").bind(batchNo).first()) throw new HttpError(409,"该运输主批次号已经存在");
   const carrier=await db.prepare("SELECT * FROM business_partners WHERE type='carrier' AND name=? AND active=1").bind(carrierName).first<AnyRow>();
   if(!carrier?.assigned_user_id) throw new HttpError(409,"承运商未启用或尚未绑定海运账号");
@@ -1244,6 +1257,7 @@ async function createTransportBatch(actor:Actor,payload:AnyRow){
     const normalized=allocations.map((row:AnyRow)=>({site:cleanText(row.site,20),channel:cleanText(row.channel,20),warehouseId:cleanText(row.warehouseId,120),qty:int(row.qty)}));
     for(const row of normalized){validSiteChannel(row.site,row.channel);if(!row.warehouseId||!Number.isInteger(row.qty)||row.qty<=0)throw new HttpError(400,"目的地仓库和分配数量不能为空");}
     if(!allocationMatchesTotal(shippedQty,normalized)) throw new HttpError(409,"SKU发货数量与目的地分配合计不一致");
+    if(itemInputs.has(idValue))throw new HttpError(400,"同一生产明细不能重复提交，请合并数量和目的地");
     itemInputs.set(idValue,{shippedQty,allocations:normalized});
   }
   const placeholders=[...itemInputs.keys()].map(()=>"?").join(",");
@@ -1279,9 +1293,17 @@ async function createTransportBatch(actor:Actor,payload:AnyRow){
   }
   const batchId=makeId("transport"),timestamp=nowIso(),statements:ReturnType<ReturnType<typeof database>["prepare"]>[]=[];
   statements.push(...await transportCapacityGuards(db,actor,warehouseRows,incomingByWarehouse));
+  statements.push(guardStatement(db,actor,"核对批次与承运商",`NOT EXISTS(SELECT 1 FROM transport_batches WHERE batch_no=?)
+    AND NOT EXISTS(SELECT 1 FROM offline_transport_requests WHERE batch_no=? AND status='pending' AND id<>?)
+    AND EXISTS(SELECT 1 FROM business_partners WHERE type='carrier' AND name=? AND active=1 AND assigned_user_id=?)`,
+    [batchNo,batchNo,offline?.requestId||"",carrierName,carrier.assigned_user_id]));
+  if(offline)statements.push(...await offline.stock(timestamp));
+  const skuCount=new Set(sourceItems.map(row=>row.sku)).size;
   const totalQty=sourceItems.reduce((sum,row)=>sum+Number(itemInputs.get(row.id)!.shippedQty),0),seriesCount=new Set(sourceItems.map((row)=>row.series_name)).size;
-  statements.push(db.prepare("INSERT INTO transport_batches (id,batch_no,container_no,bill_no,carrier_name,status,total_shipped_qty,sku_count,series_count,creator_id,created_at,updated_at) VALUES (?,?,?,?,?,'booking',?,?,?,?,?,?)").bind(batchId,batchNo,containerNo,billNo,carrierName,totalQty,sourceItems.length,seriesCount,actor.id,timestamp,timestamp));
+  statements.push(db.prepare("INSERT INTO transport_batches (id,batch_no,container_no,bill_no,carrier_name,status,total_shipped_qty,sku_count,series_count,creator_id,created_at,updated_at) VALUES (?,?,?,?,?,'booking',?,?,?,?,?,?)").bind(batchId,batchNo,containerNo,billNo,carrierName,totalQty,skuCount,seriesCount,actor.id,timestamp,timestamp));
   if(packing)statements.push(...packing.statements(batchId,timestamp));
+  if(offline)statements.push(...await offline.statements(batchId,timestamp));
+  const initialEvidence=offline?[{kind:"offline_dispatch",stage:"offline_transport",shippedDate:offline.shippedDate,at:timestamp,by:actor.name}]:[];
   const legGroups=new Map<string,{site:string;channel:string;warehouse:AnyRow;items:Array<{batchItemId:string;sku:string;qty:number}>}>();
   for(const source of sourceItems){
     const input=itemInputs.get(source.id)!,batchItemId=makeId("transport_item");
@@ -1295,12 +1317,12 @@ async function createTransportBatch(actor:Actor,payload:AnyRow){
   let legIndex=0;
   for(const group of legGroups.values()){
     legIndex+=1;const legId=makeId("leg"),legNo=`${batchNo}-${String(legIndex).padStart(2,"0")}`,legQty=group.items.reduce((sum,row)=>sum+row.qty,0);
-    statements.push(db.prepare("INSERT INTO transport_legs (id,batch_id,leg_no,site,channel,warehouse_id,warehouse_name,stage,stage_owner,assigned_user_id,total_qty,evidence_json,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'booking','供应链',?,?,'[]',1,?,?)").bind(legId,batchId,legNo,group.site,group.channel,group.warehouse.id,group.warehouse.name,carrier.assigned_user_id,legQty,timestamp,timestamp));
+    statements.push(db.prepare("INSERT INTO transport_legs (id,batch_id,leg_no,site,channel,warehouse_id,warehouse_name,stage,stage_owner,assigned_user_id,total_qty,evidence_json,version,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'booking','供应链',?,?,?,1,?,?)").bind(legId,batchId,legNo,group.site,group.channel,group.warehouse.id,group.warehouse.name,carrier.assigned_user_id,legQty,JSON.stringify(initialEvidence),timestamp,timestamp));
     for(const item of group.items) statements.push(db.prepare("INSERT INTO transport_leg_items (id,leg_id,batch_item_id,sku,qty,received_qty,pending_shelf_qty,sellable_qty,quarantine_qty,created_at,updated_at) VALUES (?,?,?,?,?,0,0,0,0,?,?)").bind(makeId("leg_item"),legId,item.batchItemId,item.sku,item.qty,timestamp,timestamp));
   }
-  statements.push(audit(actor,"创建跨系列运输主批次","transport_batch",batchId,{batchNo,containerNo,billNo,carrierName,totalQty,skuCount:sourceItems.length,seriesCount,destinationLegs:legGroups.size,note}));
+  statements.push(audit(actor,"创建跨系列运输主批次","transport_batch",batchId,{batchNo,containerNo,billNo,carrierName,totalQty,skuCount,seriesCount,destinationLegs:legGroups.size,note,offlineRequest:offline?.requestId,packingNo:offline?.packingNo,noticeCount:notices?.length}));
   await atomicBatch(db,statements);
-  return Response.json({ok:true,batchId,batchNo,totalQty,skuCount:sourceItems.length,seriesCount,legCount:legGroups.size});
+  return Response.json({ok:true,...(offline?{status:"approved",id:offline.requestId}:{}),batchId,batchNo,totalQty,skuCount,seriesCount,legCount:legGroups.size});
 }
 
 async function advanceTransportLeg(actor:Actor,payload:AnyRow){
