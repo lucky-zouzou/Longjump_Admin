@@ -8,7 +8,7 @@ import {useWholesaleLanguage} from './wholesale-language';
 import {useDirtyGuard} from './workspace-hooks';
 import {hasPermission} from '../lib/permissions.mjs';
 import WholesaleFxBulk from './wholesale-fx-bulk';
-import {convertCnyQuote,markedPrice} from '../lib/wholesale-price-model.mjs';
+import {compareVariantCost,convertCnyQuote,markedPrice} from '../lib/wholesale-price-model.mjs';
 // Permission-scoped wholesale API rows; cost fields are sent only to admin/finance.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row=Record<string,any>;
@@ -99,7 +99,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const [search,setSearch]=useState(task?'':initialSku),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),
  [scope,setScope]=useState(task?'needs':initialSku||!c?.products.some((p:Row)=>p.active)?'all':'active'),[editor,setEditor]=useState<Row|null>(null),[requestSku,setRequestSku]=useState(''),[review,setReview]=useState<Row|null>(null);
  const leave=useDirtyGuard(false),target=useRef<HTMLDivElement>(null);
- const catalogList=useRef<HTMLDivElement>(null);
+ const catalogList=useRef<HTMLDivElement>(null),editSession=useRef(0);
  const [selected,setSelected]=useState(()=>new Map<string,number>()),[exporting,setExporting]=useState(false);
  useEffect(()=>{if(editor||requestSku||review)target.current?.scrollIntoView({block:'start',behavior:'smooth'});},[editor,requestSku,review]);
  if(!c)return null;
@@ -154,7 +154,9 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const stockUnpriced=c.canManage?c.products.filter(withoutQuote).length:0;
  const pages=Math.max(1,Math.ceil(matches.length/40)),current=Math.min(page,pages-1),products=matches.slice(current*40,current*40+40);
  const eligible=products.filter((p:Row)=>canQuote(p,date));
- const select=(kind:string,row:Row)=>{if(!leave())return;setEditor(kind==='edit'?{...row,variants:row.variantKey?c.products.filter((r:Row)=>r.variantKey===row.variantKey&&r.sku!==row.sku):[]}:null);setRequestSku(kind==='request'?row.sku:'');setReview(kind==='review'?row:null);};
+ const select=(kind:string,row:Row)=>{if(!leave())return;setEditor(kind==='edit'?{...row,session:++editSession.current,
+  variants:row.variantKey&&row.variantColor?c.products.filter((r:Row)=>r.variantKey===row.variantKey&&r.variantColor&&r.variantColor!==row.variantColor&&r.sku!==row.sku):[]
+ }:null);setRequestSku(kind==='request'?row.sku:'');setReview(kind==='review'?row:null);};
  return <section className="wh-catalog">
   <div className="wh-catalog-intro"><div><h4>{t('库存与批发报价')}</h4></div><small>{t('最近成功读取')} · {stamp(c.asOf)}</small></div>
   <div className="wh-catalog-metrics">{[['可接单库存',c.totals.available],['有货 SKU',c.totals.stocked],['有效报价 SKU',priced],['库存待核实 SKU',c.totals.unverified]].map(([label,value])=><article key={label}><span>{t(label)}</span><strong>{fmt(value)}</strong></article>)}</div>
@@ -218,41 +220,131 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
     </button>}
    {pages>1&&<div className="report-pagination"><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>{t('上一页')}</button><span>{current+1} / {pages}</span><button className="btn" disabled={current+1>=pages} onClick={()=>setPage(current+1)}>{t('下一页')}</button></div>}
   </div>
-  <div ref={target} className="wh-catalog-editor">{c.canManage&&editor&&<PriceEditor lines={pending.get(editor.sku)} key={editor.sku+':'+editor.price.version} product={{...editor,fx,costBasis:c.costBases?.[editor.sku],stale:c.products.find((p:Row)=>p.sku===editor.sku)?.price.version!==editor.price.version}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
+  <div ref={target} className="wh-catalog-editor">{c.canManage&&editor&&<PriceEditor lines={pending.get(editor.sku)} key={editor.session} products={c.products} product={{...editor,fx,costBasis:c.costBases?.[editor.sku]}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
   {(canCreate||c.canManage)&&<div className="panel wh-catalog-panel"><div className="panel-head"><h4>{t('特批价格申请')}</h4><span className="wh-badge wait">{t('待审批')} · {c.requests.filter((r:Row)=>r.status==='pending').length}</span></div><p className="wh-copy">{t('特批价仅供指定客户、SKU、数量及期限使用，一次申请对应一张出库单。批准价格不预留库存；取消出库后需重新申请特批。')}</p><div className="table-wrap"><table><thead><tr>{['客户 / 销售','SKU / 件数','申请 / 批准单价','状态 / 有效期','依据 / 审批意见','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead><tbody>{c.requests.map((r:Row)=><tr key={r.id}><td>{r.customer_name}<small>{r.sales_name}</small></td><td><SkuLabel sku={r.sku}/><small>{fmt(r.qty)}</small></td><td>{money(r.requested_price)}<small>{r.approved_price?money(r.approved_price):'—'}</small></td><td>{t(r.used_order_id?'已用于出库申请':r.status==='approved'&&r.valid_until<today()?'报价已过期':statusNames[r.status])}<small>{r.valid_until||'—'}</small></td><td>{r.requested_reason}<small>{r.decision_reason}</small></td><td>{r.status==='pending'&&data.actor.role==='管理员'&&r.sales_user_id!==data.actor.id&&<button className="btn primary" disabled={busy} onClick={()=>select('review',r)}>{t('审批价格')}</button>}{r.status==='approved'&&!r.used_order_id&&r.valid_until>=today()&&(r.sales_user_id===data.actor.id||data.actor.role==='管理员')&&<button className="btn" disabled={busy} onClick={()=>startOrder({sku:r.sku,unitPrice:r.approved_price,qty:r.qty,customerId:r.customer_id,priceRequestId:r.id})}>{t('按特批价申请出库')}</button>}</td></tr>)}</tbody></table></div>{!c.requests.length&&<p className="wh-empty">{t('暂无特批价格申请')}</p>}</div>}
  </section>;
 }
-function PriceEditor({product,history,busy,mutate,close,lines}:{lines?:PricingLine[];product:Row;history:Row[];busy:boolean;mutate:Mutate;close:()=>void}){
+const costFields=[['purchaseCost','采购成本 / 件'],['freightCost','海运费用 / 件'],['taxCost','税费 / 件'],['inboundCost','入仓费用 / 件']];
+const emptyCost={purchaseCost:'',freightCost:'',taxCost:'',inboundCost:'',costReference:''};
+function landedMinor(input:Row){
+ const fields=costFields.map(([key])=>input[key]);
+ if(!fields.every(value=>/^\d+(\.\d{1,2})?$/.test(value)&&Number(value)<=1e10))return 0;
+ const minor=fields.reduce((total,value)=>total+Math.round(Number(value)*100),0);
+ return minor<=1e12?minor:0;
+}
+function PriceEditor({product,history,busy,mutate,close,lines,products}:{lines?:PricingLine[];products?:Row[];product:Row;history:Row[];busy:boolean;mutate:Mutate;close:()=>void}){
  const {t,money,stamp}=useWholesaleLanguage(),old=history[0];
  const [form,setForm]=useState({
   priceCurrency:product.fxBase||!old?'CNY':'IDR',
   standardCny:String(product.fxBase?.standardCny||''),minimumCny:String(product.fxBase?.minimumCny||''),
-  purchaseCost:old?String(old.purchase_minor/100):'',freightCost:old?String(old.freight_minor/100):'',taxCost:old?String(old.tax_minor/100):'',inboundCost:old?String(old.inbound_minor/100):'',standardMarkup:old?String(old.standard_markup_bp/100):'25',minimumMarkup:old?String(old.minimum_markup_bp/100):'20',rounding:old?String(old.rounding):'100',standardPrice:old?String(old.standard_price):'',minimumPrice:old?String(old.minimum_price):'',longTerm:!!product.price.longTerm,validUntil:product.price.status==='published'&&product.price.validUntil?product.price.validUntil:validDefault(),costReference:old?.cost_reference||'',reason:'',costConfirmed:false});
- const [selected,setSelected]=useState<Row[]>([]);
+  purchaseCost:old?String(old.purchase_minor/100):'',freightCost:old?String(old.freight_minor/100):'',taxCost:old?String(old.tax_minor/100):'',inboundCost:old?String(old.inbound_minor/100):'',standardMarkup:old?String(old.standard_markup_bp/100):'25',minimumMarkup:old?String(old.minimum_markup_bp/100):'20',rounding:old?String(old.rounding):'100',standardPrice:old?String(old.standard_price):'',minimumPrice:old?String(old.minimum_price):'',longTerm:!!product.price.longTerm,validUntil:product.price.status==='published'&&product.price.validUntil?product.price.validUntil:validDefault(),costReference:old?.cost_reference||'',reason:''});
+ const [individual,setIndividual]=useState(new Map<string,typeof emptyCost>());
+ const [picks,setPicks]=useState(new Map<string,'manual'|'quick'>());
  const [dirty,setDirty]=useState(false);const leave=useDirtyGuard(dirty);
- const set=(key:string,value:string|boolean)=>{setDirty(true);setForm(f=>({...f,costConfirmed:false,[key]:value}));};
+ const [confirmed,setConfirmed]=useState({cost:'',variants:''});
+ const resetChecks=()=>{setDirty(true);setConfirmed({cost:'',variants:''});};
+ const changeIndividual=(sku:string,value?:typeof emptyCost)=>{
+  resetChecks();
+  const next=new Map(individual);
+  if(value)next.set(sku,value);else next.delete(sku);
+  setIndividual(next);
+ };
+ const set=(key:string,value:string|boolean)=>{
+  resetChecks();
+  if(key.endsWith('Cost'))setPicks(prev=>new Map([...prev].filter(([,source])=>source==='manual')));
+  setForm(f=>({...f,[key]:value}));
+ };
  const auto=form.priceCurrency==='CNY',fx=product.fx;
- const [checkedRate,setCheckedRate]=useState('');
- const rateKey=fx?fx.effectiveAt+' / '+fx.rate:'';
- const checked=form.costConfirmed&&(!auto||(Boolean(fx)&&checkedRate===rateKey));
+ const rateKey=auto&&fx?fx.effectiveAt+' / '+fx.rate:'fixed';
  let preview=null,issue='';
  if(auto&&fx&&form.standardCny&&form.minimumCny){
   try{preview=convertCnyQuote(form.standardCny,form.minimumCny,fx.rate);}
   catch(error){issue=(error as Error).message;}
  }
- const blocked=busy||product.stale||!checked||(auto&&!preview);
+
  const identity={sku:product.sku,priceVersion:product.price.version,scopeVersion:product.scopeVersion};
  const scopeChange=async()=>{
   const action=product.price.status==='published'?'priceWithdraw':'priceScope';
   if(await mutate(action,{...identity,listed:!product.active,reason:form.reason})){setDirty(false);close();}
  };
- const costs=[form.purchaseCost,form.freightCost,form.taxCost,form.inboundCost],cost=costs.every(x=>/^\d+(\.\d{1,2})?$/.test(x))?costs.reduce((a,b)=>a+Math.round(Number(b)*100),0):0;
+ const cost=landedMinor(form);
  const calc=(markup:string)=>{try{return markedPrice(cost,Math.round(Number(markup)*100),Number(form.rounding));}catch{return null;}};
- return <form className="panel wh-catalog-panel" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate('pricePublish',{...form,...identity,...(auto?{fxDay:fx.day,fxRate:fx.rate,fxEffectiveAt:fx.effectiveAt}:{}),variants:selected.map(v=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion}))})){setDirty(false);close();}}}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div>
+ const date=today(),live=products&&new Map(products.map(row=>[row.sku,row]));
+ const stale=(row:Row)=>{
+  if(!live)return false;
+  const current=live.get(row.sku);
+  return !current||current.price.version!==row.price.version||current.scopeVersion!==row.scopeVersion||
+   current.variantCost?.token!==row.variantCost?.token||current.variantKey!==row.variantKey||current.variantColor!==row.variantColor;
+ };
+ const anchorStale=product.stale||stale(product);
+ const variants:Row[]=product.variants??[];
+ const options=variants.map(v=>{
+  const costStatus=compareVariantCost(product.variantCost,v.variantCost,cost);
+  const hasCost=v.variantCost?.totalMinor>0,status=priceStatus(v,date),outdated=stale(v);
+  const separate=!hasCost&&costStatus==='different';
+  const quick=costStatus==='same'&&hasCost&&status==='published'&&v.active&&!outdated;
+  const ownCost=hasCost?undefined:individual.get(v.sku)??(separate?emptyCost:undefined);
+  return {v,costStatus,hasCost,status,outdated,separate,quick,ownCost};
+ });
+ const quickOptions=options.filter(o=>o.quick),manualOptions=options.filter(o=>!o.quick);
+ const selected=options.filter(({v})=>picks.has(v.sku));
+ const exceptions=selected.filter(o=>!o.quick);
+ const outdated=anchorStale||selected.some(o=>o.outdated);
+ const needsReselect=exceptions.some(o=>picks.get(o.v.sku)==='quick');
+ const incomplete=selected.some(({ownCost})=>ownCost&&(!landedMinor(ownCost)||ownCost.costReference.trim().length<4));
+ const selectColors=(next:Map<string,'manual'|'quick'>)=>{setPicks(next);resetChecks();};
+ const capacity=99-selected.length;
+ const available=quickOptions.filter(({v})=>!picks.has(v.sku));
+ const confirmKey=JSON.stringify([rateKey,date,selected.map(o=>[o.v.sku,o.status,o.costStatus,o.v.variantCost?.token])]);
+ const checked=!outdated&&confirmed.cost===confirmKey;
+ const variantsConfirmed=!exceptions.length||(!outdated&&confirmed.variants===confirmKey);
+ const blocked=busy||outdated||needsReselect||incomplete||!checked||!variantsConfirmed||(auto&&!preview);
+ const confirmInvalidated=!outdated&&((confirmed.cost&&!checked)||(confirmed.variants&&!variantsConfirmed));
+ const publish=async(e:React.FormEvent)=>{
+  e.preventDefault();
+  if(blocked)return;
+  if(await mutate('pricePublish',{...form,...identity,costConfirmed:checked,costToken:product.variantCost?.token,
+   ...(auto?{fxDay:fx.day,fxRate:fx.rate,fxEffectiveAt:fx.effectiveAt}:{}),variantsConfirmed:exceptions.length>0&&variantsConfirmed,
+   variants:selected.map(({v,costStatus,ownCost})=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion,costToken:v.variantCost?.token,costStatus,...(ownCost?{ownCost}:{})}))
+  })){setDirty(false);close();}
+ };
+ const standard=auto?preview?.standardPrice:form.standardPrice?Number(form.standardPrice):calc(form.standardMarkup);
+ const minimum=auto?preview?.minimumPrice:form.minimumPrice?Number(form.minimumPrice):calc(form.minimumMarkup);
+ const renderOption=({v,costStatus,hasCost,status,outdated,separate,ownCost}:typeof options[number])=>{
+  const vc=v.variantCost,picked=picks.has(v.sku);
+  const reason=costStatus==='same'?t('成本相同'):costStatus==='different'?
+   (cost>0&&hasCost&&cost!==vc.totalMinor?t('到仓成本不同'):t('人民币参考成本不同')):
+   vc?.needsReview||product.variantCost?.needsReview?t('成本资料有变，待复核'):!hasCost?t('暂无核价成本'):t('请先填写本款到仓成本');
+  return <div key={v.sku}><label className="wh-variant-row" data-selected={picked}>
+   <input type="checkbox" aria-label={v.sku} checked={picked} disabled={busy||(!picked&&(!capacity||outdated))}
+    onChange={e=>{const next=new Map(picks);if(e.target.checked)next.set(v.sku,'manual');else next.delete(v.sku);selectColors(next);}}/>
+   <span><strong>{v.sku}</strong><small>{v.name}</small></span>
+   <span><b className={costStatus==='same'?'':'wh-warning'}>{reason}</b>
+    <small>{hasCost?money(vc.totalMinor/100):costStatus==='different'?t('需填写独立成本'):null}{vc?.unitCny>0&&<>{(hasCost||separate)&&' · '}{t('参考成本 CNY {0}',[vc.unitCny])}</>}</small>
+   </span>
+   <span>{!v.active&&<>{t('目录外')} · </>}{t(statusNames[status]||'待核价')}
+    {status==='published'&&<small>{t('当前标准 / 最低')}<br/>{money(v.price.standardPrice)} / {v.price.minimumPrice?money(v.price.minimumPrice):'—'}</small>}
+    {outdated&&<small className="wh-warning">{t('数据已变化，请重新打开')}</small>}
+   </span>
+  </label>
+  {picked&&!hasCost&&<div className="wh-variant-own">
+   {separate?<strong>{t('请为成本不同的新颜色填写独立成本和凭据')}</strong>:
+    <label className="wh-check"><input type="checkbox" checked={!!ownCost} aria-label={t('为 {0} 填写独立成本和凭据',[v.sku])} disabled={busy}
+     onChange={e=>changeIndividual(v.sku,e.target.checked?emptyCost:undefined)}/>{t('为 {0} 填写独立成本和凭据',[v.sku])}</label>}
+   {ownCost?<div className="wh-grid">
+    {costFields.map(([k,l])=><Field key={k} label={l}><input required type="number" inputMode="decimal" min="0" max="10000000000" step="0.01" disabled={busy}
+     name={v.sku+'.'+k} aria-label={v.sku+' '+t(l)} value={ownCost[k as keyof typeof emptyCost]} onChange={e=>changeIndividual(v.sku,{...ownCost,[k]:e.target.value})}/></Field>)}
+    <Field label="成本凭据 / 核价单编号"><input required minLength={4} maxLength={600} disabled={busy} name={v.sku+'.costReference'} aria-label={v.sku+' '+t('成本凭据 / 核价单编号')} value={ownCost.costReference}
+     onChange={e=>changeIndividual(v.sku,{...ownCost,costReference:e.target.value})}/></Field>
+    <span>{t('本次到仓成本')} <strong>{landedMinor(ownCost)?money(landedMinor(ownCost)/100):t('待核实')}</strong></span>
+   </div>:<small>{t('仅在实际成本一致时共用本款成本和凭据，否则请填写独立成本。')}</small>}
+  </div>}</div>;
+ };
+ return <form className="panel wh-catalog-panel" onSubmit={publish}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div>
   {lines&&<PricingOrders lines={lines} editing/>}
   <div className="wh-scope-edit"><Field label="核价 / 调整依据"><input required minLength={4} maxLength={600} value={form.reason} onChange={e=>set('reason',e.target.value)}/></Field>
-   <button className="btn" type="button" disabled={busy||form.reason.trim().length<4||selected.length>0} onClick={scopeChange}>{product.price.status==='published'?t('停用报价并移出目录'):product.active?t('移出批发目录'):t('加入目录待核价')}</button></div>
-  {product.stale&&<div className="notice warn">{t('报价版本已变化，请刷新后核对')}</div>}
+   <button className="btn" type="button" disabled={busy||anchorStale||form.reason.trim().length<4||selected.length>0} onClick={scopeChange}>{product.price.status==='published'?t('停用报价并移出目录'):product.active?t('移出批发目录'):t('加入目录待核价')}</button></div>
+  {outdated&&<div className="notice warn" role="alert">{t('报价、目录或成本已变化。请关闭后重新打开维护报价。')}</div>}
   <div className="wh-grid wh-fx-inputs">
    <Field label="报价方式"><select value={form.priceCurrency} onChange={e=>set('priceCurrency',e.target.value)}>
     <option value="CNY">{t('人民币定价，随汇率更新')}</option><option value="IDR">{t('固定印尼盾')}</option>
@@ -264,21 +356,55 @@ function PriceEditor({product,history,busy,mutate,close,lines}:{lines?:PricingLi
    {fx?<><span>1 CNY = {fx.rate} IDR · {stamp(fx.effectiveAt)} · {t('雅加达时间')} · <a href="https://ccvia.app" target="_blank" rel="noreferrer">CC</a></span>
     <strong>{preview?t('标准价 {0} · 最低价 {1}',[money(preview.standardPrice),money(preview.minimumPrice)]):t(issue||'填写两档人民币价格后预览')}</strong>
     <small>{t('每小时按人民币基价换算，四舍五入到 100 印尼盾。已批准订单和特批价保持不变。')}</small>
-    {form.costConfirmed&&checkedRate!==rateKey&&<small role="alert">{t('汇率已更新，请核对换算结果并重新确认。')}</small>}</>:
+    {confirmInvalidated&&<small role="alert">{t('汇率已更新，请核对换算结果并重新确认。')}</small>}</>:
     <><span>{t('等待本小时汇率，沿用原报价')}</span><button type="button" className="btn" disabled={busy} onClick={()=>mutate('priceFxRefresh',{})}>{t('立即刷新汇率')}</button></>}
-  </div>: (product.fxBase||selected.some(v=>v.fxBase))&&<p className="notice warn">{t('发布固定印尼盾价格后，所选商品将停止自动换算。')}</p>}
-  {product.variants?.length>0&&<details className="wh-variants"><summary>{t('同款其他颜色')} · {selected.length} / {product.variants.length}</summary>
-   <p>{t('仅勾选成本和报价相同的颜色，发布后同时加入目录。')}</p>
-   {product.variants.map((v:Row)=><label className="wh-check" key={v.sku}><input type="checkbox" checked={selected.includes(v)} disabled={busy||(!selected.includes(v)&&selected.length>=99)} onChange={e=>{setSelected(e.target.checked?[...selected,v]:selected.filter(row=>row!==v));set('costConfirmed',false);}}/><strong>{v.sku}</strong> {v.name} · {v.price.standardPrice?money(v.price.standardPrice):t(statusNames[v.price.status])}</label>)}</details>}
+  </div>: (product.fxBase||selected.some(({v})=>v.fxBase))&&<p className="notice warn">{t('发布固定印尼盾价格后，所选商品将停止自动换算。')}</p>}
   <p className="wh-copy">{t('填写每件到仓成本，统一为 IDR；未发生费用明确填 0。加成是成本加成，非销售毛利率。报价修改留存版本，已批准订单不变。')}</p>
   {product.costBasis&&<div className="notice info">{t('商品参考成本')} · {product.costBasis.unitCny==null?t('待核实'):'CNY '+product.costBasis.unitCny}
    {product.costBasis.productVersion!=null&&' · v'+product.costBasis.productVersion}
    {product.costBasis.referenceUnitIdr!=null&&<> · {t('按月度财务汇率折算成本')} {money(product.costBasis.referenceUnitIdr)}</>}
    {product.costBasis.basis==='landed'?' · '+t('完整到仓成本'):product.costBasis.basis==='purchase_freight'?' · '+t('仅包含采购与海运'):''}</div>}
   {old?.costNeedsReview&&<div className="notice warn">{t('成本资料或月度财务汇率有变化，请复核成本。')}</div>}
- <div className="wh-grid">{[['purchaseCost','采购成本 / 件'],['freightCost','海运费用 / 件'],['taxCost','税费 / 件'],['inboundCost','入仓费用 / 件'],['standardMarkup','标准加成 %'],['minimumMarkup','最低加成 %']].filter(([key])=>!auto||!key.includes('Markup')).map(([k,l])=><Field key={k} label={l}><input required type="number" min="0" max={k.includes('Markup')?'1000':'10000000000'} step="0.01" value={form[k as keyof typeof form] as string} onChange={e=>set(k,e.target.value)}/></Field>)}{!auto&&<Field label="报价取整"><select value={form.rounding} onChange={e=>set('rounding',e.target.value)}>{[1,100,500,1000].map(n=><option key={n} value={n}>IDR {n}</option>)}</select></Field>}<Field label="报价有效期"><select value={form.longTerm?'long':'limited'} onChange={e=>set('longTerm',e.target.value==='long')}><option value="limited">{t('限时有效')}</option><option value="long">{t('长期有效')}</option></select></Field>{!form.longTerm&&<Field label="截止日期"><input type="date" required min={today()} value={form.validUntil} onChange={e=>set('validUntil',e.target.value)}/></Field>}</div>
+ <div className="wh-grid">{[...costFields,['standardMarkup','标准加成 %'],['minimumMarkup','最低加成 %']].filter(([key])=>!auto||!key.includes('Markup')).map(([k,l])=><Field key={k} label={l}><input required type="number" min="0" max={k.includes('Markup')?'1000':'10000000000'} step="0.01" value={form[k as keyof typeof form] as string} onChange={e=>set(k,e.target.value)}/></Field>)}{!auto&&<Field label="报价取整"><select value={form.rounding} onChange={e=>set('rounding',e.target.value)}>{[1,100,500,1000].map(n=><option key={n} value={n}>IDR {n}</option>)}</select></Field>}<Field label="报价有效期"><select value={form.longTerm?'long':'limited'} onChange={e=>set('longTerm',e.target.value==='long')}><option value="limited">{t('限时有效')}</option><option value="long">{t('长期有效')}</option></select></Field>{!form.longTerm&&<Field label="截止日期"><input type="date" required min={today()} value={form.validUntil} onChange={e=>set('validUntil',e.target.value)}/></Field>}</div>
   {!auto&&<p className="wh-catalog-calculation">{t('到仓单位成本')} · {cost?money(cost/100):'—'} {t('建议标准 / 最低')} · {calc(form.standardMarkup)?money(calc(form.standardMarkup)):'—'} / {calc(form.minimumMarkup)?money(calc(form.minimumMarkup)):'—'}</p>}
-  <div className="wh-grid">{!auto&&[['standardPrice','核定标准报价 IDR'],['minimumPrice','核定最低报价 IDR']].map(([k,l])=><Field key={k} label={l}><input type="number" min="1" step="1" placeholder={t('留空采用建议价')} value={form[k as 'standardPrice'|'minimumPrice']} onChange={e=>set(k,e.target.value)}/></Field>)}<Field label="成本凭据 / 核价单编号"><input required minLength={4} maxLength={600} value={form.costReference} onChange={e=>set('costReference',e.target.value)}/></Field></div><label className="wh-check"><input type="checkbox" checked={checked} disabled={auto&&!preview} onChange={e=>{setCheckedRate(rateKey);set('costConfirmed',e.target.checked);}}/>{t('成本已核实，各项费用没有遗漏')}</label><div className="wh-actions"><button className="btn primary" disabled={blocked}>{t('发布并加入批发目录')} · {1+selected.length} SKU</button></div>
+  <div className="wh-grid">{!auto&&[['standardPrice','核定标准报价 IDR'],['minimumPrice','核定最低报价 IDR']].map(([k,l])=><Field key={k} label={l}><input type="number" min="1" step="1" placeholder={t('留空采用建议价')} value={form[k as 'standardPrice'|'minimumPrice']} onChange={e=>set(k,e.target.value)}/></Field>)}<Field label="成本凭据 / 核价单编号"><input required minLength={4} maxLength={600} value={form.costReference} onChange={e=>set('costReference',e.target.value)}/></Field></div>
+  {options.length>0&&<details className="wh-variants" open>
+   <summary>{t('同款其他颜色')} · {selected.length} / {options.length}</summary>
+   <div className="wh-variant-tools">
+    <span>{t('本次到仓成本')} <strong>{cost?money(cost/100):'—'}</strong>{product.variantCost?.unitCny>0&&<> · {t('参考成本 CNY {0}',[product.variantCost.unitCny])}</>}</span>
+    <button className="btn" type="button" disabled={busy||anchorStale||!capacity||!available.length} onClick={()=>{
+     const next=new Map(picks);
+     for(const {v} of available.slice(0,capacity))next.set(v.sku,'quick');
+     selectColors(next);
+    }}>{t('一键勾选同成本')} · {Math.min(capacity,available.length)}</button>
+    <button className="btn" type="button" disabled={busy||!selected.length} onClick={()=>selectColors(new Map())}>{t('清空勾选')}</button>
+   </div>
+   {selected.some(({v})=>picks.get(v.sku)==='quick')&&<small>{t('修改本款成本会取消一键勾选，保留手选颜色。')}</small>}
+   {available.length>capacity&&<small className="wh-warning">{t('每次最多勾选 99 个其他颜色，剩余颜色请分批发布。')}</small>}
+   {quickOptions.length>0&&<div className="wh-variant-group">
+    <strong>{t('同成本 · 报价有效')} · {quickOptions.length}</strong>
+    {quickOptions.map(renderOption)}
+   </div>}
+   {manualOptions.length>0&&<div className="wh-variant-group">
+    <strong>{t('需逐项核对')} · {manualOptions.length}</strong>
+    {manualOptions.map(renderOption)}
+   </div>}
+  </details>}
+  {selected.length>0&&<div className="wh-variant-review" aria-live="polite">
+   <strong>{t('同步至 {0} 个其他颜色',[selected.length])} · {t(auto?'人民币定价，随汇率更新':'固定印尼盾')}</strong>
+   <span>{t('标准价 {0} · 最低价 {1}',[standard?money(standard):'—',minimum?money(minimum):'—'])} · {form.longTerm?t('长期有效'):t('有效至 {0}',[form.validUntil||'—'])}</span>
+   <small>{t('发布后所选颜色将加入目录。已有成本记录的颜色保留各自的成本和凭据。')}</small>
+   {exceptions.some(o=>!o.hasCost&&!o.ownCost)&&<small className="wh-warning">{t('以下颜色将使用本次成本和凭据')} · {exceptions.filter(o=>!o.hasCost&&!o.ownCost).map(o=>o.v.sku).join(' · ')}</small>}
+   {incomplete&&<small className="wh-warning">{t('请填齐独立成本和凭据，到仓成本合计须大于零。')}</small>}
+   {needsReselect&&<small role="alert">{t('勾选条件已变化，请取消对应颜色并重新核对。')}</small>}
+  </div>}
+  {!auto&&confirmInvalidated&&<small role="alert" className="wh-warning">{t('报价条件已变化，请重新核对并确认。')}</small>}
+  {exceptions.length>0&&<label className="wh-check wh-variant-confirm"><input type="checkbox" checked={variantsConfirmed} disabled={busy||outdated||needsReselect||incomplete||(auto&&!preview)}
+   onChange={e=>{setDirty(true);setConfirmed({...confirmed,variants:e.target.checked?confirmKey:''});}}/>
+   <span>{t('已逐项核对以下颜色的成本、报价和上架状态，确认同步发布。')}<small>{exceptions.map(({v})=>v.sku).join(' · ')}</small></span></label>}
+  <label className="wh-check"><input type="checkbox" checked={checked} disabled={busy||outdated||needsReselect||incomplete||(auto&&!preview)}
+   onChange={e=>{setDirty(true);setConfirmed({...confirmed,cost:e.target.checked?confirmKey:''});}}/>{t('成本已核实，各项费用没有遗漏')}</label>
+  <div className="wh-actions"><button className="btn primary" disabled={blocked}>{t('发布并加入批发目录')} · {1+selected.length} SKU</button></div>
   <QuoteHistory sku={product.sku} latest={old}/>
  </form>;
 }

@@ -146,8 +146,13 @@ test('同款同规格才可跨颜色批量发布，整批版本、幂等与长�
  const f=setup();t.after(()=>f.sqlite.close());
  const sku='H028-1-BLACK-L',red='H028-1-RED-L',small='H028-1-RED-S',blue='H028-1-BLUE-L';
  for(const code of [sku,red,small,blue])f.sqlite.prepare('INSERT INTO sku_settings(sku,name,product_series,updated_at) VALUES(?,?,?,?)').run(code,code,code===blue?'其他系列':'龙耀','2026-12-13');
- const build=(other,extra={})=>price({sku,longTerm:true,scopeVersion:0,variants:[{sku:other,priceVersion:0,scopeVersion:0,...extra}]});
- for(const wrong of [sku,small,blue])await assert.rejects(f.call(f.users.admin,'pricePublish',build(wrong)),/同款/);
+ const catalog=await readCatalog(f.db,f.users.admin);
+ const token=code=>catalog.products.find(row=>row.sku===code).variantCost.token;
+ const build=(other,extra={})=>price({sku,longTerm:true,scopeVersion:0,costToken:token(sku),variantsConfirmed:true,
+  variants:[{sku:other,priceVersion:0,scopeVersion:0,costToken:token(other),costStatus:'unknown',...extra}]});
+ for(const wrong of [sku,small])await assert.rejects(f.call(f.users.admin,'pricePublish',build(wrong)),/同款/);
+ assert.equal(catalog.products.find(r=>r.sku===blue).variantKey,catalog.products.find(r=>r.sku===sku).variantKey);
+ await assert.rejects(f.call(f.users.admin,'pricePublish',{...build(red),variantsConfirmed:false}),/请确认所选颜色/);
  await assert.rejects(f.call(f.users.admin,'pricePublish',build(red,{priceVersion:1})),e=>e.status===409);
  const original=f.db.batch;
  f.db.batch=async st=>{f.sqlite.prepare('INSERT INTO wholesale_catalog_scope VALUES(?,1,1,?,?,?)').run(red,'临时加单',f.users.admin.id,'2026-12-13');return original(st);};
