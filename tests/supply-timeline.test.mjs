@@ -103,3 +103,19 @@ test('老生产单按可执行动作登记完工，质检只分派有权限岗�
  assert.deepEqual(await tasks(f.users.supply),[]);
  assert.deepEqual((await readSupplyTimeline(f.db,f.users.sales,{month:'2026-09'})).rows,[]);
 });
+
+test('线下补录按实际发货日完成，审批或后续开船均不会重复计时或核销',()=>{
+ const d=data();
+ const events=[{kind:'offline_dispatch',shippedDate:'2026-11-10',at:t(11),by:'管理员甲'}];
+ d.transport=[{production_order_id:'o',production_order_item_id:'i',batch_id:'b',qty:10,leg_no:'l1',stage:'booking',evidence_json:JSON.stringify(events)}];
+ for(const stage of ['booking','sea_freight','on_shelf']){
+  d.transport[0].stage=stage;
+  d.transport[0].evidence_json=JSON.stringify(events);
+  const r=projectSupplyTimeline(d,t(20)).rows[0];
+  assert.equal(r.shippedQty,10);
+  assert.equal(r.current,'done');
+  assert.equal(r.stages[4].end,'2026-11-10');
+  assert.equal(r.duration.hours,216);
+  if(stage==='booking')events.push({stage:'booking',at:t(13)});
+ }
+});
