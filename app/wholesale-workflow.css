@@ -13,3 +13,21 @@
 .wh-offsite-ledger input[type=search]{margin:12px 0;max-width:100%;width:350px}
 .wh-offsite-ledger .table-wrap{max-height:360px;overflow:auto}
 @media(max-width:700px){.wh-direct-line{grid-template-columns:minmax(0,1fr) auto}.wh-direct-line .wh-field:first-child{grid-column:1/-1}}
+
+.wh-stock-review{overflow-wrap:anywhere;min-width:0}
+.wh-stock-review-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.wh-stock-review-head h5{margin:0}
+.wh-stock-review .btn{max-width:100%;height:auto;min-height:44px;white-space:normal}
+.wh-stock-review-results ul{margin:8px 0;padding:0;list-style:none;max-height:20rem;overflow:auto;font-variant-numeric:tabular-nums}
+.wh-stock-review-results li{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,.8fr);gap:6px 14px;padding:10px 0;border-top:1px solid #dfebe6}
+.wh-stock-review-results li span:last-child{font-weight:600;text-align:right}
+.wh-review-available{color:#176b57}
+.wh-review-short{color:#a13232}
+.wh-review-unknown{color:#88570d}
+.wh-stock-review details{border-top:1px solid #dfebe6}
+.wh-stock-review textarea{width:100%;box-sizing:border-box;margin-bottom:10px}
+@media(max-width:700px){
+ .wh-stock-review-head .btn{width:100%}
+ .wh-stock-review-results li{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
+ .wh-stock-review-results li strong{grid-column:1/-1}
+}

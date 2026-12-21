@@ -9,17 +9,73 @@ import {wholesaleFollowup} from '../lib/distribution-workflow-view.mjs';
 import {hasPermission} from '../lib/permissions.mjs';
 type Row=Record<string,any>;
 type Props={order:Row;data:Row;busy:boolean;mutate:(action:string,payload:Row)=>Promise<boolean>;refresh:()=>Promise<void>;notice:(s:string)=>void};
+type ReviewLine={sku:string;qty:number;available:number|null;status:'available'|'short'|'unknown'};
+type Review={reviewedAt:string;reviewerName:string;lines:ReviewLine[]};
+
+function StockReview({review,pending,priced,busy,onReview,onReject}:{
+ review:Review|null;pending:string[];priced:number;busy:boolean;onReview:()=>void;onReject:(reason:string)=>void;
+}){
+ const {language,fmt,stamp}=useWholesaleLanguage(),tr=(zh:string,id:string)=>language==='id'?id:zh;
+ const [returnReason,setReturnReason]=useState('');
+ const waiting=pending.length>0;
+ const results={
+  available:tr('库存足够','Stok cukup'),
+  short:tr('库存不足','Stok kurang'),
+  unknown:tr('库存未知','Stok tidak diketahui')
+ };
+ return <section className="wh-action-box wh-stock-review">
+  {waiting&&<>
+   <div className="wh-stock-review-head">
+    <h5>{tr('可预审','Siap diperiksa')} · {fmt(priced)} SKU</h5>
+    <button type="button" className="btn primary" disabled={busy||!priced} onClick={onReview}>
+     {tr('库存预审（不锁库）','Cek stok tanpa reservasi')}
+    </button>
+   </div>
+   <p>{tr('待财务核价','Menunggu harga dari keuangan')} · {pending.join(' / ')}</p>
+   <p className="wh-copy">{priced>0&&tr('可先核对有价商品的库存。','Stok produk yang sudah memiliki harga dapat diperiksa sekarang. ')}
+    {tr('财务发布报价后，系统会自动关联原单，无需销售重填。','Setelah keuangan menerbitkan harga, sistem akan menautkannya ke pesanan ini. Sales tidak perlu mengisi ulang.')}</p>
+  </>}
+  {review&&<div className="wh-stock-review-results">
+   <p><strong>{tr('上次预审','Pemeriksaan awal terakhir')} · {fmt(review.lines.length)} SKU</strong> · {review.reviewerName} · {stamp(review.reviewedAt)}</p>
+   <ul aria-label={tr('预审当时的共享库存','Stok bersama saat pemeriksaan awal')} tabIndex={0}>
+    {review.lines.map(line=><li key={line.sku}>
+     <strong>{line.sku}</strong>
+     <span>{tr('申请','Pesanan')} {fmt(line.qty)} · {tr('可用','Tersedia')} {line.available==null||line.status==='unknown'?'—':fmt(line.available)}</span>
+     <span className={'wh-review-'+line.status}>{results[line.status]}</span>
+    </li>)}
+   </ul>
+  </div>}
+  <p className="wh-copy">{tr('预审不占用库存。所有商品核价后，供应链须重新核对整单库存并审批，方可进入放货流程。','Pemeriksaan awal tidak mereservasi stok. Setelah semua harga tersedia, rantai pasok harus memeriksa ulang stok dan menyetujui seluruh pesanan sebelum proses izin kirim.')}</p>
+  {waiting&&<details>
+   <summary>{tr('退回销售确认','Kembalikan ke sales')}</summary>
+   <label className="wh-field"><span>{tr('退回原因（至少 4 个字）','Alasan pengembalian (minimal 4 karakter)')}</span>
+    <textarea value={returnReason} maxLength={600} onChange={e=>setReturnReason(e.target.value)}/>
+   </label>
+   <button className="btn" type="button" disabled={busy||returnReason.trim().length<4} onClick={()=>onReject(returnReason)}>{tr('确认退回','Konfirmasi pengembalian')}</button>
+  </details>}
+ </section>;
+}
+
 export default function WholesaleWorkflow({order:o,data,busy,mutate,refresh,notice}:Props){
  const {language,t,stamp}=useWholesaleLanguage(),tr=(zh:string,id:string)=>language==='id'?id:zh;
  const w=o.workflow,c=o.capabilities||{},staff=data.users.filter((u:Row)=>['供应链','海运'].includes(u.role)),base={orderId:o.id,version:o.version};
- const noQuote=(o.pricingReview||[]).some((r:Row)=>r.exception&&r.status!=='published');
+ const pendingPrices:string[]=o.pendingPriceSkus||[];
+ const pendingSet=new Set(pendingPrices);
+ const quoted=o.items.filter((i:Row)=>!pendingSet.has(i.sku)).length;
+ const prices:Row[]=o.pricingReview||[];
+ const noQuote=pendingPrices.length>0||prices.some(r=>r.exception&&r.status!=='published');
+ const priceException=prices.some(r=>r.exception&&r.status==='published');
+ // A refresh may replace catalog prices while the approval form stays mounted.
+ const reviewKey=JSON.stringify([o.id,o.version,pendingPrices,prices.map(r=>[r.sku,r.version,r.status,r.unitPrice,r.exception])]);
+ const [stockKey,setStockKey]=useState(''),[priceKey,setPriceKey]=useState('');
+ const stock=stockKey===reviewKey,price=priceKey===reviewKey;
  const shippingEnded=['completed','closed','cancelled','rejected'].includes(o.status);
  const canCloseRemainder=o.status==='partial'&&hasPermission(data.actor.role,'wholesale.approve');
  const canCancel=(hasPermission(data.actor.role,'wholesale.create')||hasPermission(data.actor.role,'wholesale.approve'))&&!o.items.some((i:Row)=>i.shipped_qty>0)&&(o.status==='pending'||data.actor.role==='管理员'&&['approved','packing'].includes(o.status));
  const usedProofs=new Set((o.shipments||[]).flatMap((s:Row)=>(s.proofs||[]).map((f:Row)=>f.id)));
- const [reason,setReason]=useState(''),[logistics,setLogistics]=useState(w.logisticsUserId||''),[supply,setSupply]=useState(o.supply_user_id||(data.actor.role==='供应链'?data.actor.id:'')),[warehouseUser,setWarehouseUser]=useState(w.warehouseUserId||''),[warehouse,setWarehouse]=useState(w.warehouse||''),[contract,setContract]=useState(w.contractReference||''),[due,setDue]=useState(w.dueDate||''),[expires,setExpires]=useState(''),[stock,setStock]=useState(false),[price,setPrice]=useState(false),[confirmation,setConfirmation]=useState(''),[proofIds,setProofIds]=useState<string[]>((o.files||[]).filter((f:Row)=>f.content_type?.startsWith('image/')&&!usedProofs.has(f.id)).map((f:Row)=>f.id)),[uploading,setUploading]=useState(false),[edit,setEdit]=useState(false);
+ const [reason,setReason]=useState(''),[logistics,setLogistics]=useState(w.logisticsUserId||''),[supply,setSupply]=useState(o.supply_user_id||(data.actor.role==='供应链'?data.actor.id:'')),[warehouseUser,setWarehouseUser]=useState(w.warehouseUserId||''),[warehouse,setWarehouse]=useState(w.warehouse||''),[contract,setContract]=useState(w.contractReference||''),[due,setDue]=useState(w.dueDate||''),[expires,setExpires]=useState(''),[confirmation,setConfirmation]=useState(''),[proofIds,setProofIds]=useState<string[]>((o.files||[]).filter((f:Row)=>f.content_type?.startsWith('image/')&&!usedProofs.has(f.id)).map((f:Row)=>f.id)),[uploading,setUploading]=useState(false),[edit,setEdit]=useState(false);
  const [mode,setMode]=useState(w.mode||'prepaid'),[items,setItems]=useState<Row[]>(o.items.map((i:Row)=>({sku:i.sku,qty:String(i.qty),unitPrice:String(i.unit_price),productColor:i.product_color||'',productSize:i.product_size||'',priceRequestId:''})));
- const selection=useTransferSelection(o.items,o.customer_id,data.offsiteLots,()=>setStock(false));
+ const selection=useTransferSelection(o.items,o.customer_id,data.offsiteLots,()=>setStockKey(''));
  const {hasDirect,hasWarehouse}=splitRemaining(o.items,o.transfers);
  const allDirect=hasDirect&&!hasWarehouse;
  const names=(id:string)=>data.users.find((u:Row)=>u.id===id)?.name||tr('待分配','Belum ditugaskan');
@@ -39,12 +95,14 @@ export default function WholesaleWorkflow({order:o,data,busy,mutate,refresh,noti
   {w.releaseInstruction?<p><strong>{tr('正式出库指令','Instruksi keluar resmi')}：{w.releaseInstruction.no}</strong> · {shippingEnded?<span className="wh-copy">{tr('本单不再发货，原指令保留追溯。','Tidak ada pengiriman lanjutan; instruksi disimpan sebagai riwayat.')}</span>:w.releaseValid!==false?documentLink('instruction',tr('下载出库指令','Unduh instruksi keluar')):<span className="wh-warning">{tr('放货条件已变化，须重新核验；原指令仅保留追溯。','Syarat pelepasan berubah dan perlu diperiksa kembali. Instruksi lama hanya untuk riwayat.')}{w.releaseReason&&` · ${t(w.releaseReason)}`}</span>}</p>:<p className="wh-copy">{shippingEnded?tr('本单不再发货，原记录保留追溯。','Tidak ada pengiriman lanjutan; riwayat disimpan.'):o.status==='pending'?tr('审核及客户确认后，再核验正式放货条件。','Syarat pengiriman diperiksa setelah persetujuan dan konfirmasi pelanggan.'):t(w.releaseReason)||tr('尚未签发出库指令。付款截图仅作待核实凭据。','Instruksi keluar belum terbit. Bukti transfer masih harus diverifikasi.')}</p>}
   <div className="wh-actions">{o.approved_at&&documentLink('confirmation',tr('下载客户确认 / 付款单','Unduh konfirmasi / permintaan pembayaran'))}</div>
   <TransferProgress rows={o.transfers}/>
-  {c.review&&<form className="wh-action-box" onSubmit={e=>{e.preventDefault();if(selection.blocked||selection.needsStock&&!stock)return;void mutate('orderApprove',{...base,...selection.payload,supplyUserId:supply,logisticsUserId:logistics,reservationExpiresAt:new Date(expires).toISOString(),contractReference:contract,dueDate:due,stockBasisConfirmed:stock,priceExceptionConfirmed:price,priceVersions:Object.fromEntries((o.pricingReview||[]).map((r:Row)=>[r.sku,r.version])),reason});}}>
+  {c.review&&(pendingPrices.length>0||o.stockReview)&&<StockReview key={o.id} review={o.stockReview} pending={pendingPrices} priced={quoted} busy={busy}
+   onReview={()=>void mutate('orderStockReview',base)} onReject={reason=>void mutate('orderReject',{...base,reason})}/>}
+  {c.review&&!pendingPrices.length&&<form className="wh-action-box" onSubmit={e=>{e.preventDefault();if(busy||noQuote||priceException&&!price||selection.blocked||selection.needsStock&&!stock)return;void mutate('orderApprove',{...base,...selection.payload,supplyUserId:supply,logisticsUserId:logistics,reservationExpiresAt:new Date(expires).toISOString(),contractReference:contract,dueDate:due,stockBasisConfirmed:stock,priceExceptionConfirmed:price,priceVersions:Object.fromEntries((o.pricingReview||[]).map((r:Row)=>[r.sku,r.version])),reason});}}>
    <h5>{tr('核对库存、价格与结算条件','Periksa stok, harga, dan syarat pembayaran')}</h5><div className="wh-grid">{person(tr('供应链负责人','Penanggung jawab rantai pasok'),supply,setSupply,true)}{person(tr('物流负责人','Penanggung jawab logistik'),logistics,setLogistics)}{field(tr('合同 / 确认依据','Referensi kesepakatan'),<input required value={contract} onChange={e=>setContract(e.target.value)}/>)}{field(tr('预留到期时间','Batas waktu reservasi'),<input required type="datetime-local" value={expires} onChange={e=>setExpires(e.target.value)}/>)}{mode!=='prepaid'&&field(tr('约定回款 / 对账日期','Tanggal pelunasan / rekonsiliasi'),<input required type="date" value={due} onChange={e=>setDue(e.target.value)}/>)}{field(tr('审核依据 / 退回原因','Dasar pemeriksaan / alasan pengembalian'),<textarea required minLength={4} value={reason} onChange={e=>setReason(e.target.value)}/>)}</div>
    <TransferSelection selection={selection}/>
-   {selection.needsStock&&<label className="wh-check"><input type="checkbox" checked={stock} onChange={e=>setStock(e.target.checked)}/>{tr('已核实商品、数量、独立库存份额与成交价格','Produk, jumlah, alokasi stok terpisah, dan harga telah diperiksa')}</label>}
-   {noQuote?<p className="wh-warning">{tr('报价失效，请先联系财务核价，再刷新订单。','Harga tidak berlaku. Hubungi keuangan untuk menetapkan harga, lalu muat ulang pesanan.')}</p>:(o.pricingReview||[]).some((r:Row)=>r.exception)&&<label className="wh-check"><input type="checkbox" checked={price} onChange={e=>setPrice(e.target.checked)}/>{tr('已核实价格例外，并在审核依据中说明','Pengecualian harga telah diperiksa dan dijelaskan')}</label>}
-   <div className="wh-actions"><button className="btn primary" disabled={busy||noQuote||selection.blocked||selection.needsStock&&!stock||!expires||!logistics||reason.trim().length<4}>{selection.payload.transferSources?t('通过审核并预留货源'):tr('通过审核并预留库存','Setujui dan reservasi stok')}</button><button className="btn" type="button" disabled={busy||reason.trim().length<4} onClick={()=>void mutate('orderReject',{...base,reason})}>{tr('退回销售确认','Kembalikan ke sales')}</button></div>
+   {selection.needsStock&&<label className="wh-check"><input type="checkbox" checked={stock} onChange={e=>setStockKey(e.target.checked?reviewKey:'')}/>{tr('已核实商品、数量、独立库存份额与成交价格','Produk, jumlah, alokasi stok terpisah, dan harga telah diperiksa')}</label>}
+   {noQuote?<p className="wh-warning">{tr('报价失效，请先联系财务核价，再刷新订单。','Harga tidak berlaku. Hubungi keuangan untuk menetapkan harga, lalu muat ulang pesanan.')}</p>:priceException&&<label className="wh-check"><input type="checkbox" checked={price} onChange={e=>setPriceKey(e.target.checked?reviewKey:'')}/>{tr('已核实价格例外，并在审核依据中说明','Pengecualian harga telah diperiksa dan dijelaskan')}</label>}
+   <div className="wh-actions"><button className="btn primary" disabled={busy||noQuote||priceException&&!price||selection.blocked||selection.needsStock&&!stock||!expires||!logistics||reason.trim().length<4}>{selection.payload.transferSources?t('通过审核并预留货源'):tr('通过审核并预留库存','Setujui dan reservasi stok')}</button><button className="btn" type="button" disabled={busy||reason.trim().length<4} onClick={()=>void mutate('orderReject',{...base,reason})}>{tr('退回销售确认','Kembalikan ke sales')}</button></div>
   </form>}
   {c.customerConfirm&&<form className="wh-action-box" onSubmit={e=>{e.preventDefault();void mutate('orderCustomerConfirm',{...base,proofRef:confirmation,reason});}}><h5>{tr('登记客户确认','Catat konfirmasi pelanggan')}</h5><p>{tr('核对商品、数量、价格及结算条件；此操作不确认到账。','Periksa produk, jumlah, harga, dan syarat pembayaran. Ini bukan konfirmasi dana diterima.')}</p><div className="wh-grid">{field(tr('客户确认依据 / 文件编号','Referensi konfirmasi pelanggan'),<input required value={confirmation} onChange={e=>setConfirmation(e.target.value)}/>)}{field(tr('说明','Catatan'),<input value={reason} onChange={e=>setReason(e.target.value)}/>)}</div><button className="btn primary" disabled={busy||!confirmation}>{tr('客户已确认','Pelanggan sudah menyetujui')}</button></form>}
   {c.release&&<div className="wh-action-box"><p>{tr('按当前合同和财务已确认到账重新核验，满足条件才会签发。','Syarat perjanjian dan dana terverifikasi akan diperiksa kembali sebelum instruksi diterbitkan.')}</p><button className="btn primary" disabled={busy} onClick={()=>void mutate('orderRelease',base)}>{tr('核验并签发出库指令','Periksa dan terbitkan instruksi')}</button></div>}

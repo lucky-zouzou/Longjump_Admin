@@ -166,7 +166,10 @@ test("SKU上限实时读取档案，空单、超限、重复和未建档均不�
     for(const [items,message] of [[[],/至少需要1/],[[item('BAG-A'),item('BAG-B'),item('UNKNOWN')],/已建档的2/],[[item('BAG-A'),item('bag-a')],/合并为一行/],[[item('UNKNOWN')],/尚未建立/]])await assert.rejects(create(items),message);
     assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM wholesale_orders").get().n,0);
     f.sqlite.prepare("INSERT INTO sku_settings(sku,name,updated_at) VALUES('NEW-SKU','新增SKU','2026-10-01')").run();
-    await assert.rejects(create(['BAG-A','BAG-B','NEW-SKU'].map(item)),/没有有效报价/);addCatalogPrices(f);
-    const result=await create(['BAG-A','BAG-B','NEW-SKU'].map(item));assert.equal(f.orderRow(result.id).total_qty,3);
+    const result=await create(['BAG-A','BAG-B','NEW-SKU'].map(item));
+    assert.equal(f.orderRow(result.id).total_qty,3);
+    await assert.rejects(f.approve(result.id),/没有有效报价/);
+    addCatalogPrices(f);
+    assert.equal(f.sqlite.prepare('SELECT count(*) n FROM wholesale_orders').get().n,1);
   }finally{f.sqlite.close();}
 });
