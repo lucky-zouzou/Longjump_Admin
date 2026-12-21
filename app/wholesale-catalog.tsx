@@ -35,7 +35,41 @@ function priceStatus(p:Row,date:string){
  if(p.price.status==='expired'||(p.price.validUntil&&p.price.validUntil<date&&!p.price.longTerm))return 'expired';
  return p.price.status==='unpriced'?'unpriced':'incomplete';
 }
-function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string;manager:boolean;base?:Row;issue?:boolean}){
+type PricingLine={id:string;orderNo:string;qty:number;unitPrice:number};
+// Join only visible, pending order lines supplied by the wholesale API. Special-price
+// requests are distinct and must never be inferred from the product's demand flag.
+function pricingLines(orders:Row[]){
+ const bySku=new Map<string,PricingLine[]>();
+ for(const order of orders){
+  if(order.status!=='pending'||!order.pendingPriceSkus?.length)continue;
+  const missing=new Set<string>(order.pendingPriceSkus);
+  for(const item of order.items){
+   if(!missing.has(item.sku))continue;
+   const lines=bySku.get(item.sku)??[];
+   lines.push({id:order.id,orderNo:order.order_no,qty:item.qty,unitPrice:item.unit_price});
+   bySku.set(item.sku,lines);
+  }
+ }
+ return bySku;
+}
+function PricingOrders({lines,editing=false}:{lines:PricingLine[];editing?:boolean}){
+ const {language,fmt,money}=useWholesaleLanguage();
+ const id=language==='id';
+ const render=(line:PricingLine)=><small key={line.id} style={{display:'block',overflowWrap:'anywhere',whiteSpace:'normal'}}>
+  <a href={'/?'+new URLSearchParams({page:'wholesale',view:'orders',entity:line.id})} target="_blank" rel="noopener noreferrer">{line.orderNo} ↗</a>
+  {' · '}{fmt(line.qty)} {id?'unit':'件'} · {id?'Usulan per unit':'拟成交单价'} {Number.isSafeInteger(line.unitPrice)&&line.unitPrice>0?money(line.unitPrice):'—'}
+ </small>;
+ return <div className={editing?'wh-catalog-price-review':''}>
+  {editing&&<strong>{id?'Pesanan menunggu harga':'待核价原单'}</strong>}
+  {render(lines[0])}
+  {lines.length>1&&<details>
+   <summary style={{cursor:'pointer'}}>{id?'Pesanan lainnya':'其他原单'} · {fmt(lines.length-1)}</summary>
+   {lines.slice(1).map(render)}
+  </details>}
+  {editing&&<small>{id?'Harga katalog akan ditautkan ke pesanan ini. Harga usulan tetap dan pesanan masih perlu ditinjau.':'发布后自动关联原单，保留销售拟成交单价，订单仍需审核。'}</small>}
+ </div>;
+}
+function CatalogPrice({price,status,manager,base,issue,lines}:{price:Row;status:string;manager:boolean;base?:Row;issue?:boolean;lines?:PricingLine[]}){
  const {t,money}=useWholesaleLanguage();
  const valid=status==='published';
  const until=valid&&price.longTerm?t('长期有效'):(valid||status==='expired')?price.validUntil:null;
@@ -47,6 +81,7 @@ function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string
     <small>{t('最低报价')} <span>{Number.isSafeInteger(price.minimumPrice)&&price.minimumPrice>0?money(price.minimumPrice):t('待核实')}</span></small>
    </div>:<>
     <strong className="wh-price-reason">{reason}</strong>
+    {manager&&lines&&<PricingOrders lines={lines}/>}
     {!manager&&<small>{t('请联系财务核价')}</small>}
    </>}
    {manager&&valid&&base&&<small className={issue?'wh-warning':''}>{t(issue?'换算异常，沿用原价':'随汇率更新')} · CNY {base.standardCny} / {base.minimumCny}</small>}
@@ -58,7 +93,7 @@ function CatalogPrice({price,status,manager,base,issue}:{price:Row;status:string
 }
 function Field({label,children}:{label:string;children:React.ReactNode}){const {t}=useWholesaleLanguage();return <label className="wh-field"><span>{t(label)}</span>{children}</label>;}
 export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku=''}:{initialSku?:string;data:Row;busy:boolean;mutate:Mutate;startOrder:(seed:Row)=>void}){
- const {t,money,fmt,stamp}=useWholesaleLanguage(),c=data.catalog,hour=useQuoteHour();
+ const {language,t,money,fmt,stamp}=useWholesaleLanguage(),c=data.catalog,hour=useQuoteHour();
  const date=new Date(hour+7*hourMs).toISOString().slice(0,10);
  const task=initialSku==='@pricing'&&c?.canManage;
  const [search,setSearch]=useState(task?'':initialSku),[filter,setFilter]=useState('all'),[page,setPage]=useState(0),
@@ -77,12 +112,21 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
    if(!next.size&&scope==='selected'){setScope('active');setPage(0);setSearch('');setFilter('all');}
  };
  const changeSelection=(rows:Row[],checked:boolean)=>updateQuote(changeQuoteSelection(selected,rows,checked,date));
- const activeCount=c.products.filter((p:Row)=>p.active).length,needsCount=c.products.filter((p:Row)=>p.needsPricing).length;
- const segments:[string,string,number][]=[['active','批发目录',activeCount],['all','全部商品',c.products.length]];
- if(c.canManage)segments.splice(1,0,['needs','需要核价',needsCount],['inactive','目录外',c.products.length-activeCount]);
- if(canCreate)segments.push(['selected','已选商品',selected.size]);
+ const pending=c.canManage?pricingLines(data.orders??[]):new Map<string,PricingLine[]>();
+ const waiting=(p:Row)=>pending.has(p.sku)&&!canQuote(p,date);
+ const needs=(p:Row)=>p.needsPricing||waiting(p);
+ const orderSkuCount=c.products.filter(waiting).length;
+ const activeCount=c.products.filter((p:Row)=>p.active).length,needsCount=c.products.filter(needs).length;
+ const segments:[string,string,number][]=[['active',t('批发目录'),activeCount]];
+ if(c.canManage){
+  if(orderSkuCount||scope==='orders')segments.push(['orders',language==='id'?'Pesanan menunggu harga':'订单待核价',orderSkuCount]);
+  segments.push(['needs',t('需要核价'),needsCount],['inactive',t('目录外'),c.products.length-activeCount]);
+ }
+ segments.push(['all',t('全部商品'),c.products.length]);
+ if(canCreate)segments.push(['selected',t('已选商品'),selected.size]);
  const query=search.trim().toLowerCase();
- const searchMatches=c.products.filter((p:Row)=>initialSku&&search===initialSku?p.sku===initialSku:`${p.sku} ${p.name}`.toLowerCase().includes(query));
+ const searchMatches=c.products.filter((p:Row)=>initialSku&&search===initialSku?p.sku===initialSku:
+   `${p.sku} ${p.name}`.toLowerCase().includes(query)||pending.get(p.sku)?.some(line=>line.orderNo.toLowerCase().includes(query)));
  const withoutQuote=(p:Row)=>p.available>0&&!canQuote(p,date);
  const filtered=searchMatches.filter((p:Row)=>{
   if(filter==='fx')return p.fxBase&&canQuote(p,date);
@@ -98,10 +142,13 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const matches=filtered.filter((p:Row)=>{
   if(scope==='selected')return selected.has(p.sku);
   if(scope==='active')return p.active;
-  if(scope==='needs')return p.needsPricing;
+  if(scope==='orders')return waiting(p);
+  if(scope==='needs')return needs(p);
   if(scope==='inactive')return !p.active;
   return true;
  });
+ if(scope==='needs'&&orderSkuCount)matches.sort((a:Row,b:Row)=>Number(waiting(b))-Number(waiting(a)));
+ const searchLabel=orderSkuCount&&scope!=='selected'?(language==='id'?'Cari SKU, produk, atau nomor pesanan':'搜索 SKU、商品或待核订单号'):t('搜索 SKU / 商品');
  const outsideCount=filtered.length||(query?searchMatches.length:0);
  const priced=c.products.filter((p:Row)=>canQuote(p,date)).length;
  const stockUnpriced=c.canManage?c.products.filter(withoutQuote).length:0;
@@ -135,8 +182,8 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
   <details className="wh-stock-method"><summary>{t('库存计算方式')}</summary><p>{t('印尼总库存合并 TikTok 与 Shopee 独立份额；可接单库存已扣预留，不含待上架、隔离和在途。缺失或异常库存显示待核实。')}</p></details>
   {stockUnpriced>0&&<button type="button" className="wh-price-link" onClick={()=>{setScope('all');setFilter('stockUnpriced');setSearch('');setPage(0);}}>{t('有货无有效报价')} · {fmt(stockUnpriced)} SKU →</button>}
   <div ref={catalogList} className="panel wh-catalog-panel">
-   <div className="wh-scope-tabs">{segments.map(([value,label,count])=><button type="button" key={value} aria-pressed={scope===value} onClick={()=>{setScope(value);setPage(0);setFilter('all');if(value==='selected')setSearch('');}}>{t(label)} <span>{fmt(count)}</span></button>)}</div>
-   <div className="wh-catalog-tools"><input aria-label={t('搜索 SKU / 商品')} placeholder={t('搜索 SKU / 商品')} type="search" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/><select aria-label={t('筛选')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>{[['all','全部状态'],...(c.canManage?[['fx','随汇率更新'],['fixed','固定印尼盾']]:[]),['priced','仅看有效报价'],['stock','仅看有货'],['stockUnpriced','有货无有效报价'],['expired','报价已过期'],['unpriced','待核价或失效'],['unverified','库存待核实']].map(([v,l])=><option key={v} value={v}>{t(l)}</option>)}</select><small>{t('商品数量')} · {matches.length}</small></div>
+   <div className="wh-scope-tabs">{segments.map(([value,label,count])=><button type="button" key={value} aria-pressed={scope===value} onClick={()=>{setScope(value);setPage(0);setFilter('all');if(value==='selected'||value==='orders')setSearch('');}}>{label} <span>{fmt(count)}{value==='orders'&&' SKU'}</span></button>)}</div>
+   <div className="wh-catalog-tools"><input aria-label={searchLabel} placeholder={searchLabel} type="search" value={search} onChange={e=>{setSearch(e.target.value);setPage(0);}}/><select aria-label={t('筛选')} value={filter} onChange={e=>{setFilter(e.target.value);setPage(0);}}>{[['all','全部状态'],...(c.canManage?[['fx','随汇率更新'],['fixed','固定印尼盾']]:[]),['priced','仅看有效报价'],['stock','仅看有货'],['stockUnpriced','有货无有效报价'],['expired','报价已过期'],['unpriced','待核价或失效'],['unverified','库存待核实']].map(([v,l])=><option key={v} value={v}>{t(l)}</option>)}</select><small>{t('商品数量')} · {matches.length}</small></div>
    {canCreate&&<QuoteTools actorId={data.actor.id} selected={selected} busy={busy} exporting={exporting} setExporting={setExporting}
     pageCount={eligible.length} checkedCount={eligible.filter((p:Row)=>selected.has(p.sku)).length}
     togglePage={checked=>changeSelection(eligible,checked)} clear={()=>updateQuote(new Map())}/>}
@@ -153,29 +200,29 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
          <strong><SkuLabel sku={p.sku} description={p.name}/></strong>
         </div>
         {picked&&(!valid||selected.get(p.sku)!==p.price.version)&&<small className="wh-warning">{t('报价已变更，请重新勾选')}</small>}
-        {p.demand&&p.needsPricing&&<small className="wh-warning">{t('有订单或特批申请')}</small>}
+        {p.demand&&p.needsPricing&&!waiting(p)&&<small className="wh-warning">{t('有订单或特批申请')}</small>}
        </td>
        <td data-label={t("账面 / 预留")}>{p.onHand===null?'—':fmt(p.onHand)} / {p.reserved===null?'—':fmt(p.reserved)}</td>
        <td className="wh-catalog-available" data-label={t("可接单库存")}><strong className={p.stockStatus==='ready'?'wh-catalog-stock':'wh-warning'}>{p.available===null?t('待核实'):fmt(p.available)}</strong></td>
        <td data-label={t("待上架 / 隔离")}>{p.pending===null?'—':fmt(p.pending)} / {p.quarantine===null?'—':fmt(p.quarantine)}</td>
-       <CatalogPrice price={p.price} status={status} manager={c.canManage} base={p.fxBase} issue={p.fxIssue}/>
+       <CatalogPrice price={p.price} status={status} manager={c.canManage} base={p.fxBase} issue={p.fxIssue} lines={pending.get(p.sku)}/>
        <td><div className="wh-catalog-row-actions">{canCreate&&<><button className="btn" disabled={busy||!valid} onClick={()=>startOrder({sku:p.sku,unitPrice:p.price.standardPrice,priceVersion:p.price.version,qty:1})}>{t('按报价申请出库')}</button><button className="btn" disabled={busy} onClick={()=>select('request',p)}>{t('申请特批价格')}</button></>}{c.canManage&&<button className="btn" disabled={busy} onClick={()=>select('edit',p)}>{t('维护报价')}</button>}</div></td>
       </tr>;
      })}</tbody>
     </table>
    </div>
-   {!products.length&&<p className="wh-empty">{scope==='selected'&&!selected.size?t('在批发目录中勾选商品，即可在这里核对报价。'):t('没有符合条件的商品')}</p>}
+   {!products.length&&<p className="wh-empty">{scope==='orders'&&!orderSkuCount?(language==='id'?'Tidak ada pesanan yang menunggu harga.':'当前没有待核价的订单。'):scope==='selected'&&!selected.size?t('在批发目录中勾选商品，即可在这里核对报价。'):t('没有符合条件的商品')}</p>}
    {!matches.length&&outsideCount>0&&scope!=='selected'&&(query||filter!=='all')&&
     <button type="button" className="wh-price-link" onClick={()=>{setScope('all');if(!filtered.length)setFilter('all');setPage(0);}}>
      {t('在全部商品中查看 {0} 个匹配结果',[outsideCount])} →
     </button>}
    {pages>1&&<div className="report-pagination"><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>{t('上一页')}</button><span>{current+1} / {pages}</span><button className="btn" disabled={current+1>=pages} onClick={()=>setPage(current+1)}>{t('下一页')}</button></div>}
   </div>
-  <div ref={target} className="wh-catalog-editor">{editor&&<PriceEditor key={editor.sku+':'+editor.price.version} product={{...editor,fx,costBasis:c.costBases?.[editor.sku],stale:c.products.find((p:Row)=>p.sku===editor.sku)?.price.version!==editor.price.version}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
+  <div ref={target} className="wh-catalog-editor">{c.canManage&&editor&&<PriceEditor lines={pending.get(editor.sku)} key={editor.sku+':'+editor.price.version} product={{...editor,fx,costBasis:c.costBases?.[editor.sku],stale:c.products.find((p:Row)=>p.sku===editor.sku)?.price.version!==editor.price.version}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
   {(canCreate||c.canManage)&&<div className="panel wh-catalog-panel"><div className="panel-head"><h4>{t('特批价格申请')}</h4><span className="wh-badge wait">{t('待审批')} · {c.requests.filter((r:Row)=>r.status==='pending').length}</span></div><p className="wh-copy">{t('特批价仅供指定客户、SKU、数量及期限使用，一次申请对应一张出库单。批准价格不预留库存；取消出库后需重新申请特批。')}</p><div className="table-wrap"><table><thead><tr>{['客户 / 销售','SKU / 件数','申请 / 批准单价','状态 / 有效期','依据 / 审批意见','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead><tbody>{c.requests.map((r:Row)=><tr key={r.id}><td>{r.customer_name}<small>{r.sales_name}</small></td><td><SkuLabel sku={r.sku}/><small>{fmt(r.qty)}</small></td><td>{money(r.requested_price)}<small>{r.approved_price?money(r.approved_price):'—'}</small></td><td>{t(r.used_order_id?'已用于出库申请':r.status==='approved'&&r.valid_until<today()?'报价已过期':statusNames[r.status])}<small>{r.valid_until||'—'}</small></td><td>{r.requested_reason}<small>{r.decision_reason}</small></td><td>{r.status==='pending'&&data.actor.role==='管理员'&&r.sales_user_id!==data.actor.id&&<button className="btn primary" disabled={busy} onClick={()=>select('review',r)}>{t('审批价格')}</button>}{r.status==='approved'&&!r.used_order_id&&r.valid_until>=today()&&(r.sales_user_id===data.actor.id||data.actor.role==='管理员')&&<button className="btn" disabled={busy} onClick={()=>startOrder({sku:r.sku,unitPrice:r.approved_price,qty:r.qty,customerId:r.customer_id,priceRequestId:r.id})}>{t('按特批价申请出库')}</button>}</td></tr>)}</tbody></table></div>{!c.requests.length&&<p className="wh-empty">{t('暂无特批价格申请')}</p>}</div>}
  </section>;
 }
-function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Row[];busy:boolean;mutate:Mutate;close:()=>void}){
+function PriceEditor({product,history,busy,mutate,close,lines}:{lines?:PricingLine[];product:Row;history:Row[];busy:boolean;mutate:Mutate;close:()=>void}){
  const {t,money,stamp}=useWholesaleLanguage(),old=history[0];
  const [form,setForm]=useState({
   priceCurrency:product.fxBase||!old?'CNY':'IDR',
@@ -201,7 +248,9 @@ function PriceEditor({product,history,busy,mutate,close}:{product:Row;history:Ro
  };
  const costs=[form.purchaseCost,form.freightCost,form.taxCost,form.inboundCost],cost=costs.every(x=>/^\d+(\.\d{1,2})?$/.test(x))?costs.reduce((a,b)=>a+Math.round(Number(b)*100),0):0;
  const calc=(markup:string)=>{try{return markedPrice(cost,Math.round(Number(markup)*100),Number(form.rounding));}catch{return null;}};
- return <form className="panel wh-catalog-panel" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate('pricePublish',{...form,...identity,...(auto?{fxDay:fx.day,fxRate:fx.rate,fxEffectiveAt:fx.effectiveAt}:{}),variants:selected.map(v=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion}))})){setDirty(false);close();}}}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div><div className="wh-scope-edit"><Field label="核价 / 调整依据"><input required minLength={4} maxLength={600} value={form.reason} onChange={e=>set('reason',e.target.value)}/></Field>
+ return <form className="panel wh-catalog-panel" onSubmit={async e=>{e.preventDefault();if(blocked)return;if(await mutate('pricePublish',{...form,...identity,...(auto?{fxDay:fx.day,fxRate:fx.rate,fxEffectiveAt:fx.effectiveAt}:{}),variants:selected.map(v=>({sku:v.sku,priceVersion:v.price.version,scopeVersion:v.scopeVersion}))})){setDirty(false);close();}}}><div className="panel-head"><h4>{t('维护报价')} · <SkuLabel sku={product.sku}/></h4><button type="button" className="btn" onClick={()=>{if(leave())close();}}>{t('关闭')}</button></div>
+  {lines&&<PricingOrders lines={lines} editing/>}
+  <div className="wh-scope-edit"><Field label="核价 / 调整依据"><input required minLength={4} maxLength={600} value={form.reason} onChange={e=>set('reason',e.target.value)}/></Field>
    <button className="btn" type="button" disabled={busy||form.reason.trim().length<4||selected.length>0} onClick={scopeChange}>{product.price.status==='published'?t('停用报价并移出目录'):product.active?t('移出批发目录'):t('加入目录待核价')}</button></div>
   {product.stale&&<div className="notice warn">{t('报价版本已变化，请刷新后核对')}</div>}
   <div className="wh-grid wh-fx-inputs">

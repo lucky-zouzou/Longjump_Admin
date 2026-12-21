@@ -38,17 +38,21 @@ test('missing costs, invalid dates and crossed minimums cannot become published 
  const f=setup();for(const patch of [{freightCost:''},{costConfirmed:false},{validUntil:'2026-02-30'},{standardPrice:90000,minimumPrice:100000},{standardMarkup:10,minimumMarkup:20}])await assert.rejects(f.call(f.users.admin,'pricePublish',price(patch)));
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM wholesale_prices').get().n,0);f.sqlite.close();
 });
-test('缺报价不可发起订单，低于底价需要价格例外，历史成交价不变',async t=>{
+test('缺报价或停用可送核价但不能审批，低于底价需要价格例外，历史成交价不变',async t=>{
  const f=setup();t.after(()=>f.sqlite.close());
- await assert.rejects(f.create({saleType:'cash'}),/没有有效报价/);
- assert.equal(f.sqlite.prepare('SELECT count(*) n FROM wholesale_orders').get().n,0);
+ const pending=await f.create({saleType:'cash'});
+ assert.equal(f.orderRow(pending).status,'pending');
+ await assert.rejects(f.approve(pending),/没有有效报价/);
+ assert.equal(f.sqlite.prepare('SELECT count(*) n FROM wholesale_allocations').get().n,0);
  await f.call(f.users.admin,'pricePublish',price());
  const id=await f.create({items:[{sku:'BAG-A',qty:1,unitPrice:95000}],saleType:'cash'});await assert.rejects(f.approve(id),/价格例外/);
  await f.change(f.users.finance,id,'orderApprove',{supplyUserId:f.users.supply.id,stockBasisConfirmed:true,priceExceptionConfirmed:true,reason:'核实到仓成本特别处理'});
  assert.equal(f.orderRow(id).status,'approved');assert.equal(f.sqlite.prepare("SELECT status FROM wholesale_price_snapshots WHERE order_id=? AND phase='approval'").get(id).status,'exception');
  await f.call(f.users.admin,'priceWithdraw',{sku:'BAG-A',priceVersion:1,reason:'暂停批发报价'});
  assert.equal(f.sqlite.prepare('SELECT unit_price FROM wholesale_order_items WHERE order_id=?').get(id).unit_price,95000);
- await assert.rejects(f.create({saleType:'cash'}),/没有有效报价/);
+ const withdrawn=await f.create({saleType:'cash'});
+ await assert.rejects(f.approve(withdrawn),/没有有效报价/);
+ assert.equal(f.sqlite.prepare("SELECT status FROM wholesale_price_snapshots WHERE order_id=?").get(withdrawn).status,'pending_pricing');
 });
 test('a refreshed quote must be reviewed; races atomically roll back approval and stock',async()=>{
  const f=setup();await f.call(f.users.admin,'pricePublish',price());const id=await f.create({saleType:'cash'});await f.call(f.users.admin,'pricePublish',price({priceVersion:1}));

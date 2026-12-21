@@ -236,6 +236,65 @@ test('有货无有效报价入口仅向核价人汇总可接单库存，覆盖�
  assert.ok(!render(false).includes(link));
 });
 
+test('核价人可按原单筛选无货、目录外及停用商品，拟成交价只供核对，刷新与权限切换不泄露原单',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ // Retain the catalog's own filter/editor state across SSR renders and exercise the real callbacks.
+ const state=[];
+ let cursor,reading=false,controls;
+ const {default:Catalog}=compileComponent('../app/wholesale-catalog.tsx','',{
+   './wholesale-language':locale,react:{...React,useState:initial=>{
+     if(!reading)return React.useState(initial);
+     const i=cursor++;
+     if(!(i in state))state[i]=typeof initial==='function'?initial():initial;
+     return [state[i],next=>{state[i]=typeof next==='function'?next(state[i]):next;}];
+   }}
+ });
+ const products=['unpriced','expired','withdrawn','unpriced'].map((status,i)=>({
+   sku:'SKU-'+i,name:'Bag',available:i===1?null:0,price:{version:1,status},stockStatus:i===1?'unknown':'ready',
+   active:i===3,needsPricing:true,demand:true
+ }));
+ const line=(sku,unit_price)=>({sku,qty:3,unit_price});
+ const pending=(id,items)=>({id,order_no:'ID-'+id,status:'pending',items,pendingPriceSkus:items.map(i=>i.sku)});
+ const orders=[
+   pending('FIRST',[line('SKU-0',88801),line('SKU-1',88802),line('SKU-2',88803)]),
+   pending('SECOND',[line('SKU-0',99901)]),
+   {...pending('CANCELLED',[line('SKU-0',44444)]),status:'cancelled'},
+   {...pending('SPECIAL',[line('SKU-3',55555)]),pendingPriceSkus:[]}
+ ];
+ const data={actor:{role:'财务'},orders,catalog:{canManage:true,products,requests:[],priceHistory:[],totals:{}}};
+ const page=()=>{
+   reading=true;cursor=0;controls=[];
+   const tree=Catalog({data,initialSku:'@pricing',busy:false});
+   reading=false;
+   const visit=node=>{if(React.isValidElement(node)){controls.push(node);React.Children.forEach(node.props.children,visit);}};
+   visit(tree);
+   return tree;
+ };
+ const render=language=>renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language}},React.createElement(page)));
+ const click=label=>controls.find(n=>n.type==='button'&&React.Children.toArray(n.props.children).includes(label)).props.onClick();
+ const zh=render('zh');
+ assert.match(zh,/订单待核价 <span>3 SKU/);
+ assert.match(zh,/ID-FIRST/);assert.match(zh,/ID-SECOND/);assert.match(zh,/拟成交单价 IDR 99,901/);
+ assert.doesNotMatch(zh,/ID-CANCELLED|ID-SPECIAL|IDR 44,444|IDR 55,555/);
+ click('订单待核价');
+ const id=render('id');
+ assert.doesNotMatch(id,/SKU-3|[\u3400-\u9fff]/);
+ for(const n of [1,2,3])assert.ok(id.includes(wholesaleMoney('id',88800+n)));
+ assert.match(id,/view=orders&amp;entity=FIRST/);
+ controls.find(n=>n.props.type==='search').props.onChange({target:{value:'id-second'}});
+ const result=render('zh');
+ assert.match(result,/SKU-0/);assert.doesNotMatch(result,/SKU-1|SKU-2|SKU-3/);
+ click('维护报价');
+ const editor=render('id').split('<form').find(s=>s.includes('Harga katalog akan ditautkan'));
+ assert.ok(editor);assert.match(editor,/ID-FIRST/);assert.match(editor,/ID-SECOND/);
+ assert.doesNotMatch(editor,/value="(?:88801|99901)"|[\u3400-\u9fff]/);
+ data.catalog.canManage=false;
+ assert.doesNotMatch(render('zh'),/维护报价|ID-FIRST|ID-SECOND|拟成交单价|订单待核价/);
+ data.catalog.canManage=true;
+ orders[0].pendingPriceSkus=[];orders[1].pendingPriceSkus=[];
+ assert.doesNotMatch(render('id'),/ID-FIRST|ID-SECOND|Usulan per unit/);
+});
+
 test("新版印尼流程各岗位操作完整双语，正式指令与付款确认单分开",()=>{
  const locale=compileComponent("../app/wholesale-language.tsx"),ui=compileComponent("../app/wholesale-workflow.tsx","",{"./wholesale-language":locale});
  const o=order();o.approved_at="2026-08-01T00:00:00Z";o.workflow={mode:"credit",phase:"supply_review",contractReference:"TEST-CONTRACT",releaseReason:"",releaseInstruction:{no:"ID-123456-OUT-01"}};o.capabilities={review:true,customerConfirm:true,release:true,assignWarehouse:true,pack:true,returnToSales:true,resubmit:true};

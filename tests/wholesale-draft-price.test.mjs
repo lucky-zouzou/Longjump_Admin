@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {translateWholesale} from '../lib/wholesale-i18n.mjs';
 import ts from 'typescript';
 import {fixture} from './fixtures.mjs';
 import {indonesiaDate} from '../lib/wholesale.mjs';
@@ -59,17 +61,18 @@ test('报价更新后，特批价仍按批准的客户和价格校验，手填�
   assert.deepEqual({...snapshot.get(manual.id)},{status:'exception',unit_price:95000});
 });
 
-test('带入报价和选 SKU 时保留版本，跨日草稿须确认后才更新，手填单价解除绑定',async()=>{
+function mountOrderForm(){
   // Invoke the real TSX form callbacks with an in-memory draft and a mutable catalog.
   const file=new URL('../app/wholesale.tsx',import.meta.url),require=createRequire(file);
-  const source=readFileSync(file,'utf8')+'\nexport {CreateOrder};';
+  const source=readFileSync(file,'utf8')+'\nexport {CreateOrder,OrderLedger,refreshedOrder};';
   const js=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   let draft,submitted;
   const hooks={
     useLocalDraft:(_actor,_key,initial)=>({value:draft??=initial(),setValue:fn=>{draft=fn(draft);}}),
     useDirtyGuard:()=>()=>true
   };
-  const locale={useWholesaleLanguage:()=>({t:s=>s,money:String,fmt:String})};
+  let language='zh';
+  const locale={useWholesaleLanguage:()=>({t:(s,v)=>translateWholesale(language,s,v),money:String,fmt:String,language})};
   const ui={};
   new Function('require','exports',js)(name=>name==='./workspace-hooks'?hooks:name==='./wholesale-language'?locale:
     name.startsWith('./')?{}:require(name),ui);
@@ -86,26 +89,93 @@ test('带入报价和选 SKU 时保留版本，跨日草稿须确认后才更新
   const button=label=>find(n=>n.type==='button'&&n.props.children===label);
   const input=label=>find(n=>n.props['aria-label']===label);
   const submit=()=>find(n=>n.type==='form').onSubmit({preventDefault(){}});
+  return {button,input,submit,price,skus,find,ui,setLanguage:lang=>{language=lang;},
+    get submitted(){return submitted;},get draft(){return draft;},set draft(value){draft=value;}};
+}
+
+test('带入报价和选 SKU 时保留版本，跨日草稿须确认后才更新，手填单价解除绑定',async()=>{
+  const form=mountOrderForm(),{button,input,submit,price,skus}=form;
   button('带入选定报价').onClick();
-  assert.equal(draft.items[0].priceVersion,1);
-  input('第{0}行数量').onChange({target:{value:'4'}});
-  draft=JSON.parse(JSON.stringify(draft));
-  assert.ok(validOrderDraft(draft));
+  assert.equal(form.draft.items[0].priceVersion,1);
+  input('第1行数量').onChange({target:{value:'4'}});
+  form.draft=JSON.parse(JSON.stringify(form.draft));
+  assert.ok(validOrderDraft(form.draft));
   skus[0].price={...price,version:2,standardPrice:101100};
   assert.equal(button('提交出库申请').disabled,true);
   await submit();
-  assert.equal(submitted,undefined);
-  assert.equal(draft.items[0].unitPrice,'100000');
+  assert.equal(form.submitted,undefined);
+  assert.equal(form.draft.items[0].unitPrice,'100000');
   button('使用最新标准价').onClick();
   await submit();
-  assert.equal(submitted.items[0].priceVersion,2);
-  assert.equal(submitted.items[0].qty,'4');
-  assert.equal(submitted.items[0].unitPrice,'101100');
-  input('第{0}行SKU').onChange({target:{value:'BAG-B'}});
-  assert.equal(draft.items[0].priceVersion,1);
-  input('第{0}行单价').onChange({target:{value:'97000'}});
-  assert.equal(draft.items[0].priceVersion,undefined);
+  assert.equal(form.submitted.items[0].priceVersion,2);
+  assert.equal(form.submitted.items[0].qty,'4');
+  assert.equal(form.submitted.items[0].unitPrice,'101100');
+  input('第1行SKU').onChange({target:{value:'BAG-B'}});
+  assert.equal(form.draft.items[0].priceVersion,1);
+  input('第1行单价').onChange({target:{value:'97000'}});
+  assert.equal(form.draft.items[0].priceVersion,undefined);
   skus[1].price={...price,version:3};
   await submit();
-  assert.equal(submitted.items[0].unitPrice,'97000');
+  assert.equal(form.submitted.items[0].unitPrice,'97000');
+});
+
+test('混合单可填写正整数拟成交价，缺价行送核价且不绕过其余行的版本检查',async()=>{
+  const form=mountOrderForm(),{button,input,find,submit,skus}=form;
+  const sku='CQS-51-COFFEE-M',send='提交整单并送核价';
+  skus[1]={sku,price:{status:'unpriced',version:0}};
+  button('带入选定报价').onClick();
+  button('＋ SKU').onClick();
+  input('第2行SKU').onChange({target:{value:sku}});
+  const quote=()=>find(n=>n.type==='div'&&n.props.role==='status');
+  const text=node=>React.Children.toArray(node).map(child=>React.isValidElement(child)?text(child.props.children):String(child)).join('');
+  assert.match(text(quote().children),/CQS-51-COFFEE-M · 尚未发布批发价/);
+  for(const value of ['','0','-1','150.3']){
+    input('第2行单价').onChange({target:{value}});
+    await submit();
+    assert.equal(form.submitted,undefined);
+    assert.match(text(quote().children),/请填写大于零/);
+  }
+  input('第2行单价').onChange({target:{value:'135700'}});
+  skus[0].price.version=2;
+  assert.equal(button(send).disabled,true);
+  await submit();
+  assert.equal(form.submitted,undefined);
+  button('使用最新标准价').onClick();
+  assert.equal(button(send).disabled,false);
+  form.setLanguage('id');
+  for(const [status,reason] of [['unpriced','Harga grosir belum diterbitkan'],['expired','Harga kedaluwarsa'],['withdrawn','Harga dinonaktifkan']]){
+    skus[1].price.status=status;
+    const content=text(quote().children);
+    assert.ok(content.includes(sku+' · '+reason));
+    assert.doesNotMatch(content,/[\u3400-\u9fff]/);
+    assert.equal(button('Kirim pesanan untuk verifikasi harga').disabled,false);
+    await submit();
+    assert.deepEqual(form.submitted.items.map(line=>[line.sku,line.unitPrice,line.priceVersion]),[
+      ['BAG-A','100000',2],[sku,'135700',undefined]
+    ]);
+  }
+  skus[1].price={status:'published',version:3,standardPrice:150000,minimumPrice:140000};
+  form.setLanguage('zh');
+  assert.equal(quote(),undefined);
+  assert.ok(find(n=>n.props.children==='需价格例外审核'));
+  assert.equal(input('第2行单价').value,'135700');
+});
+
+test('手机及桌面订单台账均区分待核价暂估和已关联报价的待审核状态',()=>{
+  const {ui,setLanguage}=mountOrderForm();
+  const o={id:'o',order_no:'ID-1',status:'pending',version:1,workflow:{phase:'supply_review'},customer:{name:'Toko'},items:[],shipments:[],
+    sale_type:'cash',financial:{salesAmount:0},total_amount:135700,paymentStatus:'待核价',pendingPriceSkus:['CQS-51-COFFEE-M']};
+  function render(lang){
+    setLanguage(lang);
+    return renderToStaticMarkup(React.createElement(ui.OrderLedger,{orders:[o]}));
+  }
+  assert.equal(render('zh').match(/暂估金额/g).length,2);
+  assert.equal(render('id').match(/Menunggu harga/g).length,2);
+  const updated={...o,pendingPriceSkus:[],priceResolvedSkus:['CQS-51-COFFEE-M'],paymentStatus:'待审批'};
+  assert.equal(ui.refreshedOrder(o,o.id,updated),updated);
+  assert.equal(ui.refreshedOrder(o,o.id,{...updated,version:2}),o);
+  assert.equal(ui.refreshedOrder(o,'other',undefined),null);
+  Object.assign(o,updated);
+  assert.equal(render('zh').match(/报价已关联，待审核/g).length,2);
+  assert.doesNotMatch(render('id'),/[\u3400-\u9fff]/);
 });
