@@ -1,4 +1,4 @@
-import {dailyGreeting,weatherWords,salutation} from './workplace-greeting.js';
+import {dailyGreeting,weatherWords,salutation,watchLocalDay,visibleHoliday} from './workplace-greeting.js';
 
 const preference='lj.workplace.weather-city.v1';
 const regions=new Intl.DisplayNames(['zh-CN'],{type:'region'});
@@ -13,9 +13,9 @@ const layout=document.createElement('template');
 layout.innerHTML=`<style>
 :host{display:block;min-width:0;color:#324b66;font:400 14px/1.55 system-ui,sans-serif;letter-spacing:normal;margin-top:6px}
 .bar{display:flex;align-items:center;gap:5px 14px;flex-wrap:wrap}
-.hello{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap}.face{border-radius:50%;background:#fff0bf;color:#935610;width:25px;height:25px;display:inline-grid;place-items:center;font:600 20px/1 system-ui}
+.hello{display:var(--welcome-hello,inline-flex);align-items:center;gap:7px;flex-wrap:wrap}.face{border-radius:50%;background:#fff0bf;color:#935610;width:25px;height:25px;display:inline-grid;place-items:center;font:600 20px/1 system-ui}
 @media(prefers-reduced-motion:no-preference){.face{animation:hello-wave .65s ease-out 1}@keyframes hello-wave{0%,100%{transform:rotate(0)}35%{transform:rotate(-12deg)}70%{transform:rotate(8deg)}}}
-.salute{color:#2c5264;font-weight:630}.greeting{color:#405974}
+.salute{color:#2c5264;font-weight:630}.greeting{display:var(--welcome-message,inline);color:#405974}
 .weather{color:#4c6477;font-size:12px}
 button{font:inherit;cursor:pointer;color:#315a85;background:transparent;border:0;padding:0}
 button:focus-visible,input:focus-visible{outline:2px solid #3276b8;outline-offset:3px}
@@ -53,7 +53,7 @@ class WorkplaceWelcome extends HTMLElement {
     this.sayHello();
     this.weather.textContent='本地天气';
     let saved;
-    try {saved=localStorage.getItem(preference);} catch {}
+    try {saved=localStorage.getItem(preference);} catch {/* Use the default city prompt. */}
     if (saved && /^\d+$/.test(saved)) this.loadCity(saved,false);
     else {
       const initial=this.sequence;
@@ -91,7 +91,7 @@ class WorkplaceWelcome extends HTMLElement {
       this.options.replaceChildren(...cities.map(city=>{
         const button=document.createElement('button');button.type='button';
         button.textContent=city.name+' · '+regions.of(city.country);
-        button.onclick=()=>{try{localStorage.setItem(preference,city.id);}catch{} this.showPanel(false);this.loadCity(city.id,false);};
+        button.onclick=()=>{try{localStorage.setItem(preference,city.id);}catch{/* The city still works in memory. */} this.showPanel(false);this.loadCity(city.id,false);};
         return button;
       }));
       this.note.textContent=cities.length?'':'没有找到，可换用城市的当地名称。';
@@ -113,7 +113,7 @@ class WorkplaceWelcome extends HTMLElement {
         const {city}=await request({lat:coords.latitude.toFixed(1),lon:coords.longitude.toFixed(1)});
         if(turn!==this.sequence)return;
         if(!city){fail();return;}
-        try{localStorage.removeItem(preference);}catch{}
+        try{localStorage.removeItem(preference);}catch{/* Storage may be disabled. */}
         if(explicit&&!this.panel.hidden)this.showPanel(false);
         this.loadCity(city.id,true);
       } catch {fail();}
@@ -142,7 +142,14 @@ class WorkplaceWelcome extends HTMLElement {
   }
 }
 class WorkplaceDaily extends HTMLElement {
-  connectedCallback(){(this.shadowRoot||this.attachShadow({mode:'open'})).textContent=dailyGreeting();}
+  connectedCallback(){
+    const root=this.shadowRoot||this.attachShadow({mode:'open'});
+    this.stop=watchLocalDay(now=>{
+      const holiday=visibleHoliday(now);
+      root.textContent=holiday?holiday.title+'！'+holiday.wish:dailyGreeting(now);
+    });
+  }
+  disconnectedCallback(){this.stop?.();}
 }
 if(!customElements.get('workplace-daily'))customElements.define('workplace-daily',WorkplaceDaily);
 if(!customElements.get('workplace-welcome'))customElements.define('workplace-welcome',WorkplaceWelcome);

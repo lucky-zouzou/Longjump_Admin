@@ -1,3 +1,6 @@
+import {holidayGreeting,holidayZone} from './workplace-holidays.js';
+export {holidayGreeting};
+
 const greetings = [
   '今天也给自己留一口热茶，慢慢进入状态。',
   '开工啦！挑一件顺手的小事，给今天热个身。',
@@ -22,6 +25,40 @@ export function dailyGreeting(now=new Date(), zone) {
   return greetings[((day%greetings.length)+greetings.length)%greetings.length];
 }
 
+// Calendar midnight is independent of the selected weather city and report month.
+// Use the local Date boundary in the browser. An explicit zone is also supported
+// for calendar previews outside the region. CN/ID have no DST in published years.
+function untilMidnight(now,zone){
+  const target=zone&&holidayZone(zone);
+  if(!target)return new Date(now.getFullYear(),now.getMonth(),now.getDate()+1)-now;
+  const clock=new Intl.DateTimeFormat('en-GB',{timeZone:target,hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const [h,m,s]=clock.format(now).split(':').map(Number);
+  return ((24-h)*3600-m*60-s)*1000-now.getMilliseconds();
+}
+
+// Use the next calendar midnight, not a fixed 24-hour interval. Recheck on
+// resume as background tabs can be suspended across the entire holiday.
+export function watchLocalDay(update,zone){
+  let timer;
+  const refresh=()=>{
+    clearTimeout(timer);
+    const now=new Date();
+    update(now);
+    timer=setTimeout(refresh,untilMidnight(now,zone));
+  };
+  const visible=()=>{if(!document.hidden)refresh();};
+  document.addEventListener('visibilitychange',visible);
+  window.addEventListener('pageshow',refresh);
+  window.addEventListener('focus',refresh);
+  refresh();
+  return ()=>{
+    clearTimeout(timer);
+    document.removeEventListener('visibilitychange',visible);
+    window.removeEventListener('pageshow',refresh);
+    window.removeEventListener('focus',refresh);
+  };
+}
+
 export function weatherWords(symbol='') {
   const code=symbol.split('_')[0];
   if (code.includes('thunder')) return '雷雨';
@@ -42,4 +79,18 @@ export function salutation(now=new Date(), zone) {
   if (hour<14) return '中午好';
   if (hour<18) return '下午好';
   return '晚上好';
+}
+
+const hiddenKey='lj.workplace.hidden-holiday';
+let hiddenEdition;
+export function hideHoliday(edition){
+  hiddenEdition=edition;
+  try{sessionStorage.setItem(hiddenKey,edition);}catch{/* Tab storage may be disabled. */}
+}
+
+export function visibleHoliday(now,language,zone){
+  const holiday=holidayGreeting(now,language,zone);
+  if(!holiday)return null;
+  try{hiddenEdition??=sessionStorage.getItem(hiddenKey);}catch{/* Use the in-memory preference. */}
+  return hiddenEdition===holiday.edition?null:holiday;
 }

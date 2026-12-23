@@ -18,3 +18,14 @@
 .domestic-removal-facts{border-left:3px solid #d9b56f;padding:0 14px;background:#fffaf0}.domestic-removal-facts p{padding:9px 0;margin:0}
 .domestic-removal-dialog footer{justify-content:flex-end;flex-wrap:wrap;margin-top:22px}.domestic-removal-dialog :focus-visible{outline:2px solid #2c756d;outline-offset:3px}
 @media(max-width:600px){.domestic-removal-dialog{padding:18px}.domestic-row-actions{min-width:128px}.domestic-removal-dialog footer .btn{flex:1;white-space:normal}}
+
+#domestic-order-bank,#domestic-evidence{scroll-margin-top:90px}
+.domestic-table small.domestic-gap,.domestic-difference .domestic-actions span{color:#91500c;font-weight:600}
+.domestic-difference{margin:16px 0;line-height:1.6}
+.domestic-difference .domestic-actions,.domestic-difference-amounts{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:6px 20px}
+.domestic-difference-amounts{margin:8px 0;font-variant-numeric:tabular-nums}
+.domestic-difference-amounts b{white-space:nowrap;color:#204d4a}
+.domestic-difference p{font-size:14px;margin:4px 0}
+.domestic-allocation{min-width:0}
+.domestic-allocation small{display:block;line-height:1.6;color:#466058}
+.domestic-allocation .btn{margin-top:8px;white-space:normal}

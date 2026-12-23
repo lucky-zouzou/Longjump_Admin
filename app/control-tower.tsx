@@ -396,7 +396,10 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
       </header>
       {assistant && assistant.scope===actorScope(actor) && <Suspense fallback={<p role="status">正在打开小品同学…</p>}><EmployeeAssistant key={tab} initialQuestion={assistant.question} page={tab} pageTitle={shellT(currentTitle)} close={()=>setAssistant(null)} go={(page,view,month,entity)=>{if(roleNav.includes(page)){setAssistant(null);setTab(page,{view,month,entity});}}}/></Suspense>}
       {activeArea&&<WorkspaceAreaTabs area={activeArea} selected={activeEntry} onNavigate={setTab} t={shellT}/>}
-      <div className="content" id="workspace-content" tabIndex={-1}>{tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><WorkspaceBoundary key={tab}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspacePending key={tab} onRetry={()=>void refresh(true).catch(()=>{})}/>}</div>:<>
+      <div className="content" id="workspace-content" tabIndex={-1}>
+        {createElement("workplace-season",{mode:tab==="overview"?"overview":"compact",lang:useId?"id":"zh-CN"})}
+        <script async type="module" src="/workplace-season.js"/>
+        {tab!=="overview" && reminder}<PendingStatus floating active={busy&&!toast} label={shellT("正在处理…")}/><WorkspaceBoundary key={tab}>{data.module&&data.module!==tab&&!(tab===selectedTab&&hasIndependentLedger(tab))?<div className="panel workspace-loading" role="status">{connectionError?<p>{connectionError}</p>:<WorkspacePending key={tab} onRetry={()=>void refresh(true).catch(()=>{})}/>}</div>:<>
         {actor.role==="运营" && (!actor.site || !actor.channel) && <div className="notice warn">当前账号尚未绑定站点和渠道，请联系管理员在“用户管理”中完成分配后再录入业务数据。</div>}
         {tab==="domestic-distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><DomesticDistribution initialView={route.view} initialOrderId={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="marketing-samples" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><MarketingSamples key={route.entity} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}

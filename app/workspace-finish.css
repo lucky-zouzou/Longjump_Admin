@@ -153,3 +153,41 @@
   .kpi-open .workspace-icon {transition:translate .18s ease;}
   .kpi-open:hover .workspace-icon {translate:2px -2px;}
 }
+
+/* Keep the name and weather on the overview; the seasonal ribbon supplies the wish. */
+@media screen {
+  .content:has(>workplace-season[theme]) workplace-welcome { --welcome-message:none; }
+  .app-shell:has(workplace-season[theme="christmas"]) .sidebar .brand::after {
+    content:""; position:absolute; right:10px; top:-22px; width:46px; height:70px; pointer-events:none;
+    background:
+      radial-gradient(circle at 13px 39px,#fff1c5 1px,transparent 2px),
+      radial-gradient(circle at 15px 42px,#d87962,#b63836 7px,#ecc681 7.5px,transparent 8.5px),
+      radial-gradient(circle at 35px 57px,#ffe3a1,#d7a052 5px,transparent 6px),
+      linear-gradient(#edd39a99,#edd39a99) 15px 0/1px 35px no-repeat,
+      linear-gradient(#edd39a99,#edd39a99) 35px 0/1px 52px no-repeat;
+  }
+  .app-shell:has(workplace-season[theme]:not([theme="christmas"])) .sidebar .brand::after {
+    position:absolute; right:10px; width:46px; pointer-events:none;
+    content:"✦"; top:1px; height:auto; text-align:center; color:#ffe0a2; font-size:24px;
+    background:none; text-shadow:16px 20px 0 #dc9974,-13px 28px 0 #ffe0a26b;
+  }
+
+  .app-shell:has(workplace-season[theme]) .sidebar {
+    --season-nav:#154f3f; --season-mid:#133b34;
+    background:radial-gradient(ellipse at 75% -18%,#edb85632,transparent 42%),
+      linear-gradient(165deg,var(--season-nav),var(--season-mid) 57%,#122a2a 100%);
+  }
+  .app-shell:has(workplace-season:is([theme="new-year"],[theme="spring"],[theme="national"])) .sidebar {
+    --season-nav:#782033; --season-mid:#492232;
+  }
+  .app-shell:has(workplace-season:is([theme="moon"],[theme="lanterns"],[theme="lotus"],[theme="serene"])) .sidebar {
+    --season-nav:#203c53; --season-mid:#1a3445;
+  }
+  .app-shell:has(workplace-season[theme]) .sidebar .workspace-area-nav .nav-button.active {
+    background:#ffe4a221; color:#fff3cf;
+  }
+  .app-shell:has(workplace-season[theme]) .sidebar .nav-button.active::before {background:#ffd88c}
+  .app-shell:has(workplace-season[theme]) .topbar {
+    background:linear-gradient(110deg,#fff 32%,#fff8e7 69%,#fff);
+  }
+}

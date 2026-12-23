@@ -32,3 +32,20 @@ test('applicants do not receive self-approval shortcuts; factory progress does n
  const html=render(ui.DomesticProgress,factory,{actor:{role:'工厂'}});assert.doesNotMatch(html,/¥|待回款|当前待收已核销/);assert.match(html,/收款由财务核实/);
  assert.doesNotMatch(render(ui.DomesticProgress,factory,{actor:{role:'工厂'}},'id'),/[\u3400-\u9fff]/);
 });
+
+test('国内赊销部分签收并行核销，拒收待实收、待核减和已核清各有明确下一步',()=>{
+ const base={status:'approved',settlement_mode:'credit',financial:{contractOutstandingMinor:1000},fulfillment:{total:560,packed:560,shipped:560,received:558,awaitingReceipt:2}};
+ const show=(f={},returns=[],financial=base.financial)=>render(ui.DomesticProgress,{...base,fulfillment:{...base.fulfillment,...f},returns,financial});
+ assert.match(show(),/回款可先核销/);
+ assert.match(show(),/2 件待签收/);
+ assert.doesNotMatch(show({},[],{contractOutstandingMinor:0}),/回款可先核销/);
+ assert.doesNotMatch(render(ui.DomesticProgress,{...base,financial:undefined},{actor:{role:'工厂'}}),/回款可先核销|¥/);
+ assert.doesNotMatch(render(ui.DomesticProgress,{...base,settlement_mode:'consignment'}),/回款可先核销/);
+ const pending={awaitingReceipt:0,refusalPending:2,status:'refusal_pending'};
+ assert.match(show(pending,[{state:'requested',unsigned_qty:2}]),/拒收退回待实收质检/);
+ assert.match(show(pending,[{state:'received',unsigned_qty:2}]),/待财务核减/);
+ const resolved={awaitingReceipt:0,refused:2,status:'settled_with_returns'};
+ assert.match(show(resolved),/差额已核减，继续跟进回款/);
+ assert.match(show(resolved,[],{contractOutstandingMinor:0}),/签收与拒收已核清/);
+ assert.doesNotMatch(show({...resolved,received:0,refused:560},[],{contractOutstandingMinor:0}),/已完成实物交付/);
+});
