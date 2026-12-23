@@ -17,6 +17,7 @@ import {readWorkplaceWeather} from '../lib/workplace-weather.mjs';
 import {handleDistributorApplication} from '../lib/distributor-application.mjs';
 import {handleDistributor} from '../lib/distributor-http.mjs';
 import {handleWebsiteInquiry} from '../lib/website-inquiry-handler.mjs';
+import {scheduleTransportInbound} from './transport-inbound.mjs';
 import {pollBestTracking} from '../lib/best-tracking.mjs';
 import {schedulePromotionMonitor} from './promotion-monitor.mjs';
 import {scheduleBusinessActionMonitor} from './business-action-monitor.mjs';
@@ -182,6 +183,8 @@ const feishuReminderMonitor=scheduleFeishuReminders(env);
 const agentPilotMonitor=scheduleAgentPilot(env.DB);
 const executionMonitor=scheduleExecutionMonitor(env);
 const qianyiMonitor=scheduleQianyi(qianyiSync);
+const inboundMonitor=scheduleTransportInbound(db);
+server.on('close',()=>inboundMonitor.stop());
 server.on('close',()=>{feedMonitor.stop();wholesaleFxMonitor.stop();wholesaleReservationMonitor.stop();feishuMonitor.stop();feishuReminderMonitor.stop();agentPilotMonitor.stop();executionMonitor.stop();qianyiMonitor.stop();});
 
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>server.close(()=>{db.close();process.exit(0)}));

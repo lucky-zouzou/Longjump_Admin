@@ -24,6 +24,11 @@ export function persistInventoryLogs(db,raw,warehouse,runId,at,range){
   // Keep explicit adjustments and non-dispatch rows in the manifest as blockers.
   // Preserve the hashes of pre-existing ODO records.
   if(r.billType&&r.billType!=='ODO')payload.nonOutbound=true;
+  if(['I_PURCHASE','I_FIRST_LEG','I_FIRST_LEG_WITHDRAW_SHIPPED','A_FIRST_LEG_WITHDRAW_SHIPPED'].includes(payload.bizType)){
+   if(r.billType)payload.billType=String(r.billType);
+   if(r.operateType)payload.operateType=String(r.operateType);
+   if(typeof r.batchNumber==='string'&&r.batchNumber.trim())payload.batchNumber=r.batchNumber.trim();
+  }
   if(!payload.site||!payload.at)throw qianyiError(409,'出入库日志国家或时间缺失');
   const hash=digest(payload);if(seen.has(sourceKey)&&seen.get(sourceKey)!==hash)throw qianyiError(409,'出入库日志唯一编号重复冲突');seen.set(sourceKey,hash);
   upsert.run(sourceKey,String(warehouse.id),warehouse.name,payload.site,sku,payload.bill,payload.deleted?0:r.inventoryDiff,payload.at,hash,JSON.stringify(payload),runId,at);

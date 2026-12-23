@@ -85,6 +85,20 @@ export function createQianyiStock({db,now=()=>new Date()}){
   const matching=outboundMatches(db,{runId:s.snapshot.run_id,readCursor,startedAt:s.startedAt,at:now().toISOString(),persist:persistMatches,
    current:(warehouseId,site,sku)=>seen.has(key(warehouseId,sku))&&!incomplete.has(key(site,sku))});
   const balances=all("SELECT * FROM inventory_balances WHERE channel IN ('TikTok','Shopee')"),byBalance=new Map(balances.map(b=>[key(b.site,b.sku)+b.channel,b]));
+  // Count proof once per item, subtracting units already shelved or disposed.
+  // A later manual receipt on the same SKU must not borrow an older link.
+  const linkedPending=new Map(all(`WITH linked AS (
+    SELECT ri.leg_item_id,SUM(ri.received_qty) qty FROM transport_receipt_items ri
+    JOIN transport_receipts receipt ON receipt.id=ri.receipt_id
+    WHERE EXISTS(SELECT 1 FROM transport_inbound_links a
+      WHERE a.leg_id=receipt.leg_id AND a.leg_item_id=ri.leg_item_id AND a.receipt_id=ri.receipt_id
+      GROUP BY a.source HAVING SUM(a.qty)=ri.received_qty)
+    GROUP BY ri.leg_item_id
+   ) SELECT l.site,l.channel,i.sku,
+     SUM(MAX(0,MIN(i.pending_shelf_qty,x.qty-(i.received_qty-i.pending_shelf_qty)))) AS qty
+   FROM linked x JOIN transport_leg_items i ON x.leg_item_id=i.id JOIN transport_legs l ON l.id=i.leg_id
+   WHERE l.stage<>'voided' AND i.pending_shelf_qty>0 GROUP BY l.site,l.channel,i.sku`)
+   .map(r=>[key(r.site,r.sku)+r.channel,r.qty]));
   const moves=all('SELECT rowid cursor,* FROM inventory_movements ORDER BY rowid'),recent=new Date(now().getTime()-7*86400000).toISOString();
   const byShipment=new Map(matching.rows.flatMap(s=>s.movementIds.map(id=>[id,s])));
   const singles=new Map(all("SELECT * FROM qianyi_outbound_reviews WHERE shipment_key LIKE 'movement:%'").map(r=>[r.shipment_key.slice(9),r]));
@@ -115,7 +129,7 @@ export function createQianyiStock({db,now=()=>new Date()}){
    // occurred during the request always require reconciliation, including a review.
    const raced=relevant.filter(m=>m.cursor>readCursor&&m.qty_delta!==0&&!['渠道库存调拨','千易实物库存'].includes(m.reference_type));
    if(pending.length||raced.length)issues.push('出入库单据待关联；千易实物数已独立更新');
-   if(local.some(b=>b.pending_shelf_qty||b.quarantine_qty))issues.push('本地待上架或隔离流程待关联；不叠加到千易实物数');
+   if(local.some((b,i)=>b.pending_shelf_qty!==(linkedPending.get(key(p.site,p.sku)+channels[i])||0)||b.quarantine_qty))issues.push('本地待上架或隔离流程待关联；不叠加到千易实物数');
    const pendingQty=channels.map(ch=>pending.filter(m=>m.channel===ch&&m.qty_delta<0).reduce((n,m)=>n-m.qty_delta,0));
    if(local.some((b,i)=>b.reserved_qty<0||b.reserved_qty>Math.max(0,[tk,sh][i]-pendingQty[i])))issues.push('渠道份额不足以覆盖已锁订单；实物数仍取千易');
    const result={...p,quotaBlocked:closedSites.has(p.site),tiktokQty:tk,shopeeQty:sh,pendingQty,quotaQty:[Math.max(0,tk-pendingQty[0]),Math.max(0,sh-pendingQty[1])],matchedCount:new Set(relevant.map(m=>byShipment.get(m.id)).filter(s=>s?.status==='matched')).size,local:local.map((b,i)=>({channel:channels[i],qty:b.qty,reserved:b.reserved_qty})),raced:raced.length>0,pending:pending.map(m=>({id:m.id,channel:m.channel,shipmentNo:byShipment.get(m.id)?.shipmentNo,bill:byShipment.get(m.id)?.bill,warehouse:byShipment.get(m.id)?.warehouse,type:m.movement_type,reference:m.reference_id,qty:m.qty_delta,at:m.created_at})),issue:issues.join('；'),status:issues.length?'review':'ready',cursor:readCursor,baselineCursor:minimum};
