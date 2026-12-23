@@ -6,10 +6,23 @@ type Row=Record<string,any>;
 type Tr=(zh:string,id:string)=>string;
 const quantity=(items:Row[],key:string)=>items.reduce((n,i)=>n+Number(i[key]||0),0);
 const domesticNext:Record<string,[string,string,string,string]>={
+ returnInspect:['拒收退回待实收质检','Menunggu pemeriksaan barang yang ditolak','工厂 / 非申请人验收','Pabrik / pemeriksa independen'],
+ returnCredit:['拒收已实收，待财务核减','Retur diterima, menunggu koreksi tagihan','财务','Keuangan'],
+ settled_with_returns:['签收与拒收已核清','Penerimaan dan retur telah sesuai','保留原始签收及核减记录','Simpan bukti penerimaan dan koreksi'],
+ partialCollection:['核对签收差额，回款可先核销','Periksa selisih barang, pembayaran dapat dialokasikan sekarang','供应链跟进签收 · 财务核对到账','Rantai pasok memeriksa barang · keuangan memverifikasi pembayaran'],
  quote:['确认客户报价','Konfirmasi penawaran pelanggan','供应链','Rantai pasok'],contract:['补齐合同与结算条款','Lengkapi kontrak dan termin','供应链','Rantai pasok'],review:['审核签约与放货约定','Tinjau kontrak dan syarat pengiriman','管理员 / 财务','Admin / keuangan'],pack:['按合同备货打包','Siapkan barang sesuai kontrak','工厂','Pabrik'],release:['核对到账及放货条件','Verifikasi dana dan izin pengiriman','财务','Keuangan'],ship:['登记本批实际发货','Catat pengiriman aktual','工厂 / 供应链','Pabrik / rantai pasok'],receive:['跟进客户签收','Tindak lanjuti penerimaan pelanggan','供应链','Rantai pasok'],collection:['已交付，继续跟进回款','Terkirim, lanjutkan penagihan','供应链跟进 · 财务核销','Rantai pasok menindaklanjuti · keuangan merekonsiliasi'],consignment:['核对客户余货与实际售出','Rekonsiliasi sisa barang dan penjualan','供应链跟进 · 财务核销','Rantai pasok menindaklanjuti · keuangan merekonsiliasi'],refund:['核对待退款余额','Periksa saldo pengembalian','财务','Keuangan'],delivered:['已完成实物交付','Pengiriman barang selesai','保留单据追溯','Simpan riwayat dokumen'],cancelled:['订单已取消','Pesanan dibatalkan','核对退款及原始记录','Periksa pengembalian dan riwayat'],
 };
 export function DomesticProgress({o,data,tr}:{o:Row;data:Row;tr:Tr}){
- const stage=domesticStage(o),next=o.cancelPending?['取消申请待独立审核','Pembatalan menunggu tinjauan independen','管理员 / 财务','Admin / keuangan']:domesticNext[stage],f=o.fulfillment,financial=o.financial,factory=data.actor.role==='工厂',approved=o.status==='approved',cancelled=o.status==='cancelled',total=f.total;
+ const stage=domesticStage(o),f=o.fulfillment,financial=o.financial,factory=data.actor.role==='工厂',approved=o.status==='approved',cancelled=o.status==='cancelled',total=f.total;
+ const resolved=f.status==='settled_with_returns';
+ const next=o.cancelPending?['取消申请待独立审核','Pembatalan menunggu tinjauan independen','管理员 / 财务','Admin / keuangan']:
+  stage==='receive'&&f.received>0&&!factory&&financial?.contractOutstandingMinor>0&&o.settlement_mode!=='consignment'?domesticNext.partialCollection:
+  resolved&&stage==='delivered'?domesticNext.settled_with_returns:
+  resolved&&stage==='collection'?['差额已核减，继续跟进回款','Selisih sudah dikreditkan, lanjutkan penagihan',...domesticNext.collection.slice(2)]:domesticNext[stage];
+ const receiptNote=[f.received+' '+tr('件已签收','unit diterima'),
+  f.awaitingReceipt>0&&f.awaitingReceipt+' '+tr('件待签收','unit belum diterima'),
+  f.refusalPending>0&&f.refusalPending+' '+tr('件拒收处理中','unit ditolak dalam proses'),
+  f.refused>0&&f.refused+' '+tr('件拒收已核减','unit ditolak sudah dikreditkan')].filter(Boolean).join(' · ');
  const money=(v:number)=>'¥'+(v/100).toLocaleString('zh-CN',{minimumFractionDigits:2});
  const unapproved=['draft','quoted','contract_pending','rejected'].includes(o.status);
  const financeStatus=unapproved?tr('合同未生效','Kontrak belum berlaku'):financial?.refundDueMinor>0?tr('待退款','Menunggu pengembalian'):cancelled?tr('已取消，订单无待退款','Dibatalkan, tidak ada pengembalian tertunda'):financial?.unsettledConsignmentQty>0?tr('寄卖待对账','Konsinyasi menunggu rekonsiliasi'):financial?.contractOutstandingMinor>0?tr('待回款','Menunggu pembayaran'):tr('当前待收已核销','Tagihan saat ini telah dilunasi');
@@ -19,9 +32,9 @@ export function DomesticProgress({o,data,tr}:{o:Row;data:Row;tr:Tr}){
   {label:tr('独立审核','Persetujuan'),done:approved,current:stage==='review'},
   {label:tr('工厂打包','Pengemasan'),done:approved&&f.packed===total,current:stage==='pack'},
   {label:tr('实际发货','Pengiriman'),done:approved&&f.shipped===total,current:stage==='ship'||stage==='release'},
-  {label:tr('客户签收','Penerimaan'),done:approved&&f.received===total,current:stage==='receive'},
+  {label:f.refusalPending||f.refused?tr('签收与拒收处理','Penerimaan dan retur'):tr('客户签收','Penerimaan'),done:approved&&(f.received===total||resolved),current:['receive','returnInspect','returnCredit'].includes(stage)},
  ]} tracks={[
-  {label:tr('实物进度','Barang'),value:`${f.shipped} / ${total} `+tr('件已发','unit terkirim'),note:`${f.received} `+tr('件已签收；分批发货逐批确认','unit diterima; konfirmasi setiap kiriman')},
+  {label:tr('实物进度','Barang'),value:`${f.shipped} / ${total} `+tr('件已发','unit terkirim'),note:receiptNote},
   {label:tr('放货条件','Syarat pengiriman'),value:cancelled?tr('取消后不再放货','Tidak dikirim setelah pembatalan'):o.cancelPending?tr('取消审核中，暂停放货','Pengiriman ditunda selama tinjauan pembatalan'):approved&&f.shipped===total?tr('已无待发余量','Tidak ada sisa pengiriman'):o.canShip?tr('已满足，可按实物发货','Terpenuhi, siap kirim'):tr('尚未满足','Belum terpenuhi'),note:cancelled||o.cancelPending?tr('暂不继续备货发货，保留已发生的实物记录','Jangan lanjutkan persiapan atau pengiriman; simpan catatan barang yang telah terjadi'):tr('打包可先准备，实际出库前再次核验','Barang boleh disiapkan; periksa izin lagi sebelum kirim')},
   factory?{label:tr('岗位职责','Tanggung jawab'),value:tr('备货 · 打包 · 实发','Persiapan · kemas · kirim'),note:tr('收款由财务核实，工厂不代确认','Penerimaan dana diverifikasi oleh keuangan')}:{label:tr('资金进度','Pembayaran'),value:financial?.overdue?tr(financial.overdueLabel||'已逾期','Terlambat'):financeStatus,warning:financial?.overdue,note:unapproved?tr('报价参考 ','Referensi penawaran ')+money(o.total_minor||0)+(financial?.paidMinor>0?tr(' · 实际净回款 ',' · Penerimaan aktual ')+money(financial.paidMinor):''):financial?.unsettledConsignmentQty>0?`${financial.unsettledConsignmentQty} `+tr('件已发未结算','unit terkirim belum diselesaikan'):tr('待回款 ','Belum diterima ')+money(financial?.contractOutstandingMinor||0)},
  ]}/>;

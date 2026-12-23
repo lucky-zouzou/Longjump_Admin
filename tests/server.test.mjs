@@ -29,12 +29,15 @@ test('独立服务器：公司登录、禁止伪造身份、岗位隔离、出�
  for (const size of [720,1248]) assert.ok(applicationHtml.includes('/distributor-assets/mitra-'+size+'.webp'));
  assert.ok(portalHtml.includes('href="/distributor/apply"'));
  const welcome=await fetch(origin+'/signin-with-chatgpt');
- assert.match(await welcome.text(),/<workplace-welcome>/);
+ const signinHtml=await welcome.text();
+ assert.match(signinHtml,/<workplace-welcome>/);
+ assert.match(signinHtml,/<workplace-season mode="signin">/);
+ assert.match(signinHtml,/src="\/workplace-season\.js"/);
  assert.match(welcome.headers.get('content-security-policy'),/script-src 'self'; connect-src 'self'/);
  const places=await fetch(origin+'/api/workplace-weather?q=Jakarta');
  assert.equal(places.status,200);assert.equal((await places.json()).cities[0].name,'雅加达');
  assert.equal((await fetch(origin+'/favicon.ico')).url,origin+'/favicon.png');
- for(const path of ['/favicon.png','/workplace-welcome.js','/workplace-greeting.js','/distributor-assets/application.css','/loong-jump-logo-black.png'])assert.equal((await fetch(origin+path,{redirect:'manual'})).status,200);
+ for(const path of ['/favicon.png','/workplace-welcome.js','/workplace-greeting.js','/workplace-season.js','/workplace-holidays.js','/workplace-art.js','/distributor-assets/application.css','/loong-jump-logo-black.png'])assert.equal((await fetch(origin+path,{redirect:'manual'})).status,200);
  for(const image of ['partner-green.webp','partner-pink.webp','mitra-720.webp','mitra-1248.webp']){
   const response=await fetch(origin+'/distributor-assets/'+image,{redirect:'manual'});
   assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/webp');

@@ -21,20 +21,20 @@ function init(t,extra=[]){
   f.sqlite.prepare('INSERT INTO sku_settings(sku,name,updated_at) VALUES (?,?,?)').run(sku,'女士斜挎包',indonesiaDate());
  return f;
 }
-function reference(f,sku,total,version=1){
+function reference(f,sku,total,version=1,basis='landed'){
  f.sqlite.prepare(`INSERT INTO product_cost_versions
  (id,sku,site,version,total,currency,basis,effective_date,source_json,import_id,reason,actor_id,actor_name,created_at)
- VALUES(?,?,'印尼',?,?,'CNY','landed',?,'{}','TEST','TEST','TEST','TEST',?)`)
- .run(crypto.randomUUID(),sku,version,total,indonesiaDate(),new Date().toISOString());
+ VALUES(?,?,'印尼',?,?,'CNY',?,?,'{}','TEST','TEST','TEST','TEST',?)`)
+ .run(crypto.randomUUID(),sku,version,total,basis,indonesiaDate(),new Date().toISOString());
 }
-async function form(f,colors,main=beige){
+async function form(f,colors,main=beige,enteredMinor=10700000){
  const c=await readCatalog(f.db,f.users.finance);
  const product=sku=>c.products.find(p=>p.sku===sku);
  const identity=p=>({sku:p.sku,priceVersion:p.price.version,scopeVersion:p.scopeVersion,costToken:p.variantCost.token});
  const anchor=product(main);
  return {...price,...identity(anchor),variants:colors.map(sku=>{
    const p=product(sku);
-   return {...identity(p),costStatus:compareVariantCost(anchor.variantCost,p.variantCost,10700000)};
+   return {...identity(p),costStatus:compareVariantCost(anchor.variantCost,p.variantCost,enteredMinor)};
  })};
 }
 const rows=f=>f.sqlite.prepare('SELECT sku,product_series FROM sku_settings ORDER BY sku').all();
@@ -74,8 +74,50 @@ test('DS-13 待归类可统一人民币价格，保留各色成本，按下一�
  assert.deepEqual(rows(f),original);
 });
 
+test('LH20251029004 人民币参考成本相同仍须确认到仓差额，统一两档售价后保留每色成本凭据',async t=>{
+ const main='LH20251029004-TEST-L',colors=['LH20251029004-BL-L','LH20251029004-GR-L'];
+ const skus=[main,...colors],f=init(t,skus);
+ const costs=sku=>({purchaseCost:sku===main?'77624':'76197.10',freightCost:'0',taxCost:'0',inboundCost:'0',costReference:'TEST '+sku});
+ for(const sku of skus){
+  reference(f,sku,281000);
+  await publish(f,sku,{...costs(sku),standardPrice:95300,minimumPrice:91500});
+ }
+ const before=skus.map(sku=>latest(f,sku));
+ const {fx}=await hourly(f,Math.floor(Date.now()/3600000)*3600000,2750);
+ const draft={...await form(f,colors,main,7762400),...costs(main),priceCurrency:'CNY',
+  fxDay:fx.day,fxEffectiveAt:fx.effectiveAt,fxRate:fx.rate,standardCny:'35.02',minimumCny:'33.60'};
+ assert.deepEqual(draft.variants.map(v=>v.costStatus),['different','different']);
+ await assert.rejects(publish(f,main,draft),/请确认所选颜色/);
+ assert.deepEqual(skus.map(sku=>latest(f,sku)),before);
+ await publish(f,main,{...draft,variantsConfirmed:true});
+ for(const old of before){
+  const row=latest(f,old.sku);
+  assert.deepEqual(evidence(row),evidence(old));
+  assert.deepEqual([row.version,row.standard_price,row.minimum_price],[2,96300,92400]);
+  const base=f.sqlite.prepare('SELECT * FROM wholesale_price_fx WHERE price_id=?').get(row.id);
+  assert.deepEqual([base.standard_cents,base.minimum_cents,base.effective_at],[3502,3360,fx.effectiveAt]);
+ }
+});
+
+test('IDR 到仓成本相同时，人民币参考成本缺失、口径不同或金额不同仍须额外确认',async t=>{
+ const red='DS-13-RED-S',f=init(t,[red]);
+ reference(f,beige,281000);
+ reference(f,black,281000,1,'purchase_freight');
+ reference(f,red,281001);
+ for(const sku of [beige,black,khaki,red])await publish(f,sku);
+ for(const sku of [black,khaki,red]){
+  const draft=await form(f,[sku]);
+  await assert.rejects(publish(f,beige,draft),/请确认所选颜色/);
+  assert.equal(latest(f,sku).version,1);
+ }
+ assert.equal(latest(f,beige).version,1);
+ await publish(f,beige,{...await form(f,[black,khaki,red]),variantsConfirmed:true});
+ for(const sku of [beige,black,khaki,red])assert.equal(latest(f,sku).version,2);
+});
+
 test('主款编辑后的到仓成本按分比较，销售无成本信息，生产系列变动不影响批发价',async t=>{
  const f=init(t);
+ for(const sku of [beige,black,khaki])reference(f,sku,390600);
  await publish(f,beige);
  await publish(f,black,{purchaseCost:'100000.01',costReference:'B-100'});
  await publish(f,khaki,{costReference:'K-100'});

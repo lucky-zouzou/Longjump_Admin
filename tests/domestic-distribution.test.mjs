@@ -6,9 +6,9 @@ import {tmpdir} from 'node:os';
 import {createBackup,restoreBackup,verifyArchive} from '../server/backup.mjs';
 import {openDatabase,fileBucket} from '../server/storage.mjs';
 import {fixture} from './fixtures.mjs';
-import {mutateDomesticDistribution as mutate,readDomesticDistribution as read,domesticDistributionTasks,domesticFinancialSummary,cnyMinor,domesticToday} from '../lib/domestic-distribution.mjs';
+import {mutateDomesticDistribution as mutate,readDomesticDistribution as read,domesticDistributionTasks,domesticFinancialSummary,domesticFinancial,cnyMinor,domesticToday} from '../lib/domestic-distribution.mjs';
 import {uploadDomesticFile,readDomesticFile} from '../lib/domestic-distribution-files.mjs';
-import {domesticActions,domesticStage} from '../lib/distribution-workflow-view.mjs';
+import {domesticActions,domesticOrderMatches,domesticStage} from '../lib/distribution-workflow-view.mjs';
 
 function domesticFixture(){
  const f=fixture(),factory={id:'dom-factory',name:'国内工厂甲',role:'工厂'},factory2={id:'dom-factory2',name:'国内工厂乙',role:'工厂'};
@@ -58,6 +58,106 @@ test('国内预付完整流程：报价合同、实际备货、财务到账放�
 
 test('赊销签收保持已交付待回款，逾期追踪和部分财务核销独立',async()=>{
  const f=domesticFixture();try{const id=await f.create();await f.contract(id,{mode:'credit'});await f.release(id);await f.pack(id);const sh=await f.ship(id);await f.receive(id,sh,5);let v=await f.view(id);assert.equal(v.fulfillment.status,'delivered');assert.equal(v.financial.paidMinor,0);assert.equal(v.financial.contractOutstandingMinor,5125);assert.equal(v.financial.receivableMinor,5125);assert.equal(v.financial.overdue,true);await f.finance(id,'20.00');v=await f.view(id);assert.equal(v.fulfillment.status,'delivered');assert.equal(v.financial.status,'partial');assert.equal(v.financial.contractOutstandingMinor,3125);
+ }finally{f.sqlite.close();}
+});
+
+test('多 SKU 按行价区分签后退货和拒收，寄售签收货值不能代替已售应收',()=>{
+ const order={status:'approved',settlement_mode:'credit',total_minor:1331050};
+ const items=[
+  {sku:'A',unit_minor:2375,shipped_qty:558,received_qty:558,returned_qty:1,unsigned_returned:0,sold_qty:2,sold_returned:1},
+  {sku:'B',unit_minor:2900,shipped_qty:2,received_qty:0,returned_qty:1,unsigned_returned:1,sold_qty:0,sold_returned:0},
+ ];
+ const credit=domesticFinancial(order,items,[{kind:'receipt',amount_minor:10000}]);
+ assert.equal(credit.signedMinor,557*2375);
+ assert.equal(credit.signedOutstandingMinor,557*2375-10000);
+ assert.equal(credit.unsignedMinor,2900);
+ assert.equal(credit.receivableMinor,credit.signedOutstandingMinor+2900);
+ const consignment=domesticFinancial({...order,settlement_mode:'consignment'},items,[]);
+ assert.equal(consignment.signedOutstandingMinor,null);
+ assert.equal(consignment.receivableMinor,2375);
+});
+
+async function partialCreditShipment(f){
+ const id=await f.create({qty:560,unitPrice:'10.25'});
+ await f.contract(id,{mode:'credit'});await f.release(id);await f.pack(id,560);
+ const sh=await f.ship(id,560);await f.receive(id,sh,558);
+ return {id,sh};
+}
+
+test('赊销发560签558，财务可先核销签收货值，补签不自动冲销余款',async()=>{
+ const f=domesticFixture();try{
+  const {id,sh}=await partialCreditShipment(f),{finance,supply}=f.users;
+  const data=await read(f.db,finance),o=data.orders.find(r=>r.id===id);
+  assert.equal(o.fulfillment.status,'partial_received');assert.equal(o.fulfillment.awaitingReceipt,2);
+  assert.equal(o.financial.signedMinor,571950);assert.equal(o.financial.unsignedMinor,2050);
+  assert.equal(o.financial.signedOutstandingMinor,571950);assert.equal(o.financial.receivableMinor,574000);
+  assert.equal(domesticActions(o,data.capabilities,data.actor)[0],'financeConfirm');
+  const businessDate=domesticToday(),proofId=(await f.proof(id,'finance',finance)).id;
+  const bank=await f.call(finance,'bankReceiptCreate',{customerId:o.customer_id,amount:'5740.00',businessDate,
+   proofId,actualConfirmed:true,bankReference:'TEST-'+crypto.randomUUID(),bankAccount:'TEST BANK',reason:'测试银行实际到账'});
+  const allocate=async amount=>f.call(finance,'bankAllocate',{receiptId:bank.id,businessDate,
+   version:(await read(f.db,finance)).bank.receipts.find(b=>b.id===bank.id).version,reason:'分次核销',
+   allocations:[{orderId:id,version:f.row(id).version,amount}]});
+  await allocate('5719.50');
+  const partial=await f.view(id);
+  assert.equal(partial.financial.signedOutstandingMinor,0);assert.equal(partial.financial.contractOutstandingMinor,2050);
+  assert.equal(partial.financial.receivableMinor,2050);assert.equal(partial.fulfillment.received,558);
+  assert.ok((await domesticDistributionTasks(f.db,supply)).some(t=>t.kind==='receipt'&&t.entity===id));
+  await assert.rejects(allocate('20.51'),/最多可核销/);
+  await f.receive(id,sh,2);
+  const signed=await f.view(id);
+  assert.equal(signed.fulfillment.status,'delivered');assert.equal(signed.financial.signedOutstandingMinor,2050);
+  assert.equal(signed.financial.paidMinor,571950);assert.equal(domesticStage(signed),'collection');
+  await allocate('20.50');
+  const settled=await f.view(id);
+  assert.equal(settled.financial.receivableMinor,0);assert.equal(settled.financial.status,'paid');
+  const summary=await domesticFinancialSummary(f.db);
+  assert.equal(summary.period.netCashMinor,574000);assert.equal(summary.bank.totals.unallocatedMinor,0);
+ }finally{f.sqlite.close();}
+});
+
+test('未签收的2件拒收退回，独立质检与财务核减后结束履约，保留实发560和实签558',async()=>{
+ const f=domesticFixture();try{
+  const {id,sh}=await partialCreditShipment(f),{supply,factory,finance}=f.users;
+  const lineId=(await f.view(id)).shipments[0].items[0].id;
+  await f.change(supply,id,'returnRequest',{lineId,qty:2,unsigned:true,proofId:(await f.proof(id,'receipt')).id,reason:'客户拒收两件'});
+  const pending=await f.view(id),returnId=pending.returns[0].id;
+  assert.equal(pending.fulfillment.refusalPending,2);assert.equal(pending.fulfillment.awaitingReceipt,0);
+  assert.equal(domesticStage(pending),'returnInspect');assert.equal(pending.financial.receivableMinor,574000);
+  const needsReceipt=async()=> (await domesticDistributionTasks(f.db,supply)).some(t=>t.kind==='receipt'&&t.entity===id);
+  assert.equal(await needsReceipt(),false);
+  await assert.rejects(f.receive(id,sh,1),/签收数量超过/);
+  await f.change(factory,id,'returnInspect',{returnId,qty:2,qc:'accepted',proofId:(await f.proof(id,'source',factory)).id,businessDate:'2026-01-05',reason:'已实际退回两件'});
+  const inspected=await f.view(id);
+  assert.equal(domesticStage(inspected),'returnCredit');assert.equal(inspected.financial.receivableMinor,574000);
+  await f.change(finance,id,'returnCredit',{returnId,proofId:(await f.proof(id,'finance',finance)).id,businessDate:'2026-01-06',reason:'确认拒收核减'});
+  const credited=await f.view(id);
+  assert.equal(credited.fulfillment.status,'settled_with_returns');assert.equal(credited.fulfillment.refused,2);
+  assert.equal(credited.fulfillment.shipped,560);assert.equal(credited.fulfillment.received,558);
+  assert.equal(credited.financial.receivableMinor,571950);assert.equal(credited.financial.signedMinor,571950);
+  assert.equal(credited.financial.unsignedMinor,0);assert.equal(domesticStage(credited),'collection');
+  assert.equal(await needsReceipt(),false);
+ }finally{f.sqlite.close();}
+});
+
+test('拒收退回只锁定申请中的件数，验收驳回后恢复签收入口和提醒',async()=>{
+ const f=domesticFixture();try{
+  const {id,sh}=await partialCreditShipment(f),{supply,factory}=f.users;
+  const lineId=(await f.view(id)).shipments[0].items[0].id;
+  await f.change(supply,id,'returnRequest',{lineId,qty:1,unsigned:true,proofId:(await f.proof(id,'receipt')).id,reason:'客户申请拒收一件'});
+  const mixed=await f.view(id);
+  assert.equal(mixed.fulfillment.awaitingReceipt,1);
+  assert.equal(domesticOrderMatches(mixed,'receipt'),true);
+  await f.receive(id,sh,1);
+  const pending=await f.view(id);
+  assert.equal(domesticOrderMatches(pending,'receipt'),false);
+  assert(!domesticActions(pending,{manage:true},supply).includes('receive'));
+  await f.change(factory,id,'returnInspect',{returnId:pending.returns[0].id,qc:'rejected',proofId:(await f.proof(id,'source',factory)).id,businessDate:'2026-01-05',reason:'拒收申请有误，客户实际已收货'});
+  const rejected=await f.view(id);
+  assert.equal(domesticOrderMatches(rejected,'receipt'),true);
+  assert(domesticActions(rejected,{manage:true},supply).includes('receive'));
+  assert((await domesticDistributionTasks(f.db,supply)).some(t=>t.entity===id&&t.kind==='receipt'&&t.detail.includes('1 件')));
+  assert.equal(rejected.financial.receivableMinor,574000);
  }finally{f.sqlite.close();}
 });
 

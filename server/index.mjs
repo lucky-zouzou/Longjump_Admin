@@ -56,7 +56,23 @@ input:not([type=checkbox]){border:1px solid #bacbc8;margin:5px 0 16px}input:focu
 .remember{display:flex;align-items:center;gap:8px;font-size:12px}.remember input{margin:0}
 button{margin-top:14px;background:#174e49;color:#fff;border:0;font-weight:650;cursor:pointer}
 .help{color:#5c7074;font-size:12px;line-height:1.6;margin:16px 0 0}.error{color:#a2342c}
-</style><script type="module" src="/workplace-welcome.js"></script></head><body>
+workplace-season:not([theme]){display:none}
+@media screen {
+  body:has(workplace-season[theme]){position:relative;isolation:isolate;grid-template-columns:minmax(0,1fr) min(39vw,444px);gap:6vw;padding:50px 9vw;place-items:center stretch;background:#102e31}
+  workplace-season[theme]+main{width:100%;border-color:#fff9;background:#fffefb;box-shadow:0 16px 60px #08151f25}
+  workplace-season[theme]+main workplace-welcome{--welcome-hello:none;background:none;padding:0;margin:8px 0 20px}
+  workplace-season[theme]+main form button{min-height:46px;letter-spacing:.02em}
+  workplace-season:is([theme="new-year"],[theme="spring"],[theme="national"])+main form button{background:#982d34}
+  @media(max-width:920px){
+    body:has(workplace-season[theme]){grid-template-columns:min(92vw,460px);justify-content:center;align-content:center;gap:12px;padding:18px 0 clamp(30px,100svh - 719px,157px)}
+    workplace-season[theme]+main{padding:20px 23px}
+    workplace-season[theme]+main h1 img{width:84px}
+    workplace-season[theme]+main .subtitle{margin:10px 0 0}
+    workplace-season[theme]+main workplace-welcome{margin:7px 0 14px}
+  }
+}
+</style><script type="module" src="/workplace-welcome.js"></script><script type="module" src="/workplace-season.js"></script></head><body>
+<workplace-season mode="signin"></workplace-season>
 <main><h1><img src="/loong-jump-logo-black.png" alt="LOONG JUMP" width="106" height="50"></h1>
 <p class="subtitle">公司账号登录 · Masuk Akun Perusahaan</p>
 <workplace-welcome>很高兴见到你！</workplace-welcome>
@@ -78,7 +94,7 @@ const server=http.createServer(async(req,res)=>{const started=performance.now();
   await sendWebResponse(response,req,res,true);return;
  }
  if(['GET','HEAD'].includes(req.method)&&url.pathname==='/favicon.ico'){res.writeHead(302,{location:'/favicon.png'});res.end();return;}
- if(['GET','HEAD'].includes(req.method)&&['/favicon.png','/workplace-welcome.js','/workplace-greeting.js','/distributor-assets/materials.js','/distributor-assets/materials.css','/distributor-assets/brand.css','/distributor-assets/partner-green.webp','/distributor-assets/partner-pink.webp','/distributor-assets/payment.js','/distributor-assets/service.js','/distributor-assets/ordering.js','/distributor-assets/ordering.css','/distributor-assets/application.css','/distributor-assets/mitra-720.webp','/distributor-assets/mitra-1248.webp','/loong-jump-logo-black.png'].includes(url.pathname)){
+ if(['GET','HEAD'].includes(req.method)&&['/favicon.png','/workplace-welcome.js','/workplace-greeting.js','/workplace-season.js','/workplace-holidays.js','/workplace-art.js','/distributor-assets/materials.js','/distributor-assets/materials.css','/distributor-assets/brand.css','/distributor-assets/partner-green.webp','/distributor-assets/partner-pink.webp','/distributor-assets/payment.js','/distributor-assets/service.js','/distributor-assets/ordering.js','/distributor-assets/ordering.css','/distributor-assets/application.css','/distributor-assets/mitra-720.webp','/distributor-assets/mitra-1248.webp','/loong-jump-logo-black.png'].includes(url.pathname)){
   if(!await tryServeStatic(req,res,resolve('dist-node/client'),url.pathname,true,undefined,{'Cache-Control':'public, no-cache'})){res.writeHead(404);res.end();}
   return;
  }

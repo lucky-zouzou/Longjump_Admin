@@ -24,7 +24,7 @@ function fixtures(){
  const unpriced={status:'unpriced',version:0,longTerm:false,standardPrice:null,minimumPrice:null};
  return [
   row('BLACK',{},{version:7,standardPrice:130000,minimumPrice:121000}),
-  row('BLUE',{totalMinor:9000000}),
+  row('BLUE',{unitCny:36,totalMinor:9000000}),
   row('GREEN',{totalMinor:null,basis:null,unitCny:null},unpriced),
   row('GREY',{},{longTerm:false,validUntil:'2000-01-01'}),
   row('BROWN',{},{},false),
@@ -98,15 +98,16 @@ function mount(language='zh',variants=fixtures()){
 test('一键只勾选有效、在售且同成本的其他颜色，固定价预览与提交版本一致',async()=>{
  const {render,edit,click,button,selected,confirm,change,publish,submit,calls}=mount();
  const html=render();
- assert.match(html,/同成本 · 报价有效 · 1/);
- assert.match(html,/到仓成本不同/);
+ assert.match(html,/人民币参考成本相同 · 报价有效 · 1/);
+ assert.match(html,/人民币参考成本不同/);
+ assert.match(html,/到仓成本比本款高 IDR 10,000.00/);
  assert.match(html,/成本资料有变，待复核/);
  assert.match(html,/报价已过期/);
  assert.match(html,/目录外/);
  assert.deepEqual(selected(),[]);
  click('一键勾选同成本');
  assert.deepEqual(selected(),['BLACK']);
- assert.ok(button('一键勾选同成本').disabled);
+ assert.ok(button('同成本颜色已选完').disabled);
  assert.ok(button('停用报价并移出目录').disabled);
  assert.equal(confirm(true),undefined);
  change(confirm(),true);
@@ -135,6 +136,86 @@ test('一键只勾选有效、在售且同成本的其他颜色，固定价预�
  assert.equal(p.variantsConfirmed,false);
  assert.ok(!('fxRate' in p));
  assert.deepEqual(p.variants,[{sku:sku('BLACK'),priceVersion:7,scopeVersion:3,costToken:'cost-BLACK',costStatus:'same'}]);
+});
+
+test('一键勾选同人民币成本的两个颜色，显示到仓差额，确认后同步两档人民币价格',async()=>{
+ const variants=['BL','GR'].map(color=>row(color,{unitCny:28.1,totalMinor:7619710}));
+ const {props,render,edit,button,click,box,change,confirm,selected,publish,submit,calls}=mount('zh',variants);
+ props.product.variantCost.unitCny=28.1;
+ props.product.fx.rate='2750';
+ edit('报价方式','CNY');
+ edit('人民币标准价','35.02');
+ edit('人民币最低价','33.60');
+ const before=edit('采购成本 / 件','77624');
+ assert.match(before,/一键勾选同成本 · 2/);
+ assert.equal(before.split('到仓成本比本款低 IDR 1,426.90').length-1,2);
+ const picked=click('一键勾选同成本');
+ assert.deepEqual(selected(),['BL','GR']);
+ assert.match(picked,/已全部勾选/);
+ assert.doesNotMatch(picked,/一键勾选同成本 · 0|勾选条件已变化/);
+ assert.match(picked,/标准价 IDR 96,300 · 最低价 IDR 92,400/);
+ assert.match(picked,/发布并加入批发目录 · 3 SKU/);
+ change(confirm(),true);
+ assert.ok(publish().disabled);
+ await submit();
+ assert.equal(calls.length,0);
+ change(confirm(true),true);
+ assert.equal(publish().disabled,false);
+ await submit();
+ const [[action,p]]=calls;
+ assert.equal(action,'pricePublish');
+ assert.ok(p.variantsConfirmed&&p.costConfirmed);
+ assert.deepEqual(p.variants.map(v=>[v.sku,v.costStatus]),[[sku('BL'),'different'],[sku('GR'),'different']]);
+ change(box('BL'),false);
+ assert.match(render(),/一键勾选同成本 · 1/);
+ assert.ok(!confirm().checked&&!confirm(true).checked&&publish().disabled);
+ change(box('BL'),true);
+ assert.ok(button('已全部勾选').disabled);
+ click('清空勾选');
+ assert.match(render(),/一键勾选同成本 · 2/);
+});
+
+test('到仓价相同也不能一键勾选人民币成本不同、缺少参考或口径不同的颜色',async()=>{
+ const {render,button,box,change,confirm,publish,submit,calls}=mount('zh',[
+  row('BLUE',{unitCny:32.0001}),row('PINK',{unitCny:null}),row('GREEN',{basis:'purchase_freight'}),row('BLACK',{basis:'unconfirmed'})
+ ]);
+ assert.ok(button('请逐项勾选').disabled);
+ assert.match(render(),/人民币参考成本不同.*人民币参考成本不全.*人民币成本口径不同.*人民币成本口径待核实/);
+ change(box('BLUE'),true);
+ change(confirm(),true);
+ assert.ok(publish().disabled);
+ change(confirm(true),true);
+ await submit();
+ assert.equal(calls[0][1].variants[0].costStatus,'different');
+ assert.equal(calls[0][1].variantsConfirmed,true);
+});
+
+test('一键勾选混合到仓成本时只对差异色追加确认，缺少到仓成本或资料待复核需手选',()=>{
+ const {render,edit,click,selected,button,confirm,publish,change}=mount('id',[
+  row('BLUE'),row('PINK',{totalMinor:8000001}),row('GREEN',{totalMinor:null}),row('BLACK',{needsReview:true,totalMinor:8500000})
+ ]);
+ assert.match(render(),/lebih tinggi IDR 0,01/);
+ click('一键勾选同成本');
+ assert.deepEqual(selected(),['BLUE','PINK']);
+ assert.match(render(),/wh-variant-confirm.*CQS-51-PINK-M/);
+ assert.doesNotMatch(render(),/wh-variant-confirm.*CQS-51-BLUE-M/);
+ change(confirm(),true);
+ change(confirm(true),true);
+ assert.equal(publish().disabled,false);
+ edit('海运费用 / 件','');
+ assert.deepEqual(selected(),[]);
+ assert.ok(button('请逐项勾选').disabled&&publish().disabled);
+});
+
+test('手选差异色占用批量名额，达到 99 色上限时仍有未选颜色',()=>{
+ const variants=[row('SPECIAL',{unitCny:33}),...Array.from({length:99},(_,i)=>row('TONE'+i))];
+ const {change,box,click,button,selected}=mount('zh',variants);
+ assert.match(change(box('SPECIAL'),true),/一键勾选同成本 · 98/);
+ const full=click('一键勾选同成本');
+ assert.equal(selected().length,99);
+ assert.ok(button('已达勾选上限').disabled&&box('TONE98').disabled);
+ assert.doesNotMatch(full,/已全部勾选|一键勾选同成本 · 0/);
+ assert.match(change(box('SPECIAL'),false),/一键勾选同成本 · 1/);
 });
 
 test('人工选中差异、未知、过期或目录外颜色须额外确认，修改成本会撤销自动勾选及确认',async()=>{
@@ -224,7 +305,7 @@ test('人民币参考成本不一致的新颜色必须填写独立成本及凭�
 
 test('印尼语人民币调价预览四舍五入到百位，汇率变更或缺失不能沿用旧确认',async()=>{
  const {render,props,click,edit,change,box,confirm,publish,submit,calls}=mount('id');
- assert.match(render(),/Pilih semua dengan biaya sama · 1/);
+ assert.match(render(),/Pilih biaya CNY yang sama · 1/);
  click('一键勾选同成本');
  change(box('BLUE'),true);
  edit('报价方式','CNY');
@@ -270,7 +351,7 @@ test('雅加达跨日过期的一键勾选必须重选，手选后仍需逐项�
  assert.equal(publish().disabled,false);
  now+=60000;
  assert.match(render(),/勾选条件已变化/);
- assert.ok(button('一键勾选同成本').disabled&&publish().disabled&&confirm().disabled);
+ assert.ok(button('已全部勾选').disabled&&publish().disabled&&confirm().disabled);
  await submit();
  assert.equal(calls.length,0);
  change(box('BLACK'),false);
