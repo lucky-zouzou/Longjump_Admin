@@ -27,11 +27,14 @@ try{
  const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
  requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql','0115_wholesale_return_proofs.sql','0116_campaign_stock_authority.sql');
  requiredMigrations.push('0117_wholesale_daily_fx.sql');
- requiredMigrations.push('0118_finance_feeds.sql','0119_whatsapp.sql','0120_biteship.sql','0121_xendit.sql','0122_document_sources.sql','0123_offline_transport.sql');
+ requiredMigrations.push('0118_finance_feeds.sql','0119_whatsapp.sql','0120_biteship.sql','0121_xendit.sql','0122_document_sources.sql','0123_offline_transport.sql','0124_transport_inbound.sql');
  for(const name of requiredMigrations){
   if(!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name))throw Error('Missing release migration '+name);
  }
  // Exercise the list query and resolve the new tables and views without logging any customer data.
+ sql.prepare('SELECT source_key,receipt_id,leg_item_id FROM transport_inbound_links LIMIT 1').get();
+ sql.prepare('SELECT leg_id,message FROM transport_inbound_issues LIMIT 1').get();
+ sql.prepare('SELECT leg_id,document_no FROM transport_inbound_refs LIMIT 1').get();
  const leads=await readWebsiteLeads(db,actor,{source:'website',listOnly:'1'});
  if(!Array.isArray(leads.records)||!Number.isSafeInteger(leads.dueCount)||!Number.isSafeInteger(leads.poolCount))throw Error('Website lead queues unavailable');
  sql.prepare('SELECT alias_key,warehouse_id FROM qianyi_warehouse_aliases LIMIT 1').get();

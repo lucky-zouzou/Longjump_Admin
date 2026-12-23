@@ -9,6 +9,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createQianyiClient,readQianyiCredentials,qianyiError} from './qianyi-client.mjs';
 import {qianyiDate,qianyiShops,qianyiDayGroups,sanitizeQianyiOrder,sanitizeQianyiReturn,sanitizeQianyiSettlement} from '../lib/qianyi-model.mjs';
 import {saveOutboundRef,saveWarehouseAlias} from './qianyi-outbound-refs.mjs';
+import {readInboundReferences,recheckInboundHistory} from './qianyi-inbound.mjs';
 import {readOutboundHistory,verifyLogWindows} from './qianyi-log-history.mjs';
 import {localOutbound,persistInventoryLogs} from './qianyi-outbound.mjs';
 import {createQianyiStock,validateWarehouseRules,warehouseRuleReview} from './qianyi-stock.mjs';
@@ -202,6 +203,10 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
      const logs=[];
      for(const w of warehouses)logs.push({w,rows:await c.list('QUERY_INVENTORY_LOG_LIST',{warehouseName:w.name,operateTimeFrom:fromDay+' 00:00:00',operateTimeTo:toDay+' 00:00:00',createTimeFrom:fromDay+' 00:00:00',createTimeTo:toDay+' 00:00:00',inventoryType:'AVAILABLE'})});
      logBatch={logs,fetchedAt:iso(),history:[]};
+     // Read-only ASN access is separate from inventory-log access. Never hold
+     // up the stock mirror or mark unrelated shipments as failed without it.
+     try{logBatch.inbound=await readInboundReferences({c,logs,fromDay,toDay});}
+     catch{summary.counts.inboundLookupUnavailable=1;}
      // Never release against a historical lookup alone. Re-read the physical
      // mirror after the log windows and apply both within one transaction.
      const targets=localOutbound(db).filter(s=>s.canLink&&!s.staleRef&&s.warehouseId&&(s.logDate||s.date)<fromDay);
@@ -213,6 +218,11 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
       logBatch.fetchedAt=iso();
       if(history.failed)throw qianyiError(409,history.failed+' 组历史流水未读完整，已保留关联线索，下次同步重试','HISTORY_INCOMPLETE');
      });
+     try{
+      validateWarehouseRules(warehouses,JSON.parse(s.warehouse_rules_json));
+      logBatch.rechecked=await recheckInboundHistory({db,c,warehouses,fromDay,history:logBatch.history,logs});
+      if(logBatch.rechecked.length)logBatch.fetchedAt=iso();
+     }catch{summary.counts.inboundHistoryUnavailable=1;}
     });
     const readCursor=stock.cursor(),startedAt=iso(),rows=[];
     for(const w of warehouses)rows.push(...(await c.list('QUERY_SIMPLE_LIST_INVENTORY_V2',{warehouse:w.name,showEmpty:true,originCurrency:true,fillCostAndGoods:true})).map(x=>pick(x,['sku','skuName','warehouse','warehouseId','total','available','allocated','unavailable','shippingQuantity','totalCost','totalGoods','currency'])));
@@ -254,6 +264,21 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
          failure('outboundHistory',error);
         }
        }
+       if(logBatch.rechecked?.length){
+        db.exec('SAVEPOINT inbound_history');
+        try{
+         const renew=db.prepare('UPDATE qianyi_inventory_logs SET run_id=?,fetched_at=? WHERE source_key=? AND source_hash=? AND run_id=?');
+         for(const l of logBatch.rechecked){
+          if(renew.run(runId,logBatch.fetchedAt,l.source_key,l.source_hash,l.run_id).changes!==1)throw Error('changed');
+         }
+         db.exec('RELEASE inbound_history');
+         summary.counts.historicalInbounds=logBatch.rechecked.length;
+        }catch{
+         db.exec('ROLLBACK TO inbound_history; RELEASE inbound_history');
+         summary.counts.inboundHistoryUnavailable=1;
+        }
+       }
+       if(logBatch.inbound)save('inventoryAsn','all',fromDay,toDay,logBatch.inbound,runId);
        save('inventoryLogs','status',fromDay,toDay,[{status:'available',count}],runId);
        db.exec('RELEASE inventory_logs');
        summary.counts.inventoryLogs=count;
@@ -275,6 +300,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
      db.exec('ROLLBACK');
      delete summary.counts.inventoryLogs;
      delete summary.counts.historicalOutbounds;
+     delete summary.counts.historicalInbounds;
      throw e;
     }
    });
@@ -347,7 +373,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     rows:lines.map(l=>pick(l,['sku','currency','qty','amount','shopId'])),issues:g.issues.length?['源单待复核']:[]};
   }
   const daily=snapshotsByDay.map(x=>({...pick(x,['scope','fetched_at']),groups:JSON.parse(x.payload_json).filter(scope).map(dailyScope).filter(g=>!managed||g.shopIds.length)}));
-  const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\',\'amount_scan\',\'inventoryLogScan\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
+  const snapshots=managed?[]:db.prepare('SELECT kind,scope,from_date,to_date,count,fetched_at FROM qianyi_snapshots WHERE kind NOT IN (\'orders\',\'daily\',\'amount_scan\',\'inventoryLogScan\',\'inventoryAsn\')').all().filter(x=>finance||!['settlement','returns','products','inventory','warehouses'].includes(x.kind));
   const settlements=finance?db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='settlement'").all().map(x=>({channel:x.scope,from:x.from_date,to:x.to_date,fetchedAt:x.fetched_at,count:x.count,amounts:sumSettlement(JSON.parse(x.payload_json).filter(r=>allowed.has(String(r.shopId))),x.scope)})):[];
   const config=settings();
   const matching=admin?qianyiMatchingReport(db.prepare('SELECT sku FROM sku_settings').all(),JSON.parse(db.prepare("SELECT payload_json FROM qianyi_snapshots WHERE kind='products' AND scope='all'").get()?.payload_json||'[]').filter(p=>!JSON.parse(config.excluded_skus_json).includes(p.sku)),daily):null;

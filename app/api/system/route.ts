@@ -18,6 +18,7 @@ import {overlapMessage} from "../../../lib/sales-completeness.mjs";
 import {workspaceTasks} from "../../../lib/workspace-tasks.mjs";
 import {purchaseDocumentsForSubmission,FactoryDocumentError,keyOf} from "../../../lib/purchase-documents.mjs";
 import {packingTransportContext,mergedPackingTransportContext} from "../../../lib/factory-documents.mjs";
+import {inboundSummaries,linkTransportInbound} from "../../../lib/transport-inbound.mjs";
 import {cardSummaries} from "../../../lib/best-tracking-auto.mjs";
 import {moduleSnapshot,MODULE_FIELDS,mobileModules,hasIndependentLedger} from "../../../lib/workspace-model.mjs";
 import {readHistory,historyCsv,HistoryError} from "../../../lib/history-query.mjs";
@@ -35,7 +36,7 @@ import {queueForecastKeys,rankProductionOrders} from "../../../lib/production-pr
 import {forecastSnapshot,openingForecasts,readForecastHistory} from "../../../lib/forecast-review.mjs";
 import {loadForecast} from "../../../lib/forecast";
 import { PLAN_ACTIONS, managePlan } from "../../../lib/plan-changes.mjs";
-import {confirmShelf,repairShelf,transportHold} from "../../../lib/transport-closure.mjs";
+import {blockedShelfSql,confirmShelf,repairShelf,transportHold} from "../../../lib/transport-closure.mjs";
 import { resolveInventoryHoldSources, transportCompletionStatements } from "../../../lib/inventory-holds.mjs";
 import { guardStatement, atomicBatch, assertWritable, ConflictError } from "../../../lib/atomic.mjs";
 import { countStatements, reversalStatements } from "../../../lib/inventory-guard.mjs";
@@ -199,6 +200,9 @@ export async function GET(request:Request) {
     const ownChannel=actor.role==='运营'?' AND channel=?':'',boundsArgs=[...dateArgs,...(actor.role==='运营'?[actor.channel]:[])];
     const summary=needs("metrics")||needs("issues");
     const salesSummary=summary||needs("salesScopeStatus")||needs("salesTopSkus");
+    // Every selected shipment must include all its legs, including siblings
+    // already on shelf. Apply actor visibility before computing progress.
+    const transportSelection=`SELECT id FROM transport_batches WHERE status<>'completed' OR id IN (SELECT l.batch_id FROM transport_inbound_issues e JOIN transport_legs l ON l.id=e.leg_id) OR id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200)`;
     const transport=summary||needs("transportBatches")||needs("transportReceipts");
     const shipping=summary||needs("shipmentBatches")||needs("shipmentReceipts");
     const production=shipping||transport||needs("productionOrders")||needs("productionTracking")||needs("newProductProjects")||(actor.role==="工厂"&&needs("purchaseOrders"));
@@ -247,10 +251,10 @@ export async function GET(request:Request) {
           r.shipped_date offlineShippedDate,r.packing_no offlinePackingNo,
           (SELECT group_concat(n.packing_no,'、') FROM factory_dispatch_notices n WHERE n.transport_batch_id=b.id) packingNumbers
           FROM transport_batches b LEFT JOIN offline_transport_requests r ON r.batch_id=b.id`:" FROM transport_batches b"}
-        WHERE b.status<>'completed' OR b.id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200) ORDER BY b.updated_at DESC`) : all("SELECT * FROM transport_batches WHERE 1=0"),
-      !(transport||production) ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_batch_items WHERE batch_id IN (SELECT id FROM transport_batches WHERE status<>'completed' OR id IN (SELECT id FROM transport_batches ORDER BY updated_at DESC LIMIT 200)) ORDER BY updated_at DESC") : all("SELECT * FROM transport_batch_items WHERE 1=0"),
-      !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT l.*,v.id void_id,v.kind void_kind,v.reason void_reason,v.discrepancy_reason void_discrepancy_reason,v.history_json void_history_json,v.actor_name void_actor_name,v.created_at void_created_at FROM transport_legs l LEFT JOIN transport_leg_voids v ON v.leg_id=l.id WHERE l.stage NOT IN ('on_shelf','voided') OR l.id IN (SELECT id FROM transport_legs ORDER BY updated_at DESC LIMIT 400) ORDER BY l.updated_at DESC") : all("SELECT * FROM transport_legs WHERE 1=0"),
-      !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_leg_items WHERE leg_id IN (SELECT id FROM transport_legs WHERE stage NOT IN ('on_shelf','voided') OR id IN (SELECT id FROM transport_legs ORDER BY updated_at DESC LIMIT 400)) ORDER BY updated_at DESC") : all("SELECT * FROM transport_leg_items WHERE 1=0"),
+        WHERE b.id IN (${transportSelection}) ORDER BY b.updated_at DESC`) : all("SELECT * FROM transport_batches WHERE 1=0"),
+      !(transport||production) ? [] : canReadDomain(actor.role,"transport") ? all(`SELECT * FROM transport_batch_items WHERE batch_id IN (${transportSelection}) ORDER BY updated_at DESC`) : all("SELECT * FROM transport_batch_items WHERE 1=0"),
+      !transport ? [] : canReadDomain(actor.role,"transport") ? all(`SELECT l.*,v.id void_id,v.kind void_kind,v.reason void_reason,v.discrepancy_reason void_discrepancy_reason,v.history_json void_history_json,v.actor_name void_actor_name,v.created_at void_created_at FROM transport_legs l LEFT JOIN transport_leg_voids v ON v.leg_id=l.id WHERE l.batch_id IN (${transportSelection}) ORDER BY l.updated_at DESC`) : all("SELECT * FROM transport_legs WHERE 1=0"),
+      !transport ? [] : canReadDomain(actor.role,"transport") ? all(`SELECT i.*,CASE WHEN i.pending_shelf_qty>0 THEN ${blockedShelfSql()} ELSE 0 END AS shelfBlocked FROM transport_leg_items i WHERE leg_id IN (SELECT id FROM transport_legs WHERE batch_id IN (${transportSelection})) ORDER BY updated_at DESC`) : all("SELECT * FROM transport_leg_items WHERE 1=0"),
       !needs("transportReceipts") ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_receipts ORDER BY received_at DESC LIMIT 500") : all("SELECT * FROM transport_receipts WHERE 1=0"),
       !needs("transportReceipts") ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_receipt_items ORDER BY created_at DESC LIMIT 3000") : all("SELECT * FROM transport_receipt_items WHERE 1=0"),
       !transport ? [] : canReadDomain(actor.role,"transport") ? all("SELECT * FROM transport_shelf_confirmations ORDER BY confirmed_at DESC") : all("SELECT * FROM transport_shelf_confirmations WHERE 1=0"),
@@ -385,7 +389,7 @@ export async function GET(request:Request) {
       const source=transportBatchItemById.get(item.batch_item_id)??{};
       const rows=transportLegItemsByLeg.get(item.leg_id)??[];
       const production=productionItemById.get(source.production_order_item_id),purchase=purchaseItemById.get(production?.purchase_order_item_id),order=purchaseById.get(purchase?.purchase_order_id),leg=transportLegRows.find(l=>l.id===item.leg_id);
-      rows.push({...item,orderRef:hasPermission(actor.role,"transport.create")||actor.role==="海运"?order?.order_ref:undefined,writeoffRequest:holdReviews.get(item.id),quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
+      rows.push({...item,shelfBlocked:!!item.shelfBlocked,orderRef:hasPermission(actor.role,"transport.create")||actor.role==="海运"?order?.order_ref:undefined,writeoffRequest:holdReviews.get(item.id),quantityChain:deliveryQuantityChain({leg:leg||{},item,production,purchase,document:order?.document_json,effectiveDocument:order?.quantity_document_json||order?.document_json}),name:source.name||"",seriesName:source.series_name||"",productionOrderId:source.production_order_id||"",shelfConfirmations:transportShelfRows.filter((row)=>row.leg_item_id===item.id)});
       transportLegItemsByLeg.set(item.leg_id,rows);
     }
     const roleVisibleTransportLegs=transportLegRows.filter((leg)=>{
@@ -394,6 +398,7 @@ export async function GET(request:Request) {
       return true;
     });
     const bestCards=module==="batches"&&roleVisibleTransportLegs.length?await cardSummaries(database(),roleVisibleTransportLegs.map(l=>l.id)):new Map();
+    const inbound=await inboundSummaries(database(),roleVisibleTransportLegs.map(l=>l.id));
     const unfinishedBatches=new Set(transportLegRows.filter(l=>!["on_shelf","voided"].includes(l.stage)).map(l=>l.batch_id));
     const strandedBatches=new Set(transportRows.filter(b=>b.status!=="completed"&&!unfinishedBatches.has(b.id)).map(b=>b.id));
     const transportLegViews:AnyRow[]=roleVisibleTransportLegs.map((leg):AnyRow=>{
@@ -408,16 +413,19 @@ export async function GET(request:Request) {
       const received=items.reduce((sum,row)=>sum+Number(row.received_qty||0),0);
       const sellable=items.reduce((sum,row)=>sum+Number(row.sellable_qty||0),0);
       if(leg.stage==="shelf_pending"&&pendingShelf===0)stageOwner=items.some(i=>i.writeoffRequest)?"管理员":"供应链";
+      const receipt=inbound.map.get(leg.id);
+      const autoInbound=receipt?.autoInbound||inbound.external&&(bestCards.get(leg.id)||[]).some((b:AnyRow)=>!b.error&&!b.timelineConflict);
+      const awaitingEvidence=leg.stage==="awaiting_receipt"&&autoInbound;
       const exceptions:Array<{level:string;type:string;detail:string}>=[];
-      if(threshold!==null&&age>threshold) exceptions.push({level:"red",type:"节点停滞",detail:`已${age}天未更新，请${stageOwner}跟进`});
+      if(!awaitingEvidence&&threshold!==null&&age>threshold) exceptions.push({level:"red",type:"节点停滞",detail:`已${age}天未更新，请${stageOwner}跟进`});
       if(["sea_freight","port_arrived","customs_clearance","last_mile_delivery"].includes(leg.stage)&&!leg.eta) exceptions.push({level:"amber",type:"缺少ETA",detail:"目的地运输分批尚未维护ETA"});
-      if(etaDays!==null&&etaDays<0&&!['shelf_pending','on_shelf','voided'].includes(leg.stage)) exceptions.push({level:"red",type:"ETA逾期",detail:`预计到仓已逾期${Math.abs(etaDays)}天`});
+      if(!awaitingEvidence&&etaDays!==null&&etaDays<0&&!['shelf_pending','on_shelf','voided'].includes(leg.stage)) exceptions.push({level:"red",type:"ETA逾期",detail:`预计到仓已逾期${Math.abs(etaDays)}天`});
       if(quarantine>0) exceptions.push({level:"amber",type:"隔离库存",detail:`${quarantine}件待质检或报损处理`});
       const voidRecord=leg.void_id?{id:leg.void_id,kind:leg.void_kind,reason:leg.void_reason,discrepancyReason:leg.void_discrepancy_reason,historyRefs:parseJson(leg.void_history_json,[]),actorName:leg.void_actor_name,createdAt:leg.void_created_at}:null;
       const shelfRepair=(leg.stage==="shelf_pending"&&items.length>0&&pendingShelf===0&&quarantine===0&&received===Number(leg.total_qty))||
         (leg.stage==="on_shelf"&&strandedBatches.has(leg.batch_id));
       if(shelfRepair)exceptions.push({level:"amber",type:"上架状态待核",detail:"请供应链核对凭证并恢复状态，不重复登记上架"});
-      return {...leg,shelfRepair,void:voidRecord,voidRecord,canVoid:hasPermission(actor.role,"transport.void")&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)>=0&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)<=5&&received===0&&pendingShelf===0&&sellable===0&&quarantine===0,stage_owner:stageOwner,items,bestTracking:bestCards.get(leg.id)||[],evidence:parseJson(leg.evidence_json,[]),stageAgeDays:age,exceptions,pendingShelfQty:pendingShelf,quarantineQty:quarantine,receivedQty:received,sellableQty:sellable,progress:['on_shelf','voided'].includes(leg.stage)?1:Math.max(0,stageIndex)/(TRANSPORT_STAGE_ORDER.length-1)};
+      return {...leg,...receipt,autoInbound,shelfRepair,void:voidRecord,voidRecord,canVoid:hasPermission(actor.role,"transport.void")&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)>=0&&TRANSPORT_STAGE_ORDER.indexOf(leg.stage)<=5&&received===0&&pendingShelf===0&&sellable===0&&quarantine===0,stage_owner:stageOwner,items,bestTracking:bestCards.get(leg.id)||[],evidence:parseJson(leg.evidence_json,[]),stageAgeDays:age,exceptions,pendingShelfQty:pendingShelf,quarantineQty:quarantine,receivedQty:received,sellableQty:sellable,progress:['on_shelf','voided'].includes(leg.stage)?1:Math.max(0,stageIndex)/(TRANSPORT_STAGE_ORDER.length-1)};
     });
     const transportLegsByBatch=new Map<string,AnyRow[]>();
     for(const leg of transportLegViews){const rows=transportLegsByBatch.get(leg.batch_id)??[];rows.push(leg);transportLegsByBatch.set(leg.batch_id,rows);}
@@ -426,7 +434,7 @@ export async function GET(request:Request) {
       const batchItems=transportItemRows.filter((item)=>item.batch_id===batch.id);
       const visibleSkuIds=new Set(legs.flatMap((leg)=>leg.items.map((item:AnyRow)=>item.batch_item_id)));
       const visibleItems=batchItems.filter((item)=>actor.role!=="运营"&&actor.role!=="海运"||visibleSkuIds.has(item.id));
-      const exceptions=legs.flatMap((leg)=>leg.exceptions.map((issue:AnyRow)=>({...issue,legNo:leg.leg_no,site:leg.site,channel:leg.channel})));
+      const exceptions=legs.flatMap((leg)=>[...leg.exceptions,...leg.inboundIssues.map((i:AnyRow)=>({level:"amber",type:"到仓核对",detail:[i.documentNo,i.sku,i.message].filter(Boolean).join(" · ")}))].map((issue:AnyRow)=>({...issue,legNo:leg.leg_no,site:leg.site,channel:leg.channel})));
       return {...batch,legs,items:visibleItems,exceptions,visibleLegCount:legs.length,visibleSkuCount:new Set(visibleItems.map((item)=>item.sku)).size,visibleQty:legs.reduce((sum,leg)=>sum+Number(leg.total_qty||0),0)};
     }).filter((batch)=>actor.role!=="运营"&&actor.role!=="海运"||batch.legs.length>0)
       .sort((a,b)=>Number(b.exceptions.some((row:AnyRow)=>row.level==="red"))-Number(a.exceptions.some((row:AnyRow)=>row.level==="red"))||Date.parse(b.updated_at)-Date.parse(a.updated_at));
@@ -659,6 +667,7 @@ export async function POST(request:Request) {
     if (action === "voidTransportLeg") return Response.json(await voidTransportLeg(database(),actor,payload));
     if (action === "advanceTransportLeg") return await advanceTransportLeg(actor,payload);
     if (action === "updateTransportLegPlan") return await updateTransportLegPlan(actor,payload);
+    if (action === "linkTransportInbound") return Response.json(await linkTransportInbound(database(),actor,{legId:payload.legId,documentNo:payload.documentNo,version:payload.version,remove:payload.remove}));
     if (action === "receiveTransportLeg") return await receiveTransportLeg(actor,payload);
     if (action === "confirmTransportShelf") return await confirmTransportShelf(actor,payload);
     if (action === "advanceBatch") return await advanceBatch(actor, payload);
@@ -1367,7 +1376,11 @@ async function receiveTransportLeg(actor:Actor,payload:AnyRow){
   if(actor.role==="海运") requireAssignedActor(actor,"海运",leg.assigned_user_id,"运输分腿");
   const expectedVersion=payload.version==null?Number(leg.version):Number(payload.version);
   if(!Number.isSafeInteger(expectedVersion)||expectedVersion!==Number(leg.version)) throw new HttpError(409,"签收记录已更新，请刷新后核对剩余可收数量");
-  if(await db.prepare("SELECT id FROM transport_receipts WHERE receipt_no=?").bind(receiptNo).first()) throw new HttpError(409,"到仓单号已经登记");
+  if(await db.prepare(`SELECT 1 FROM transport_receipts WHERE receipt_no=? COLLATE NOCASE
+    UNION ALL SELECT 1 FROM inbound_documents WHERE receipt_no=? COLLATE NOCASE
+    UNION ALL SELECT 1 FROM inbound_receipts WHERE receipt_no=? COLLATE NOCASE
+    UNION ALL SELECT 1 FROM transport_inbound_links WHERE document_no=? OR asn_no=?`).bind(receiptNo,receiptNo,receiptNo,receiptNo,receiptNo).first())
+    throw new HttpError(409,"到仓单号已经登记，请核对历史入库记录，勿重复入库");
   const sourceItems=await all("SELECT li.*,bi.name FROM transport_leg_items li JOIN transport_batch_items bi ON bi.id=li.batch_item_id WHERE li.leg_id=?",[legId]);
   const inputMap=new Map<string,{received:number;quarantine:number}>();
   if(!Array.isArray(payload.items)||!payload.items.length)throw new HttpError(400,"缺少到仓明细");

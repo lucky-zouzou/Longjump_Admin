@@ -5,7 +5,7 @@ import {readFileSync,statSync} from 'node:fs';
 export const QIANYI_SERVICES=Object.freeze({
  QUERY_SHOP_LIST:'shop',QUERY_WAREHOUSE_LIST:'warehouse',QUERY_SIMPLE_LIST_SKU:'sku',QUERY_SYS_SKU_LIST_SKU:'sku',
  QUERY_SALES_ORDER_LIST:'salesOrder',QUERY_SALES_ORDER_NUMBER_LIST:'salesOrder',
- QUERY_RETURN_ORDER_LIST:'returnOrder',QUERY_SIMPLE_LIST_INVENTORY_V2:'inventory',QUERY_INVENTORY_LOG_LIST:'inventory',
+ QUERY_ASN_LIST:'asn',QUERY_RETURN_ORDER_LIST:'returnOrder',QUERY_SIMPLE_LIST_INVENTORY_V2:'inventory',QUERY_INVENTORY_LOG_LIST:'inventory',
  QUERY_SHOPEE_TRANSACTION_DETAIL_LIST:'report',QUERY_TIKTOK_TRANSACTION_DETAIL_LIST:'report',
 });
 const hosts=new Set(['https://www.qianyierp.com','https://asia.qianyierp.com']);
@@ -30,7 +30,7 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    await pause(Math.max(0,600-(now()-lastAt)));lastAt=now();
    const fields={appId:config.appId,bizParam:JSON.stringify(bizParam),serviceType,timestamp:String(now())};
    const form=new FormData();for(const[k,v]of Object.entries(fields))form.set(k,v);form.set('sign',signQianyi(fields,config.appSecret));
-   let response,outer;try{response=await fetchImpl(`${config.baseUrl}/api/v1/${endpoint}`,{method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(30000)});if(response.ok)outer=await response.json();}catch{throw qianyiError(503,'千易连接超时或返回格式异常，请稍后重试','NETWORK');}
+   let response,outer;try{response=await fetchImpl(`${config.baseUrl}/api/v1/${endpoint}`,{method:'POST',body:form,redirect:'error',signal:AbortSignal.timeout(serviceType==='QUERY_ASN_LIST'?5000:30000)});if(response.ok)outer=await response.json();}catch{throw qianyiError(503,'千易连接超时或返回格式异常，请稍后重试','NETWORK');}
    if(!response.ok)throw qianyiError(503,response.status===429?'千易请求限流，请稍后重试':'千易服务暂不可用',`HTTP_${response.status}`);
    const failure=x=>x?.state==='failure'||x?.notSuccess===true||(x?.errorCode!=null&&!['','0',0].includes(x.errorCode));
    const code=x=>/^[A-Za-z0-9_.-]{1,80}$/.test(String(x?.errorCode||''))?String(x.errorCode):'REMOTE_ERROR';

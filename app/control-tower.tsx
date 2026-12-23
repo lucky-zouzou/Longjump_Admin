@@ -58,6 +58,7 @@ const ProductionOrders=lazyWorkspace(()=>import("./production-workflow").then(m=
 const ReplenishmentExport=lazyWorkspace(()=>import("./replenishment-export"));
 const ReplenishmentHistory=lazyWorkspace(()=>import("./replenishment-history"));
 const TransportLegCard=lazyWorkspace(()=>import("./transport-workflow"));
+const TransportBatchHeader=lazyWorkspace(()=>import("./transport-workflow").then(m=>({default:m.TransportBatchHeader})));
 const TransportCreated=lazyWorkspace(()=>import("./transport-workflow").then(m=>({default:m.TransportCreated})));
 const PurchaseQuantityChanges=lazyWorkspace(()=>import("./purchase-quantity-changes"));
 const PlanChanges=lazyWorkspace(()=>import("./plan-changes"));
@@ -1020,7 +1021,17 @@ function TransportControl({data,act,busy,reviewId}:{reviewId?:string;data:Snapsh
       {importMode?null:!creating?<div className="notice info">新版采购单请到“系列采购与生产 → 采购、发货通知与装箱清单”，复核工厂装箱清单后创建海运批次。手动新建仅供历史订单使用，当前有 <strong>{ready.length}</strong> 个质检通过且未发完的SKU。建立主批次后仍保留生产单、系列和SKU追溯。</div>:<div className="inline-editor"><div className="form-grid"><Field label="运输主批次号"><input value={form.batchNo} onChange={e=>setForm({...form,batchNo:e.target.value})}/></Field><Field label="柜号"><input value={form.containerNo} onChange={e=>setForm({...form,containerNo:e.target.value})}/></Field><Field label="提单号"><input value={form.billNo} onChange={e=>setForm({...form,billNo:e.target.value})}/></Field><Field label="承运商"><select value={form.carrierName} onChange={e=>setForm({...form,carrierName:e.target.value})}><option value="">请选择</option>{data.businessPartners.filter(row=>row.type==="carrier"&&Number(row.active)).map(row=><option key={row.id}>{row.name}</option>)}</select></Field></div><div className="table-wrap"><table><thead><tr><th>系列</th><th>SKU</th><th className="num">剩余可发</th><th className="num">本批发货</th><th>目的地分配（可手调）/目的仓</th></tr></thead><tbody>{ready.length===0?<tr><td colSpan={5}><Empty>暂无质检通过且待发的SKU</Empty></td></tr>:ready.map(item=><tr key={item.id}><td>{item.seriesName}</td><td><SkuLabel sku={item.sku}/></td><td className="num">{fmt(item.remainingToShip)}</td><td className="num"><input className="qty-input" type="number" min="0" max={item.remainingToShip} value={selected[item.id]||"0"} onChange={e=>changeShipQty(item,e.target.value)}/></td><td>{(item.allocations||[]).map((row:Row)=>{const key=`${item.id}|${row.site}|${row.channel}`;return <div className="destination-allocation" key={key}><span>{row.site} · {row.channel}</span><input className="qty-input" type="number" min="0" value={allocationDraft[key]||"0"} onChange={e=>setAllocationDraft({...allocationDraft,[key]:e.target.value})}/><select value={warehouseDraft[key]||""} onChange={e=>setWarehouseDraft({...warehouseDraft,[key]:e.target.value})}><option value="">目的仓</option>{data.warehouses.filter(warehouse=>Number(warehouse.active)&&warehouse.site===row.site&&warehouse.channel===row.channel).map(warehouse=><option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>)}</select></div>})}</td></tr>)}</tbody></table></div><div className="notice info">短装或分批发货时，请人工确认每个SKU的目的地分配；系统会校验累计数量不能超过原始运营需求。</div><div className="form-actions"><button className="btn primary" disabled={busy||!form.batchNo||!form.carrierName||!Object.values(selected).some(value=>Number(value)>0)} onClick={create}>生成主批次与目的地分腿</button></div></div>}
     </Panel>}
     <Panel title="运输主批次（默认汇总、异常优先）" desc="主批次可跨系列；每个目的地分腿拥有独立ETD、ETA、到港、清关、派送、到仓和上架状态" action={voidedCount>0?<button className="btn" onClick={()=>setShowVoided(!showVoided)}>{showVoided?"隐藏已关闭旧单":`查看已关闭旧单（${voidedCount}）`}</button>:undefined}>
-      {visibleBatches.length===0?<Empty>{voidedCount?"当前没有待处理的运输主批次，已关闭旧单可展开追溯。":"暂无新版运输主批次"}</Empty>:<div className="batch-card-list">{visibleBatches.map(batch=><article className={classNames("batch-card",batch.exceptions.length&&"has-warning")} key={batch.id} id={`transport-${batch.id}`} style={{scrollMarginTop:100}}><header><div><span>{batch.batch_no}</span>{batch.offlineShippedDate&&<p>线下已发货补录 · {batch.offlineShippedDate} · {batch.offlinePackingNo}</p>}{batch.packingNumbers&&<p>已复核装箱单 · {batch.packingNumbers}</p>}<h4>{batch.carrier_name}</h4><p>{fmt(batch.series_count)}个系列 · {fmt(batch.visibleSkuCount)}个SKU · 原始发运 {fmt(batch.visibleQty)}件{batch.voidedQty>0&&`（已关闭旧单 ${fmt(batch.voidedQty)}件）`}</p></div><Pill tone={batch.status==="completed"?"green":batch.exceptions.length?"amber":"blue"}>{batch.legs.every((leg:Row)=>leg.stage==="voided")?"已关闭旧单":batch.status==="completed"?"已结束":batch.status==="booking"?"待订舱交接":"运输中"}</Pill></header>{createdId===batch.id&&!batch.offlineShippedDate&&batch.legs.some((leg:Row)=>leg.stage==="booking")&&<TransportCreated batchNo={batch.batch_no}/>}<div className="transport-leg-list">{batch.legs.map((leg:Row)=><TransportLegCard key={leg.id} leg={leg} carrier={batch.carrier_name} actor={data.actor} users={data.users} act={act} busy={busy} onReceive={()=>setReceivingLeg(receivingLeg===leg.id?"":leg.id)} receipt={activeLeg?.id===leg.id?<TransportReceipt key={leg.id} leg={leg} act={act} busy={busy} close={()=>setReceivingLeg("")}/>:undefined}/>)}</div></article>)}</div>}
+      {visibleBatches.length===0?<Empty>{voidedCount?"当前没有待处理的运输主批次，已关闭旧单可展开追溯。":"暂无新版运输主批次"}</Empty>:<div className="batch-card-list">
+        {visibleBatches.map(batch=><article className={classNames("batch-card",batch.exceptions.length&&"has-warning")} key={batch.id} id={`transport-${batch.id}`} style={{scrollMarginTop:100}}>
+          <TransportBatchHeader batch={batch}/>
+          {createdId===batch.id&&!batch.offlineShippedDate&&batch.legs.some((leg:Row)=>leg.stage==="booking")&&<TransportCreated batchNo={batch.batch_no}/>}
+          <div className="transport-leg-list">{batch.legs.map((leg:Row)=>
+            <TransportLegCard key={leg.id} leg={leg} carrier={batch.carrier_name} actor={data.actor} users={data.users} act={act} busy={busy}
+              onReceive={()=>setReceivingLeg(leg.id)}
+              receipt={activeLeg?.id===leg.id?<TransportReceipt key={leg.id} leg={leg} act={act} busy={busy} close={()=>setReceivingLeg("")}/>:undefined}/>
+          )}</div>
+        </article>)}
+      </div>}
     </Panel>
   </>;
 }
@@ -1032,8 +1043,20 @@ function TransportReceipt({leg,act,busy,close}:{leg:Row;act:Act;busy:boolean;clo
   const [form,setForm]=useState({receiptNo:"",proofRef:"",note:"目的地仓签收"});
   const [draft,setDraft]=useState<Record<string,{qty:string;quarantine:string}>>({});
   const items=leg.items.filter((item:Row)=>Number(item.qty)>Number(item.received_qty||0)).map((item:Row)=>({...item,remaining:Number(item.qty)-Number(item.received_qty||0)}));
-  const submit=async()=>{setError("");const result=await act("receiveTransportLeg",{legId:leg.id,version:leg.version,...form,items:items.filter((item:Row)=>Number(draft[item.id]?.qty)>0).map((item:Row)=>({id:item.id,receivedQty:Number(draft[item.id]?.qty),quarantineQty:Number(draft[item.id]?.quarantine||0)}))},"到仓已登记：合格品进入待上架，异常品进入隔离",setError);if(result)close();};
+  // Capture the version the user actually saw when opening the form. New
+  // inbound matches can arrive while they are entering a manual receipt.
+  const [version]=useState(leg.version);
+  const stale=version!==leg.version||leg.stage!=="awaiting_receipt";
+  const entered=items.map((item:Row)=>({id:item.id,remaining:item.remaining,receivedQty:Number(draft[item.id]?.qty||0),quarantineQty:Number(draft[item.id]?.quarantine||0)}));
+  const invalid=entered.some((row:Row)=>!Number.isSafeInteger(row.receivedQty)||!Number.isSafeInteger(row.quarantineQty)||row.receivedQty<0||row.receivedQty>row.remaining||row.quarantineQty<0||row.quarantineQty>row.receivedQty);
+  const submit=async()=>{
+    if(stale||invalid)return;
+    setError("");
+    const result=await act("receiveTransportLeg",{legId:leg.id,version,...form,items:entered.filter((row:Row)=>row.receivedQty>0).map(({id,receivedQty,quarantineQty}:Row)=>({id,receivedQty,quarantineQty}))},"到仓已登记，合格品可先上架，异常品进入隔离",setError);
+    if(result)close();
+  };
   return <div ref={target} style={{scrollMarginTop:90}}><Panel context title={`到仓登记 · ${leg.leg_no}`} desc={`${leg.site} · ${leg.channel} · ${leg.warehouse_name}`} action={<button type="button" className="btn" disabled={busy} onClick={close}>关闭</button>}>
+    {leg.autoInbound&&<p className="notice info">仅补录尚未关联的到仓单。先核对上方入库明细，已入库的货物请勿重复登记。</p>}
     <DocumentReader kind="receipt" busy={busy} hint="按到仓明细逐款识别，批次写入说明。提交前请核对实收、隔离数量和到仓凭证。" onApply={v=>{
       if(!v.sku||!v.qty)throw Error("请核实 SKU 和实收数量");
       const [r]=matchImportItems([{sku:v.sku,qty:Number(v.qty),_row:1}],items);
@@ -1046,8 +1069,10 @@ function TransportReceipt({leg,act,busy,close}:{leg:Row;act:Act;busy:boolean;clo
     <div className="form-grid"><Field label="到仓单号"><input value={form.receiptNo} onChange={e=>setForm({...form,receiptNo:e.target.value})}/></Field><Field label="到仓凭证"><input value={form.proofRef} onChange={e=>setForm({...form,proofRef:e.target.value})}/></Field><Field label="说明" span={2}><input value={form.note} onChange={e=>setForm({...form,note:e.target.value})}/></Field></div>
     <div className="table-wrap"><table><thead><tr><th>SKU</th><th>剩余可收</th><th>本次实收</th><th>其中隔离 / 破损</th></tr></thead><tbody>{items.map((item:Row)=><tr key={item.id}><td><SkuLabel sku={item.sku}/>{item.orderRef&&<div className="cell-note">{item.orderRef}</div>}</td><td>{item.remaining}</td><td><input aria-label={`${item.sku}实收数量`} type="number" min="0" max={item.remaining} step="1" value={draft[item.id]?.qty||""} onChange={e=>setDraft({...draft,[item.id]:{qty:e.target.value,quarantine:draft[item.id]?.quarantine||"0"}})}/></td><td><input aria-label={`${item.sku}隔离数量`} type="number" min="0" max={draft[item.id]?.qty||0} step="1" value={draft[item.id]?.quarantine||"0"} onChange={e=>setDraft({...draft,[item.id]:{qty:draft[item.id]?.qty||"",quarantine:e.target.value}})}/></td></tr>)}</tbody></table></div>
     {error&&<p className="notice error" role="alert">{error}</p>}
-    <p className="notice info">按仓库签收凭证填写实际数量，可分次登记。合格品先进入待上架，破损品进入隔离；由站点运营确认上架后才增加可售库存。</p>
-    <div className="form-actions"><button className="btn primary" type="button" disabled={busy||!form.receiptNo||!form.proofRef||!Object.values(draft).some(row=>Number(row.qty)>0)} onClick={submit}>确认本次签收</button></div>
+    {stale?<p role="alert" className="notice warn">到仓记录已更新，请关闭后核对最新实收，再补录尚未登记的数量。</p>:
+      invalid?<p role="alert" className="notice warn">请填写非负整数。实收不能超过剩余可收数量，隔离不能超过本次实收。</p>:
+      <p className="notice info">按仓库凭证分次登记实收。运营可先确认合格品上架，破损品进入隔离。千易接管的库存按同步结果显示。</p>}
+    <div className="form-actions"><button className="btn primary" type="button" disabled={busy||stale||invalid||!form.receiptNo.trim()||!form.proofRef.trim()||!entered.some((row:Row)=>row.receivedQty>0)} onClick={submit}>确认本次签收</button></div>
   </Panel></div>;
 }
 
