@@ -49,6 +49,7 @@ const FactoryStock=lazyWorkspace(()=>import("./factory-stock"));
 const FactoryDocuments=lazyWorkspace(()=>import("./factory-documents"));
 const PurchasePreparation=lazyWorkspace(()=>import("./factory-documents").then(m=>({default:m.PurchasePreparation})));
 import './factory-documents.css';
+import {useDispatchWorkspace} from './dispatch-workspace';
 const SalesImportHistory=lazyWorkspace(()=>import("./sales-import-history"));
 import {matchImportItems} from "../lib/tabular-import.mjs";
 const ForecastSettings=lazyWorkspace(()=>import("./forecast-settings"));
@@ -437,8 +438,8 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="factory-stock" && <FactoryStock/>}
         {tab==="execution-finance" && <ExecutionFinance/>}
         {tab==="production-tracking" && <ProductionTracking/>}
-        {tab==="fulfillment" && <Fulfillment data={data} act={act} busy={busy} onRefresh={()=>refresh(true)}/>}
-        {tab==="batches" && <Batches key={route.entity} initialId={route.entity} data={data} act={act} busy={busy}/>}
+        {tab==="fulfillment" && <Fulfillment key={actorScope(actor)} dispatchView={route.view==="dispatch"} goDispatch={()=>setTab("fulfillment",{view:"dispatch",entity:"dispatch-orders"})} data={data} act={act} busy={busy} onRefresh={()=>refresh(true)}/>}
+        {tab==="batches" && <Batches key={route.entity} initialId={route.entity} goDispatch={()=>setTab("fulfillment",{view:"dispatch",entity:"dispatch-orders"})} data={data} act={act} busy={busy}/>}
         {tab==="master" && <MasterData data={data} act={act} busy={busy}/>}
         {tab==="audit" && <Audit data={data}/>}
         {tab==="users" && <UserManagement users={data.users} actorId={actor.id} act={act} busy={busy} onCreated={()=>refresh(true)}/>}
@@ -969,26 +970,34 @@ function Approvals({data,act,busy,goWholesale,goInventory}:{data:Snapshot;act:Ac
   </>;
 }
 
-function Fulfillment({data,act,busy,onRefresh}:{data:Snapshot;act:Act;busy:boolean;onRefresh:()=>Promise<unknown>}){
+function Fulfillment({data,act,busy,onRefresh,dispatchView,goDispatch}:{goDispatch:()=>void;data:Snapshot;act:Act;busy:boolean;onRefresh:()=>Promise<unknown>;dispatchView:boolean}){
+  const revision=JSON.stringify([...data.productionOrders,...data.purchaseOrders].map(o=>[o.id,o.updated_at,o.assigned_supply_user_id]));
+  const dispatch=useDispatchWorkspace(data.actor,revision);
+  const dispatchCount=dispatch.enabled
+    ?dispatch.data&&!dispatch.error?data.productionOrders.filter(o=>!o.historicalClosedAt&&dispatch.index.get(o.id)?.inQueue).length:null
+    :data.metrics.readyToShipProductionOrderCount;
+  const orders=<ProductionOrders key={dispatchView?"dispatch":"normal"} data={data} act={act} busy={busy} dispatch={dispatch} dispatchView={dispatchView}/>;
   const statusLabel:Record<string,string>={draft:"待供应商确认",supplier_confirmed:"供应商已接单",in_production:"生产中",awaiting_qc:"待质检",ready_to_ship:"可发货",qc_rejected:"质检不通过",awaiting_order:"待采购确认",awaiting_factory:"待工厂接单",pending:"历史待生产",completed:"已完工",completed_with_variance:"差异完工"};
   const confirmPurchase=async(order:Row)=>{const orderRef=window.prompt("供应商订单号");const expectedCompletionDate=window.prompt("预计完工日（YYYY-MM-DD）",localDate());const note=window.prompt("接单说明")||"供应商已确认";if(orderRef&&expectedCompletionDate)await act("confirmPurchaseOrder",{purchaseOrderId:order.id,orderRef,expectedCompletionDate,note},"供应商接单已确认并推送工厂");};
   return <>
     <PageHead title="系列采购与生产" desc="运营需求保留SKU，供应链和工厂按产品系列协同">
-      <Pill tone={data.metrics.readyToShipProductionOrderCount?"red":"green"}>{data.metrics.readyToShipProductionOrderCount?`${data.metrics.readyToShipProductionOrderCount}张生产单待发货`:"生产发货衔接正常"}</Pill>
+      {dispatch.enabled&&!dispatchView&&<button type="button" className="btn primary" disabled={busy} onClick={goDispatch}>待发货订单</button>}
+      {!dispatch.enabled&&<Pill tone={data.metrics.readyToShipProductionOrderCount?"red":"green"}>{data.metrics.readyToShipProductionOrderCount?`${data.metrics.readyToShipProductionOrderCount}张生产单待发货`:"生产发货衔接正常"}</Pill>}
     </PageHead>
     <ProductionPriority data={data}/>
     <div className="metrics">
       <div className="metric"><div className="label">系列采购单</div><div className="value">{fmt(data.purchaseOrders.length)}</div><div className="foot">按系列＋供应商合并</div></div>
       <div className="metric"><div className="label">生产执行中</div><div className="value">{fmt(data.metrics.activeProductionOrderCount)}</div><div className="foot">工厂按系列排产</div></div>
-      <div className="metric"><div className="label">待创建海运批次</div><div className="value">{fmt(data.metrics.readyToShipProductionOrderCount)}</div><div className="foot">可按SKU拆分发货</div></div>
+      <div className="metric"><div className="label">{dispatch.enabled?"待发货订单":"待发货生产单"}</div><div className="value">{dispatchCount==null?"—":fmt(dispatchCount)}</div><div className="foot">{dispatch.enabled?(data.actor.role==="工厂"?"本厂已批准的发货通知":"按生产单去重，含待审核与待转海运"):"可按SKU拆分发货"}</div></div>
       <div className="metric"><div className="label">运输主批次</div><div className="value">{fmt(data.transportBatches.length)}</div><div className="foot">可跨系列合柜，多目的地分腿</div></div>
     </div>
-    {["管理员","供应链","工厂"].includes(data.actor.role)&&<WorkspaceBoundary compact><FactoryDocuments actor={data.actor} act={act} busy={busy} onRefresh={onRefresh}/></WorkspaceBoundary>}
-    {data.actor.role==="工厂"&&<ProductionOrders data={data} act={act} busy={busy}/>}
+    {dispatchView&&orders}
+    {dispatch.enabled&&<WorkspaceBoundary compact><FactoryDocuments dispatch={dispatch} actor={data.actor} act={act} busy={busy} onRefresh={onRefresh}/></WorkspaceBoundary>}
+    {!dispatchView&&data.actor.role==="工厂"&&orders}
     <Panel title="系列采购单" desc="默认只展示系列汇总；SKU明细在生产单中追溯">
       <div className="table-wrap"><table><thead><tr><th>月份</th><th>系列</th><th>供应商</th><th className="num">SKU数</th><th className="num">下单数量</th><th>订单/交期</th><th>状态</th><th></th></tr></thead><tbody>{data.purchaseOrders.length===0?<tr><td colSpan={8}><Empty>管理员批准月度计划后自动生成系列采购单</Empty></td></tr>:data.purchaseOrders.map(order=><tr key={order.id} data-entity-id={order.id} tabIndex={-1}><td>{order.month}</td><td><strong>{order.series_name}</strong><div className="cell-note">{order.id}</div></td><td>{order.supplier_name}</td><td className="num">{fmt(order.visibleSkuCount)}</td><td className="num">{fmt(order.visibleQty)}</td><td>{order.order_ref||"—"}<div className="cell-note">{order.expected_completion_date||"待确认"}</div></td><td><Pill tone={order.status==="draft"?"red":order.status==="qc_rejected"?"red":"green"}>{order.workflow_version===1&&order.status==="supplier_confirmed"?"已批准下发工厂":statusLabel[order.status]||order.status}</Pill></td><td>{["draft","ordered"].includes(order.status)&&hasPermission(data.actor.role,"purchase.confirm")&&<button className="btn primary" disabled={busy} onClick={()=>confirmPurchase(order)}>确认接单</button>}<PurchaseReassign data={data} order={order} act={act} busy={busy}/></td></tr>)}</tbody></table></div>
     </Panel>
-    {data.actor.role!=="工厂"&&<ProductionOrders data={data} act={act} busy={busy}/>}
+    {!dispatchView&&data.actor.role!=="工厂"&&orders}
   </>;
 }
 
@@ -1018,7 +1027,7 @@ function TransportControl({data,act,busy,reviewId}:{reviewId?:string;data:Snapsh
   return <>
     {hasPermission(data.actor.role,"transport.create")&&<Panel title="创建跨系列运输主批次" desc="同一柜可合并多张已复核装箱单，按订单核销，按目的仓跟踪。已在线下发货可从导入入口补录。" action={!importMode&&<div className="transport-actions"><button className="btn" disabled={busy} onClick={()=>setImportMode("allocation")}>调整站点份额</button><button className="btn primary" disabled={busy} onClick={()=>setImportMode("import")}>一键导入海运</button><button className="btn" disabled={busy} onClick={()=>setImportMode("review")}>{data.actor.role==="管理员"?"补录记录与审核":"我的补录记录"}{pendingReviews>0?`（${pendingReviews} 待审）`:""}</button><button className="btn" onClick={()=>setCreating(!creating)}>{creating?"收起":"手动新建"}</button></div>}>
       {importMode&&<TransportImport key={importMode} role={data.actor.role} initialReview={importMode==="review"} initialReviewId={reviewId} act={act} busy={busy} initialAllocation={importMode==="allocation"} onClose={()=>setImportMode("")} onCreated={id=>{setCreatedId(id);setShowVoided(data.transportBatches.some(b=>b.id===id&&b.legs.every((l:Row)=>l.stage==="voided")));setImportMode("");}}/>}
-      {importMode?null:!creating?<div className="notice info">新版采购单请到“系列采购与生产 → 采购、发货通知与装箱清单”，复核工厂装箱清单后创建海运批次。手动新建仅供历史订单使用，当前有 <strong>{ready.length}</strong> 个质检通过且未发完的SKU。建立主批次后仍保留生产单、系列和SKU追溯。</div>:<div className="inline-editor"><div className="form-grid"><Field label="运输主批次号"><input value={form.batchNo} onChange={e=>setForm({...form,batchNo:e.target.value})}/></Field><Field label="柜号"><input value={form.containerNo} onChange={e=>setForm({...form,containerNo:e.target.value})}/></Field><Field label="提单号"><input value={form.billNo} onChange={e=>setForm({...form,billNo:e.target.value})}/></Field><Field label="承运商"><select value={form.carrierName} onChange={e=>setForm({...form,carrierName:e.target.value})}><option value="">请选择</option>{data.businessPartners.filter(row=>row.type==="carrier"&&Number(row.active)).map(row=><option key={row.id}>{row.name}</option>)}</select></Field></div><div className="table-wrap"><table><thead><tr><th>系列</th><th>SKU</th><th className="num">剩余可发</th><th className="num">本批发货</th><th>目的地分配（可手调）/目的仓</th></tr></thead><tbody>{ready.length===0?<tr><td colSpan={5}><Empty>暂无质检通过且待发的SKU</Empty></td></tr>:ready.map(item=><tr key={item.id}><td>{item.seriesName}</td><td><SkuLabel sku={item.sku}/></td><td className="num">{fmt(item.remainingToShip)}</td><td className="num"><input className="qty-input" type="number" min="0" max={item.remainingToShip} value={selected[item.id]||"0"} onChange={e=>changeShipQty(item,e.target.value)}/></td><td>{(item.allocations||[]).map((row:Row)=>{const key=`${item.id}|${row.site}|${row.channel}`;return <div className="destination-allocation" key={key}><span>{row.site} · {row.channel}</span><input className="qty-input" type="number" min="0" value={allocationDraft[key]||"0"} onChange={e=>setAllocationDraft({...allocationDraft,[key]:e.target.value})}/><select value={warehouseDraft[key]||""} onChange={e=>setWarehouseDraft({...warehouseDraft,[key]:e.target.value})}><option value="">目的仓</option>{data.warehouses.filter(warehouse=>Number(warehouse.active)&&warehouse.site===row.site&&warehouse.channel===row.channel).map(warehouse=><option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>)}</select></div>})}</td></tr>)}</tbody></table></div><div className="notice info">短装或分批发货时，请人工确认每个SKU的目的地分配；系统会校验累计数量不能超过原始运营需求。</div><div className="form-actions"><button className="btn primary" disabled={busy||!form.batchNo||!form.carrierName||!Object.values(selected).some(value=>Number(value)>0)} onClick={create}>生成主批次与目的地分腿</button></div></div>}
+      {importMode?null:!creating?<div className="notice info">新订单请点上方「待发货订单」。手动新建仅供历史订单使用，当前有 <strong>{ready.length}</strong> 个质检通过且未发完的SKU。建立主批次后仍保留生产单、系列和SKU追溯。</div>:<div className="inline-editor"><div className="form-grid"><Field label="运输主批次号"><input value={form.batchNo} onChange={e=>setForm({...form,batchNo:e.target.value})}/></Field><Field label="柜号"><input value={form.containerNo} onChange={e=>setForm({...form,containerNo:e.target.value})}/></Field><Field label="提单号"><input value={form.billNo} onChange={e=>setForm({...form,billNo:e.target.value})}/></Field><Field label="承运商"><select value={form.carrierName} onChange={e=>setForm({...form,carrierName:e.target.value})}><option value="">请选择</option>{data.businessPartners.filter(row=>row.type==="carrier"&&Number(row.active)).map(row=><option key={row.id}>{row.name}</option>)}</select></Field></div><div className="table-wrap"><table><thead><tr><th>系列</th><th>SKU</th><th className="num">剩余可发</th><th className="num">本批发货</th><th>目的地分配（可手调）/目的仓</th></tr></thead><tbody>{ready.length===0?<tr><td colSpan={5}><Empty>暂无质检通过且待发的SKU</Empty></td></tr>:ready.map(item=><tr key={item.id}><td>{item.seriesName}</td><td><SkuLabel sku={item.sku}/></td><td className="num">{fmt(item.remainingToShip)}</td><td className="num"><input className="qty-input" type="number" min="0" max={item.remainingToShip} value={selected[item.id]||"0"} onChange={e=>changeShipQty(item,e.target.value)}/></td><td>{(item.allocations||[]).map((row:Row)=>{const key=`${item.id}|${row.site}|${row.channel}`;return <div className="destination-allocation" key={key}><span>{row.site} · {row.channel}</span><input className="qty-input" type="number" min="0" value={allocationDraft[key]||"0"} onChange={e=>setAllocationDraft({...allocationDraft,[key]:e.target.value})}/><select value={warehouseDraft[key]||""} onChange={e=>setWarehouseDraft({...warehouseDraft,[key]:e.target.value})}><option value="">目的仓</option>{data.warehouses.filter(warehouse=>Number(warehouse.active)&&warehouse.site===row.site&&warehouse.channel===row.channel).map(warehouse=><option value={warehouse.id} key={warehouse.id}>{warehouse.name}</option>)}</select></div>})}</td></tr>)}</tbody></table></div><div className="notice info">短装或分批发货时，请人工确认每个SKU的目的地分配；系统会校验累计数量不能超过原始运营需求。</div><div className="form-actions"><button className="btn primary" disabled={busy||!form.batchNo||!form.carrierName||!Object.values(selected).some(value=>Number(value)>0)} onClick={create}>生成主批次与目的地分腿</button></div></div>}
     </Panel>}
     <Panel title="运输主批次（默认汇总、异常优先）" desc="主批次可跨系列；每个目的地分腿拥有独立ETD、ETA、到港、清关、派送、到仓和上架状态" action={voidedCount>0?<button className="btn" onClick={()=>setShowVoided(!showVoided)}>{showVoided?"隐藏已关闭旧单":`查看已关闭旧单（${voidedCount}）`}</button>:undefined}>
       {visibleBatches.length===0?<Empty>{voidedCount?"当前没有待处理的运输主批次，已关闭旧单可展开追溯。":"暂无新版运输主批次"}</Empty>:<div className="batch-card-list">
@@ -1076,7 +1085,7 @@ function TransportReceipt({leg,act,busy,close}:{leg:Row;act:Act;busy:boolean;clo
   </Panel></div>;
 }
 
-function Batches({data,act,busy,initialId}:{initialId?:string;data:Snapshot;act:Act;busy:boolean}) {
+function Batches({data,act,busy,initialId,goDispatch}:{initialId?:string;data:Snapshot;act:Act;busy:boolean;goDispatch:()=>void}) {
   const [filter,setFilter]=useState("all"),[query,setQuery]=useState(""),[expanded,setExpanded]=useState("");
   const [receiving,setReceiving]=useState(""),[receiptNo,setReceiptNo]=useState(""),[proofRef,setProofRef]=useState(""),[receiptDraft,setReceiptDraft]=useState<Record<string,string>>({});
   const advance=async(batch:Row)=>{const evidenceRef=window.prompt("请输入当前节点的业务凭证或单据编号");if(!evidenceRef)return;const estimatedArrivalDate=batch.stage==="channel_allocation"?window.prompt("请输入预计到仓日期（YYYY-MM-DD）",localDate()):"";if(batch.stage==="channel_allocation"&&!estimatedArrivalDate)return;const note=window.prompt("填写推进说明；管理员越级操作必须说明原因")||"按流程推进";await act("advanceShipmentBatch",{batchId:batch.id,evidenceRef,note,estimatedArrivalDate},"海运批次已推进到下一节点");};
@@ -1101,6 +1110,12 @@ function Batches({data,act,busy,initialId}:{initialId?:string;data:Snapshot;act:
       <div className="metric"><div className="label">海运至派送</div><div className="value">{fmt(["sea_freight","port_arrived","last_mile_delivery"].reduce((sum,key)=>sum+Number(data.metrics.batchStageCounts?.[key]||0),0))}</div><div className="foot">运输状态实时更新</div></div>
       <div className="metric"><div className="label">待上架</div><div className="value">{fmt(data.metrics.pendingShelfCount)}</div><div className="foot">由各站点运营确认</div></div>
     </div>
+    {["管理员","供应链","工厂"].includes(data.actor.role)&&<div className="dispatch-link">
+      <div><strong>{data.actor.role==="工厂"?"按通知发货":"工厂待发货订单"}</strong>
+        <p>{data.actor.role==="工厂"?"查看已批准的通知，登记实际发货并提交装箱清单。":"在采购生产中提交或审核发货通知，复核装箱清单后再转海运。"}</p>
+      </div>
+      <button type="button" className="btn primary" disabled={busy} onClick={goDispatch}>待发货订单 <span aria-hidden="true">→</span></button>
+    </div>}
     {["管理员","供应链"].includes(data.actor.role)&&<BestWaybillLookup/>}
     <TransportControl reviewId={initialId?.startsWith("ot_")?initialId:undefined} data={data} act={act} busy={busy}/>
 

@@ -39,6 +39,34 @@ async function setup({modern=true,complete=true}={}){
  f.pack=async(id,qty=10)=>{if(f.notice(id).approval_status==='pending')await f.approve(id);const proof=await uploadFactoryFile(f.db,f.bucket,f.factory,{noticeId:id,file:new File(['%PDF-1.7\nsigned'], 'signed.pdf',{type:'application/pdf'})});return {noticeId:id,version:f.notice(id).version,action:'submitPacking',number:'PACK-'+id,shippedDate:today(),shipper:'发货员',inspector:'质检员',trackingNo:'TRACK-001',shippedConfirmed:true,reason:qty<10?'部分尾货稍后补发':'',proofIds:[proof.id],rows:[{itemId:f.item().id,pcsPerCarton:qty,cartons:1,cartonStart:1,length:58,width:39,height:38}]};};
  return f;
 }
+test('发货入口按采购单与生产单读取有效负责人，隐藏工厂端人员信息，不重复计算待审核的预占',async t=>{
+ const f=await setup();t.after(()=>f.sqlite.close());
+ f.sqlite.prepare('UPDATE users SET name=? WHERE id=?').run('装箱经办甲',f.factory.id);
+ const n=await f.issue(4);
+ for(const actor of [f.users.admin,f.users.supply,f.users.supply2]){
+  const {orders:[order],notices:[notice]}=await readFactoryDocuments(f.db,actor);
+  assert.equal(order.supplyName,f.users.supply.name);
+  assert.equal(order.factoryOperatorName,'装箱经办甲');
+  assert.equal(order.factoryName,'工厂甲');
+  assert.equal(order.available[0].available,6);
+  assert.equal(notice.id,n.id);
+  assert.equal(notice.production_order_id,order.productionId);
+  assert.equal(notice.supply_user_id,order.supplyUserId);
+  assert.equal(notice.approval_status,'pending');
+ }
+ const factoryView=await readFactoryDocuments(f.db,f.factory);
+ assert.equal(factoryView.notices.length,0);
+ assert.equal(factoryView.orders[0].supplyName,null);
+ assert.equal(factoryView.orders[0].factoryOperatorName,null);
+ assert.equal(factoryView.orders[0].factoryName,'工厂甲');
+ f.sqlite.prepare('UPDATE users SET active=0 WHERE id IN (?,?)').run(f.users.supply.id,f.factory.id);
+ const inactive=(await readFactoryDocuments(f.db,f.users.admin)).orders[0];
+ assert.equal(inactive.supplyName,null);
+ assert.equal(inactive.factoryOperatorName,null);
+ assert.equal(inactive.supplyUserId,f.users.supply.id);
+ f.sqlite.prepare('UPDATE series_purchase_orders SET assigned_supply_user_id=NULL').run();
+ assert.equal((await readFactoryDocuments(f.db,f.users.admin)).orders[0].supplyName,null);
+});
 test('采购准备→管理员批准锁定并下发→工厂导出可见采购价，销售价始终隔离',async()=>{
  const f=await setup({complete:false});try{const po=f.sqlite.prepare('SELECT * FROM series_purchase_orders').get(),d=JSON.parse(po.document_json);assert.equal(po.workflow_version,1);assert.equal(f.order().status,'awaiting_factory');assert.equal(d.totalAmount,255);assert.equal(d.approvedBy,f.users.admin.name);
  const exported=await(await svc.exportProductionOrder(f.factory,{productionOrderId:f.order().id})).json();assert.equal(exported.purchaseDocument.items[0].purchasePrice,25.5);
@@ -152,6 +180,10 @@ test('采购已批准内容不可改写；追加计划需重新填写并审批�
  const c=await managePlan(f.db,f.users.supply,{...input,action:'planChangeSubmit',purchaseDocuments},ctx);await managePlan(f.db,f.users.admin,{action:'planChangeDecide',changeId:c.id,version:1,decision:'approve',supplyUserId:f.users.supply.id,reason:'确认追加采购价格和条款'},ctx);
  const added=f.sqlite.prepare('SELECT * FROM series_purchase_orders WHERE id<>?').get(po.id);assert.equal(added.workflow_version,1);assert.equal(added.total_qty,5);assert.equal(JSON.parse(added.document_json).totalAmount,127.5);
  const n=await f.issue(5);await managePlan(f.db,f.users.admin,{action:'purchaseReassign',purchaseOrderId:po.id,updatedAt:po.updated_at,supplyUserId:f.users.supply2.id,reason:'负责人交接未完通知'},ctx);assert.equal(f.notice(n.id).supply_user_id,f.users.supply2.id);assert.equal(f.notice(n.id).version,2);
+ const reassigned=await readFactoryDocuments(f.db,f.users.supply2);
+ assert.equal(reassigned.orders.find(order=>order.id===po.id).supplyName,f.users.supply2.name);
+ assert.equal(reassigned.orders.find(order=>order.id===added.id).supplyName,f.users.supply.name);
+ assert.equal(reassigned.notices.find(notice=>notice.id===n.id).supply_user_id,f.users.supply2.id);
  }finally{f.sqlite.close();}
 });
 test('模板Excel保持数字、公式、单元格边框与打印宽度；文本不会被当公式',async()=>{
@@ -216,6 +248,8 @@ test('审批与取消并发只有一个生效；管理员代提也不能自批',
   const result=await race(f,()=>f.approve(n.id),()=>changeDispatch(f.db,f.users.supply,{noticeId:n.id,version:1,action:'cancelNotice',reason:'发货安排重新调整'}));
   assert.equal(result.filter(r=>r.ok).length,1);
   const m=await issueDispatchNotice(f.db,f.users.admin,{productionOrderId:f.order().id,noticeNo:'ADMIN-DRAFT',warehouseId:'WH',shippingDate:today(),receiver:'收货人',phone:'123456',address:'测试集运仓',demandBasis:'管理员代提待另一管理员审核',items:[{itemId:f.item().id,qty:4}]});
+  const ownTasks=await (await import('../lib/workspace-tasks.mjs')).workspaceTasks(f.db,f.users.admin);
+  assert.deepEqual(ownTasks.filter(t=>t.entity===m.id).map(t=>t.title),['发货通知待其他管理员审核']);
   await assert.rejects(f.approve(m.id),e=>e.status===403);
   assert.equal((await readFactoryDocuments(f.db,f.factory)).notices.length,0);
  }finally{f.sqlite.close();}
