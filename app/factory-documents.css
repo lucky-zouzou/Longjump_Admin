@@ -10,3 +10,22 @@
 
 .quantity-changes{min-width:0}.quantity-changes>p{line-height:1.7}.quantity-changes label{display:flex;flex-direction:column;gap:7px}.quantity-changes textarea{width:100%;box-sizing:border-box;min-height:75px}.quantity-changes small{display:block;line-height:1.6}.quantity-changes .quantity-editor-table td{vertical-align:top}.quantity-changes .quantity-editor-table label+label{margin-top:10px}.quantity-changes .quantity-editor-table td>.btn{margin-top:8px}.quantity-changes>.btn{margin-top:12px}.quantity-history{margin-top:18px}@media(max-width:700px){.quantity-changes .quantity-editor-table,.quantity-changes .quantity-editor-table tbody,.quantity-changes .quantity-editor-table tr,.quantity-changes .quantity-editor-table td{display:block;width:100%;min-width:0;box-sizing:border-box}.quantity-changes .quantity-editor-table thead{display:none}.quantity-changes .quantity-editor-table td{white-space:normal;border:0;padding:12px}.quantity-changes .quantity-editor-table tr{border-bottom:1px solid var(--line)}.quantity-changes .quantity-editor-table input{width:100%;min-width:0}.quantity-changes .quantity-editor-table td:nth-child(2):before{content:'本单装箱数（件/箱）';display:block;margin-bottom:8px;color:var(--muted)}}
 .fd-import,.fd-import-errors{scroll-margin-top:90px}.fd-import-preview summary::before{content:'›';font-size:18px;line-height:1;color:var(--muted)}.fd-import-preview details[open]>summary::before{transform:rotate(90deg)}.fd-import-footer .btn{scroll-margin-bottom:100px}@media(max-width:650px){.fd-import-preview summary{grid-template-columns:16px minmax(0,1fr)}.fd-import-preview summary::before{grid-row:1}.fd-import-preview summary>span{grid-column:2}}
+
+/* Shared entry points for production, dispatch notices and sea transport. */
+.dispatch-link,.dispatch-row,.dispatch-qty{display:flex;align-items:center;flex-wrap:wrap;gap:10px 20px}
+.dispatch-link,.dispatch-row{justify-content:space-between;line-height:1.6;overflow-wrap:anywhere}
+.dispatch-row>div,.dispatch-link>div{flex:1 1 290px;min-width:0}
+.dispatch-link{padding:16px 0;margin-block:0 20px;border-bottom:1px solid var(--line,#dfe8e5)}
+.dispatch-link p,.order-dispatch small{display:block;margin:4px 0 0;color:var(--muted,#58716c);font-size:13px}
+.order-dispatch{margin-block:16px;padding:0 16px;border-radius:12px;background:#f3f8f6;font-size:14px}
+.dispatch-row{padding-block:14px}
+.dispatch-row+.dispatch-row{border-top:1px solid #dce8e2}
+.dispatch-qty{margin-top:4px;font-variant-numeric:tabular-nums}
+.dispatch-qty strong{color:#176753;font-size:18px}
+[data-dispatch-editor],[data-entity-id="dispatch-orders"],[data-entity-id="dispatch-documents"],.production-order-list .production-card{scroll-margin-top:140px}
+.fd-workspace .fd-actions>label{min-width:0;max-width:100%}
+@media(max-width:680px){
+  .dispatch-row .btn,.dispatch-link .btn{width:100%;height:auto;white-space:normal;min-height:44px}
+  .dispatch-qty{gap:4px 12px}
+  .order-dispatch{padding-inline:12px}
+}

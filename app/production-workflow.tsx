@@ -1,4 +1,5 @@
 "use client";
+import type {DispatchWorkspace} from './dispatch-workspace';
 import SkuLabel from './sku-label';
 
 import {purchaseWorkbook,writeFactoryWorkbook} from '../lib/factory-document-export.mjs';
@@ -20,14 +21,89 @@ function Flow({stage}:{stage:string}){
 function Timeline({events}:{events:Row[]}){
   return <ol className="production-timeline">{events.map((event,i)=><li key={i}><strong>{event.label}</strong>{event.progressPct!==undefined&&<span> · {event.progressPct}%</span>}<small>{time(event.at)}{event.by&&` · ${event.by}`}</small>{event.note&&<p>{event.note}</p>}{event.reference&&<p>凭证：{event.reference}</p>}</li>)}</ol>;
 }
-export function ProductionOrders({data,act,busy}:{data:Row;act:Act;busy:boolean}){
-  const [search,setSearch]=useState(''),[filter,setFilter]=useState('active');
-  const orders=data.productionOrders.filter((order:Row)=>(filter==='all'||filter==='active'&&!order.historicalClosedAt||productionStage(order)===filter)&&`${order.series_name} ${order.factory_name} ${order.id} ${order.items.map((i:Row)=>i.sku).join(' ')}`.toLowerCase().includes(search.toLowerCase()));
-  return <section className="panel production-panel"><div className="panel-head"><div><h4>工厂生产订单</h4><p>先导出核对订单，再确认接单开始生产；完成后交供应链质检。每步自动留痕。</p></div></div><div className="production-filters"><label>查找订单<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="系列、工厂、SKU或生产单号"/></label><label>当前阶段<select value={filter} onChange={e=>setFilter(e.target.value)}><option value="active">正在执行</option><option value="all">全部阶段</option>{[['historical','线下历史结转'],['awaiting_order','待采购确认'],['awaiting_factory','待导出确认'],['in_production','生产中'],['awaiting_qc','待质检'],['qc_rejected','质检不通过'],['ready_to_ship','可发货']].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label></div>
-    <div className="production-order-list">{orders.length?orders.map((order:Row)=><ProductionOrder key={order.id} order={order} actor={data.actor} act={act} busy={busy}/>):<p className="empty">暂无符合条件的生产订单</p>}</div>
+function OrderDispatch({order,actor,dispatch,busy}:{order:Row;actor:Row;dispatch:DispatchWorkspace;busy:boolean}){
+  const info=dispatch.index.get(order.id);
+  if(!dispatch.enabled||order.historicalClosedAt)return null;
+  if(!dispatch.data)return dispatch.error?null:<p role="status">正在核对发货单据…</p>;
+  if(!info)return <p className="production-next">当前未匹配到可用的采购单，请供应链核对订单状态。</p>;
+  const {order:po,steps,available,canIssue}=info;
+  const factory=actor.role==='工厂';
+  const supplyName=po.supplyUserId?(po.supplyName||'负责人待核实'):'待指派';
+  const editing=Boolean(dispatch.editor||dispatch.importOpen);
+  const locked=busy||editing||dispatch.syncing||Boolean(dispatch.error);
+  function handler(step:Row){
+    if(step.mode==='approve')return '';
+    if(step.mode==='packing')return factory?'':po.factoryOperatorName||po.factoryName;
+    if(factory)return '';
+    return step.notice.supply_user_id===po.supplyUserId?supplyName:'原通知负责人';
+  }
+  return <section className="order-dispatch" aria-label="发货进度">
+    <div className="dispatch-row">
+      <div>
+        {!factory&&<span>供应链负责人 · <strong>{supplyName}</strong></span>}
+        <div className="dispatch-qty">
+          <span>剩余可发 <strong>{order.remainingToShip==null?'—':fmt(order.remainingToShip)}</strong> 件</span>
+          {!factory&&<span>还可开通知 <strong>{fmt(available)}</strong> 件</span>}
+        </div>
+        {!factory&&order.remainingToShip>available&&<small>还可开通知的数量已扣除现有通知占用，未通过质检的新品暂不计入。</small>}
+        {!factory&&available>0&&!canIssue&&<small>{po.supplyUserId?'请由该单供应链负责人或管理员提交通知。':'请先联系管理员指派供应链负责人。'}</small>}
+        {factory&&!steps.length&&available>0&&<small>请等待供应链提交通知、管理员审核通过，再按通知登记发货。</small>}
+        {!steps.length&&!available&&<small>{po.next?.label||'暂无可执行的发货任务'}</small>}
+      </div>
+      {canIssue&&<button type="button" className="btn primary" disabled={locked} onClick={()=>dispatch.open('issue',po.productionId,undefined,order.id)}>提交发货通知</button>}
+    </div>
+    {steps.map((step:Row)=>{
+      const n=step.notice,person=handler(step);
+      const sumQty=(rows:Row[])=>fmt(rows.reduce((sum:number,i:Row)=>sum+i.qty,0));
+      const shipped=['review','transport'].includes(step.mode)&&n.packing?.rows?.length>0;
+      return <div className="dispatch-row" key={n.id}>
+        <div><strong>{step.next}</strong>{person&&<span> · {person}</span>}
+          <small>{n.notice_no} · {n.site} / {n.channel} · {n.warehouse_name} · 通知 {sumQty(n.items)} 件{shipped&&<> · 实发 {sumQty(n.packing.rows)} 件</>}</small>
+        </div>
+        {step.allowed&&<button type="button" className="btn primary" disabled={locked} onClick={()=>dispatch.open(step.mode,n.id,n.version,order.id)}>{step.label}</button>}
+      </div>;
+    })}
   </section>;
 }
-function ProductionOrder({order,actor,act,busy}:{order:Row;actor:Row;act:Act;busy:boolean}){
+export function ProductionOrders({data,act,busy,dispatch,dispatchView=false}:{data:Row;act:Act;busy:boolean;dispatch:DispatchWorkspace;dispatchView?:boolean}){
+  const [search,setSearch]=useState(''),[filter,setFilter]=useState(dispatch.enabled&&dispatchView?'dispatch':'active');
+  const shipping=filter==='dispatch';
+  const orders=data.productionOrders.filter((order:Row)=>{
+    const info=dispatch.index.get(order.id);
+    if(shipping){
+      if(order.historicalClosedAt||!info?.inQueue)return false;
+    }else if(filter!=='all'&&(filter==='active'?order.historicalClosedAt:productionStage(order)!==filter))return false;
+    return [order.series_name,order.factory_name,order.id,info?.order.orderRef,info?.order.supplyName,
+      ...(info?.steps||[]).map((s:Row)=>s.notice.notice_no),...order.items.map((i:Row)=>i.sku)]
+      .join(' ').toLowerCase().includes(search.trim().toLowerCase());
+  });
+  const hint=data.actor.role==='工厂'?'仅展示本厂已批准、待发货或待补正的通知。':data.actor.role==='供应链'?'查看自己负责的订单，按目的仓分别提交通知、复核装箱和转海运。':'核对发货通知与装箱进度。自己提交的通知须由其他管理员审核。';
+  return <section className="panel production-panel">
+    <div className="panel-head" data-entity-id="dispatch-orders" tabIndex={-1}>
+      <div><h4>{shipping?'待发货订单':'工厂生产订单'}</h4><p>{shipping?hint:'先导出核对订单，再确认接单开始生产。完成后交供应链质检，每步自动留痕。'}</p></div>
+      {(dispatch.editor||dispatch.importOpen)&&<button type="button" className="btn" onClick={dispatch.focusEditor}>返回当前单据</button>}
+    </div>
+    {dispatch.feedback&&<p className="notice info" role="status">{dispatch.feedback}{dispatch.syncing&&' · 正在更新发货进度…'}</p>}
+    <div className="production-filters">
+      <label>查找订单<input value={search} onChange={e=>setSearch(e.target.value)} placeholder="采购单号、通知号、系列、工厂或 SKU"/></label>
+      <label>当前阶段<select value={filter} onChange={e=>setFilter(e.target.value)}>
+        <option value="active">正在执行</option>
+        {dispatch.enabled&&<option value="dispatch">待发货订单</option>}
+        <option value="all">全部阶段</option>
+        {[['historical','线下历史结转'],['awaiting_order','待采购确认'],['awaiting_factory','待导出确认'],['in_production','生产中'],['awaiting_qc','待质检'],['qc_rejected','质检不通过'],['ready_to_ship','可发货']].map(([v,l])=><option key={v} value={v}>{l}</option>)}
+      </select></label>
+    </div>
+    {dispatch.error&&<p className="notice warn" role="alert">发货单据读取失败，请重试后再操作。 <button type="button" className="btn" onClick={dispatch.load}>重试</button></p>}
+    <div className="production-order-list">
+      {shipping&&!dispatch.data?(dispatch.error?null:<p role="status">正在核对订单与发货通知…</p>):
+        orders.length?orders.map((order:Row)=><ProductionOrder key={order.id} order={order} actor={data.actor} act={act} busy={busy} dispatch={dispatch}/>):
+        <p className="empty">{shipping&&!search.trim()?(data.actor.role==='工厂'?'本厂暂无已批准的待发货通知。':'当前没有待处理的发货订单。可切换至「正在执行」核对订单归属和进度。'):'暂无符合条件的生产订单'}</p>}
+    </div>
+  </section>;
+}
+function ProductionOrder({order,actor,act,busy,dispatch}:{order:Row;actor:Row;act:Act;busy:boolean;dispatch:DispatchWorkspace}){
+  const info=dispatch.index.get(order.id);
+  const showAvailable=info&&!order.historicalClosedAt&&actor.role!=='工厂';
   const [mode,setMode]=useState(''),[receipt,setReceipt]=useState(''),[downloading,setDownloading]=useState(false),[feedback,setFeedback]=useState(''),[error,setError]=useState('');
   const [form,setForm]=useState({date:order.promised_completion_date||today(),reference:'',note:'',progress:String(Math.max(1,Number(order.progress_pct||1))),reviewed:false});
   useDirtyGuard(Boolean(mode));
@@ -57,11 +133,12 @@ function ProductionOrder({order,actor,act,busy}:{order:Row;actor:Row;act:Act;bus
     if(await act(action,payload,success,setError)){setMode('');setFeedback(success);}
   };
   const events=(order.evidence||[]).filter((e:Row)=>eventLabels[e.stage]).map((e:Row)=>({...e,label:eventLabels[e.stage]}));
-  return <article className="production-card" data-entity-id={order.id} tabIndex={-1}><header><div><h4>{order.series_name}</h4><p>{order.factory_name||'待分配工厂'} · {order.month} · {order.items.length} 个 SKU</p><small className="production-id">{order.id}</small></div><span className={`production-badge ${['awaiting_qc','qc_rejected','awaiting_factory'].includes(stage)?'attention':''}`}>{productionStageLabel(order)}</span></header>
+  return <article className="production-card" data-entity-id={order.id} tabIndex={-1}><header><div><h4>{order.series_name}</h4><p>{order.factory_name||'待分配工厂'} · {order.month} · {order.items.length} 个 SKU{info?.order.orderRef&&<strong> · {info.order.orderRef}</strong>}</p><small className="production-id">{order.id}</small></div><span className={`production-badge ${['awaiting_qc','qc_rejected','awaiting_factory'].includes(stage)?'attention':''}`}>{stage==='ready_to_ship'&&info&&!info.available?(info.steps.length===1?info.steps[0].next:info.steps.length?'分批处理中':order.remainingToShip>0?'等待发货安排':'暂无可发余量'):productionStageLabel(order)}</span></header>
     <Flow stage={stage}/><div className="production-stats"><span>新增排产<strong>{fmt(order.visibleNewProductionQty??order.visiblePlannedQty)}</strong></span><span>实际完工<strong>{fmt(order.visibleProducedQty)}</strong></span><span>生产进度<strong>{fmt(order.progress_pct)}%</strong></span><span>承诺完工日<strong>{order.promised_completion_date||'待确认'}</strong></span></div>
-    <p className="production-next">{order.historicalClosedAt?'已关闭后续执行，不再计为待排产或待发货。':stage==='awaiting_factory'?'下一步：工厂导出订单，核对SKU和数量后确认接单。':['in_production','pending'].includes(stage)?'下一步：工厂更新进度；完成后逐项登记实际完工数量。':stage==='awaiting_qc'?'下一步：供应链核对质检报告并确认结果。':stage==='qc_rejected'?'下一步：工厂按质检意见整改，供应链复检后重新确认。':stage==='ready_to_ship'?'下一步：供应链按实际需求提交发货通知，管理员审核后下发工厂；工厂发货并提交装箱清单，供应链复核后转海运。':'下一步：供应链先确认采购订单。'}</p>
+    {(stage!=='ready_to_ship'||!dispatch.enabled)&&<p className="production-next">{order.historicalClosedAt?'已关闭后续执行，不再计为待排产或待发货。':stage==='awaiting_factory'?'下一步：工厂导出订单，核对SKU和数量后确认接单。':['in_production','pending'].includes(stage)?'下一步：工厂更新进度；完成后逐项登记实际完工数量。':stage==='awaiting_qc'?'下一步：供应链核对质检报告并确认结果。':stage==='qc_rejected'?'下一步：工厂按质检意见整改，供应链复检后重新确认。':stage==='ready_to_ship'?'下一步：供应链按实际需求提交发货通知，管理员审核后下发工厂；工厂发货并提交装箱清单，供应链复核后转海运。':'下一步：供应链先确认采购订单。'}</p>}
+    {(stage==='ready_to_ship'||info?.available>0||info?.steps.length>0)&&<OrderDispatch order={order} actor={actor} dispatch={dispatch} busy={pending||Boolean(mode)}/>}
     {!order.historicalClosedAt&&done&&order.producedVariance&&<p className="notice warn">逐 SKU 核对 · 短产 {fmt(order.shortQty)} 件，超产 {fmt(order.surplusQty)} 件，剩余可发 {fmt(order.remainingToShip)} 件。{order.shortQty>0?'供应链可在「调整实际工厂下单数量」申请补产或减量。':''}{order.surplusQty>0?'超产件单独留在工厂成品仓。':''}</p>}
-    <details className="production-detail"><summary>SKU明细与操作记录</summary><div className="table-wrap"><table><thead><tr><th>SKU / 商品</th><th className="num">需求 / 现货 / 新排产</th><th className="num">实际完工</th><th className="num">累计发货</th><th className="num">{order.historicalClosedAt?'原未发数量':'剩余可发'}</th></tr></thead><tbody>{order.items.map((i:Row)=><tr key={i.id}><td><strong><SkuLabel sku={i.sku}/></strong><small>{i.name}</small></td><td className="num">{fmt(i.visiblePlanned)} / {fmt(i.stock_qty)} / {fmt(i.newProductionQty??i.planned_qty)}</td><td className="num">{fmt(i.visibleProduced)}{done&&i.shortQty>0&&<small>短产 {fmt(i.shortQty)}</small>}{done&&i.surplusQty>0&&<small>超产 {fmt(i.surplusQty)}</small>}</td><td className="num">{fmt(i.shippedQty)}</td><td className="num">{fmt(i.remainingToShip)}</td></tr>)}</tbody></table></div>{events.length?<Timeline events={events}/>:<p>暂无工厂操作记录</p>}</details>
+    <details className="production-detail"><summary>SKU明细与操作记录</summary><div className="table-wrap"><table><thead><tr><th>SKU / 商品</th><th className="num">需求 / 现货 / 新排产</th><th className="num">实际完工</th><th className="num">累计发货</th><th className="num">{order.historicalClosedAt?'原未发数量':'剩余可发'}</th>{showAvailable&&<th className="num">还可开通知</th>}</tr></thead><tbody>{order.items.map((i:Row)=><tr key={i.id}><td><strong><SkuLabel sku={i.sku}/></strong><small>{i.name}</small></td><td className="num">{fmt(i.visiblePlanned)} / {fmt(i.stock_qty)} / {fmt(i.newProductionQty??i.planned_qty)}</td><td className="num">{fmt(i.visibleProduced)}{done&&i.shortQty>0&&<small>短产 {fmt(i.shortQty)}</small>}{done&&i.surplusQty>0&&<small>超产 {fmt(i.surplusQty)}</small>}</td><td className="num">{fmt(i.shippedQty)}</td><td className="num">{fmt(i.remainingToShip)}</td>{showAvailable&&<td className="num">{info.byItem.has(i.id)?fmt(info.byItem.get(i.id)):'—'}</td>}</tr>)}</tbody></table></div>{events.length?<Timeline events={events}/>:<p>暂无工厂操作记录</p>}</details>
     <div className="production-actions">{can('production.export')&&order.status!=='awaiting_order'&&<button className="btn" disabled={pending} onClick={download}>{downloading?'正在生成…':'导出工厂订单 Excel'}</button>}{order.status==='awaiting_factory'&&can('production.accept')&&<button className="btn primary" disabled={pending||!receipt} onClick={()=>begin('accept')}>确认接单并开始生产</button>}{order.status==='in_production'&&can('production.progress')&&<button className="btn" disabled={pending} onClick={()=>begin('progress')}>更新生产进度</button>}{['in_production','pending'].includes(order.status)&&can('production.complete')&&<button className="btn primary" disabled={pending} onClick={()=>begin('complete')}>登记生产完成</button>}{done&&order.qc_status!=='passed'&&can('production.qc')&&<><button className="btn primary" disabled={pending} onClick={()=>begin('pass')}>质检通过</button><button className="btn danger" disabled={pending} onClick={()=>begin('reject')}>质检不通过</button></>}</div>
     {feedback&&<p className="notice info" role="status">{feedback}</p>}{error&&<p className="notice warn" role="alert">{error}</p>}
     {mode&&!order.historicalClosedAt&&<form className="production-editor" onSubmit={submit}><h4>{{accept:'核对订单并开始生产',progress:'更新生产进度',complete:'登记实际完工，提交质检',pass:'确认质检通过',reject:'登记质检问题'}[mode]}</h4><div className="production-form-grid">
