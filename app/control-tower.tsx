@@ -355,7 +355,7 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const openArea=(area:typeof activeArea)=>{const target=area.id===activeArea?.id&&activeEntry?activeEntry:area.entries[0];return setTab(target.page,{view:target.view});};
   const wake= wakeQuestion(navQuery);
   const openAssistant=(question="")=>{setMore(false);setNavQuery("");setAssistant({question,scope:actorScope(actor)});};
-  const startCollapsed=tab==="wholesale"&&["leads","whatsapp","biteship","xendit"].includes(route.view||"");
+  const startCollapsed=tab==="wholesale"&&["leads","whatsapp","biteship","xendit","kpi"].includes(route.view||"");
   const reminder=<LoginTaskReminder key={JSON.stringify([actorScope(actor),identity.loginVisit,tab,startCollapsed])} startCollapsed={startCollapsed}
     scope={actorScope(actor)} visit={identity.loginVisit} name={actor.name} allowed={roleNav} tasks={data.myTasks}
     ready={data.module===selectedTab && !data.tasksDeferred && !connectionError} failed={Boolean(connectionError)}

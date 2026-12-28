@@ -17,6 +17,7 @@ import {Suspense,lazy} from 'react';
 const WhatsAppSales=lazy(()=>import('./whatsapp-sales'));
 const Biteship=lazy(()=>import('./biteship'));
 const BiteshipFill=lazy(()=>import('./biteship').then(m=>({default:m.BiteshipFill})));
+const FieldKpi=lazy(()=>import('./field-kpi'));
 const Xendit=lazy(()=>import('./xendit'));
 import CustomerProfiles from "./wholesale-customer-profiles";
 import WebsiteLeads from "./website-leads";
@@ -96,7 +97,7 @@ export default function Wholesale(props:WholesaleProps){
 function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:WholesaleProps){
   const {t,language,fmt,money,stamp}=useWholesaleLanguage();
   const leadView=route.view==="leads";
-  const independent=leadView||route.view==='xendit'||route.view==='biteship';
+  const independent=leadView||route.view==='kpi'||route.view==='xendit'||route.view==='biteship';
   const leave=useDirtyGuard(false);
   const surface=useRef<HTMLDivElement>(null);
   useEffect(()=>{surface.current?.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>("input,select,textarea").forEach(field=>field.setCustomValidity(""));},[language]);
@@ -170,6 +171,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
   };
   const actor=independent?workspaceActor:data?.actor||workspaceActor;
   const canSeeLeads=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼")||actor.role==="运营"&&actor.site==="印尼";
+  const kpi=workspaceActor.role==='管理员'||(workspaceActor.role==='销售'&&workspaceActor.site==='印尼');
   const chat=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼");
   const pay=canSeeLeads||actor.role==="财务"&&actor.financeMode!=="scoped";
   const ship=pay||actor.role==="供应链"||actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch");
@@ -177,6 +179,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
   const tabs=<div className="wh-tabs" role="tablist" aria-label={t("线下批发视图")}>
     {[
       ["catalog","库存与批发报价"],
+      ...(kpi?[["kpi","销售绩效 KPI"]]:[]),
       ...(canSeeLeads?[["leads","网站询盘"]]:[]),
       ...(chat?[["whatsapp","WhatsApp"]]:[]),
       ...(pay?[["xendit","在线收款"]]:[]),
@@ -188,6 +191,14 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     ].map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""}
       onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");updateSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}
   </div>;
+  if(route.view==="kpi"){
+    return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
+      <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
+      <Suspense fallback={<p role="status">{t("正在读取销售绩效…")}</p>}>
+        {kpi?<FieldKpi key={month} month={month} setMonth={setMonth} openField={()=>setView("field")}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
+      </Suspense>
+    </div>;
+  }
   if(route.view==="xendit"||route.view==="biteship"){
     return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"}>
       <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
