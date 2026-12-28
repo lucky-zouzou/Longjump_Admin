@@ -52,8 +52,10 @@ test("取消释放预留，已发货不能直接取消，退款与实物退货�
   await f.change(f.users.finance,id2,"financeAdd",{kind:"refund",amount:200000,reference:"REFUND001",businessDate:indonesiaDate(),note:"按实收退货对公退款"});assert.equal(f.sqlite.prepare("SELECT SUM(quarantine_qty) n FROM inventory_balances").get().n,2);
 });
 test("两订单争抢库存、多SKU任一不足与批准前库存变化均完整回滚",async()=>{
-  const f=fixture();f.stock("BAG-A",3,3);const one=await f.create({qty:5}),two=await f.create({qty:5});await f.approve(one);await assert.rejects(f.approve(two),/库存不足/);assert.equal(f.orderRow(two).status,"pending");
-  const another=await f.create({items:[{sku:"BAG-B",qty:3,unitPrice:100000},{sku:"BAG-A",qty:5,unitPrice:100000}]});await assert.rejects(f.approve(another),/库存不足/);assert.equal(f.sqlite.prepare("SELECT SUM(reserved_qty) n FROM inventory_balances WHERE sku='BAG-B'").get().n,0);
+  const f=fixture();f.stock("BAG-A",3,3);const one=await f.create({qty:5}),two=await f.create({qty:5});
+  const another=await f.create({items:[{sku:"BAG-B",qty:3,unitPrice:100000},{sku:"BAG-A",qty:5,unitPrice:100000}]});
+  await f.approve(one);await assert.rejects(f.approve(two),/库存不足/);assert.equal(f.orderRow(two).status,"pending");
+  await assert.rejects(f.approve(another),/库存不足/);assert.equal(f.sqlite.prepare("SELECT SUM(reserved_qty) n FROM inventory_balances WHERE sku='BAG-B'").get().n,0);
   const g=fixture(),id=await g.create(),original=g.db.batch;g.db.batch=async statements=>{g.sqlite.prepare("UPDATE inventory_balances SET qty=0 WHERE site='印尼' AND channel='Shopee' AND sku='BAG-A'").run();return original(statements);};
   await assert.rejects(g.approve(id),/库存已变化/);assert.equal(g.orderRow(id).status,"pending");assert.equal(g.sqlite.prepare("SELECT COUNT(*) n FROM wholesale_allocations").get().n,0);assert.equal(g.sqlite.prepare("SELECT SUM(reserved_qty) n FROM inventory_balances").get().n,0);
 });
@@ -65,8 +67,9 @@ test("平台已售或盘点造成预留缺货保留差异，阻止线下发货�
 test("审批缺货明确SKU及印尼双渠道扣除预留后的数量，整单不产生任何预留",async()=>{
   const f=fixture();
   f.stock("BAG-A",2,1);
-  const reserved=await f.create({qty:3});await f.approve(reserved);
+  const reserved=await f.create({qty:3});
   const id=await f.create({items:[{sku:"BAG-B",qty:2,unitPrice:100000},{sku:"BAG-A",qty:3,unitPrice:100000}]});
+  await f.approve(reserved);
   const before=f.sqlite.prepare("SELECT SUM(reserved_qty) n FROM inventory_balances").get().n;
   await assert.rejects(f.approve(id),error=>{
     assert.equal(error.status,409);
@@ -166,6 +169,8 @@ test("SKU上限实时读取档案，空单、超限、重复和未建档均不�
     for(const [items,message] of [[[],/至少需要1/],[[item('BAG-A'),item('BAG-B'),item('UNKNOWN')],/已建档的2/],[[item('BAG-A'),item('bag-a')],/合并为一行/],[[item('UNKNOWN')],/尚未建立/]])await assert.rejects(create(items),message);
     assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM wholesale_orders").get().n,0);
     f.sqlite.prepare("INSERT INTO sku_settings(sku,name,updated_at) VALUES('NEW-SKU','新增SKU','2026-10-01')").run();
+    await assert.rejects(create(['BAG-A','BAG-B','NEW-SKU'].map(item)),/NEW-SKU.*库存待核实/);
+    f.stock('NEW-SKU',1,0);
     const result=await create(['BAG-A','BAG-B','NEW-SKU'].map(item));
     assert.equal(f.orderRow(result.id).total_qty,3);
     await assert.rejects(f.approve(result.id),/没有有效报价/);

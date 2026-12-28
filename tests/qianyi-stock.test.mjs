@@ -220,7 +220,8 @@ test('local inbound, historical wholesale returns and manual reports never add o
  }finally{f.sqlite.close();}
 });
 
-test('physical history, quota, exact outbound links and review versions survive backup restore',async()=>{
+test('physical history, quota, exact outbound links and review versions survive backup restore',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:now()});
  const {mkdtempSync,rmSync}=await import('node:fs'),{tmpdir}=await import('node:os'),{join}=await import('node:path');
  const {createBackup,restoreBackup}=await import('../server/backup.mjs'),{fileBucket,openDatabase}=await import('../server/storage.mjs');
  const dir=mkdtempSync(join(tmpdir(),'lj-qianyi-mirror-backup-')),f=setup();let restored;

@@ -5,6 +5,7 @@ import {workspaceResourceUrl} from '../lib/operator-workspace-client.mjs';
 import OfflineSalesCompass from './offline-sales-compass';
 import ContextHelp from './context-help';
 import WholesaleWorkflow from "./wholesale-workflow";
+import {OrderStockLine,orderStockLimit} from "./wholesale-order-stock";
 import "./wholesale-workflow.css";
 import SkuLabel from './sku-label';
 
@@ -70,7 +71,7 @@ function Panel({title,children,action}:{title:string;children:React.ReactNode;ac
   const {t}=useWholesaleLanguage();return <section className="panel wh-panel"><div className="panel-head"><h4>{t(title)}</h4>{action}</div>{children}</section>;}
 function Empty({children}:{children:React.ReactNode}){
   return <p className="wh-empty">{children}</p>;}
-async function responseJson(response:Response){const result=await response.json();if(!response.ok)throw new Error(result.errorKey||result.error||"操作失败");return result;}
+async function responseJson(response:Response){const result=await response.json();if(!response.ok)throw Object.assign(new Error(result.errorKey||result.error||"操作失败"),{status:response.status});return result;}
 
 function OrderActionFeedback({feedback}:{feedback?:OrderFeedback|null}){
   const {t}=useWholesaleLanguage(),target=useRef<HTMLDivElement>(null);
@@ -156,7 +157,16 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
         if(action==="orderCreate"&&fresh.orders.some((o:Row)=>o.id===result.id&&waitingForPrice(o)))
           setNotice("订单已提交。财务核价后将自动关联原单，无需重新填写。");
         if(["orderRevise","orderResubmit"].includes(action)){setSelected(result.id);setOpenedOrder(fresh.orders.find((o:Row)=>o.id===result.id)||null);setOrderFeedback({orderId:result.id,kind:"success",message});}else if(payload.orderId===selected)setOpenedOrder(fresh.orders.find((o:Row)=>o.id===selected)||null);await onChanged();}catch{const message="操作已保存，列表刷新暂时失败，请点击刷新核对。";setNotice(message);feedback("success",message);}return true;
-    }catch(e){const message=e instanceof Error?e.message:"保存失败，请保留填写内容后重试";setNotice(message);feedback("error",message);return false;}finally{setBusy(false);}
+    }catch(e){
+      const message=e instanceof Error?e.message:"保存失败，请保留填写内容后重试";
+      setNotice(message);feedback("error",message);
+      if(action==="orderCreate")setOrderFeedback({orderId:"",kind:"error",message});
+      // A concurrent reservation may have changed the limits since the last poll.
+      if(e instanceof Error&&"status" in e&&e.status===409&&["orderCreate","orderResubmit","orderRevise","orderApprove"].includes(action)){
+        void load().catch(()=>{});
+      }
+      return false;
+    }finally{setBusy(false);}
   };
   const actor=independent?workspaceActor:data?.actor||workspaceActor;
   const canSeeLeads=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼")||actor.role==="运营"&&actor.site==="印尼";
@@ -226,7 +236,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
       <WhatsAppSales data={data} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true)}}/>
     </Suspense>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>)}
     {view==="catalog"&&!create&&<WholesaleCatalog key={selected} initialSku={selected} data={data} busy={busy} mutate={mutate} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true);}}/>}
-    {create&&<CreateOrder seed={catalogSeed} data={data} busy={busy} mutate={mutate} done={()=>setCreate(false)} newCustomer={()=>{setCustomerForm(true);setView("customers");setCreate(false);}}/>}
+    {create&&<CreateOrder seed={catalogSeed} data={data} busy={busy} mutate={mutate} feedback={orderFeedback?.orderId===""&&notice===orderFeedback.message?orderFeedback:null} clearError={()=>{setOrderFeedback(null);setNotice("");}} done={()=>{setCreate(false);setOrderFeedback(null);}} newCustomer={()=>{setCustomerForm(true);setView("customers");setCreate(false);}}/>}
     {order&&data.orders.find((o:Row)=>o.id===order.id)?.version!==order.version&&<p className="notice warn" role="status">{t("此订单已有更新，填写内容已保留。请核对最新版本后再操作。")}<button className="btn" onClick={()=>void refreshDetail().catch(e=>setNotice(e.message))}>{t("读取最新订单")}</button></p>}
     {selected&&!order&&<p className="notice warn">{t("当前权限内未找到该订单，请刷新核对。")}</p>}
     {order&&<OrderDetail key={`${order.id}-${order.version}`} order={order} data={data} busy={busy} mutate={mutate} close={()=>{if(!leave())return;setSelected("");setOrderFeedback(null);setNotice("");}} refresh={refreshDetail} notice={setNotice} exporting={exporting} download={()=>download("prepare",order)} feedback={orderFeedback?.orderId===order.id?orderFeedback:null}/>}
@@ -276,12 +286,15 @@ function CustomerForm({data,busy,mutate,done}:{data:Row;busy:boolean;mutate:Muta
 type DraftLine={sku:string;qty:string;unitPrice:string;productColor:string;productSize:string;priceRequestId:string;priceVersion?:number};
 const blankLine=(qty="1"):DraftLine=>({sku:"",qty,unitPrice:"",productColor:"",productSize:"",priceRequestId:""});
 
-function CreateOrder({data,busy,mutate,done,newCustomer,seed}:{seed?:Row|null;data:Row;busy:boolean;mutate:Mutate;done:()=>void;newCustomer:()=>void}){
-  const {t,fmt,money}=useWholesaleLanguage();
+function CreateOrder({data,busy,mutate,done,newCustomer,seed,feedback,clearError}:{feedback?:OrderFeedback|null;clearError?:()=>void;seed?:Row|null;data:Row;busy:boolean;mutate:Mutate;done:()=>void;newCustomer:()=>void}){
+  const {t,money,language}=useWholesaleLanguage(),tr=(zh:string,id:string)=>language==="id"?id:zh;
   const draft=useLocalDraft(data.actor.id,"wholesale-order",()=>({form:{customerId:"",websiteLeadId:"",websiteInquiryId:"",businessDate:today(),paymentTerms:"prepaid",settlementMode:"prepaid",contractReference:"",saleType:"",businessCode:"",dueDate:"",invoiceRequired:false,note:""},items:[blankLine("5")]}),value=>validOrderDraft(value));
   const {form,items}=draft.value;
   const setForm=(form:typeof draft.value.form)=>draft.setValue(value=>({...value,form}));
-  const setItems=(next:typeof items|((items:typeof draft.value.items)=>typeof draft.value.items))=>draft.setValue(value=>({...value,items:typeof next==="function"?next(value.items):next}));
+  const setItems=(next:typeof items|((items:typeof draft.value.items)=>typeof draft.value.items))=>{
+    if(feedback)clearError?.();
+    draft.setValue(value=>({...value,items:typeof next==="function"?next(value.items):next}));
+  };
   const leave=useDirtyGuard(Boolean(form.customerId||form.saleType||form.note||items.some(r=>r.sku||r.unitPrice)||items.length>1));
 
   const catalog=new Map<string,Row>(data.catalog?.products.map((p:Row)=>[p.sku,p]));
@@ -308,8 +321,10 @@ function CreateOrder({data,busy,mutate,done,newCustomer,seed}:{seed?:Row|null;da
       (line.priceVersion!==price.version||Number(line.unitPrice)!==price.standardPrice);
   };
   const changed=items.filter(stale);
-  const blocked=busy||!skuLimit||changed.length>0;
-  return <Panel title={t("销售出库申请")} action={<button className="btn" onClick={()=>{if(leave())done()}}>{t("关闭")}</button>}><form className="wh-form" onSubmit={async e=>{e.preventDefault();if(blocked||incompletePrice)return;if(await mutate("orderCreate",{...form,site:"印尼",items})){draft.clear();done();}}}>{seed?.whatsappItems&&<div className="wh-catalog-seed"><p>WhatsApp · {seed.whatsappItems.length} SKU · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p>
+  const limits=items.map(r=>orderStockLimit(catalog.get(r.sku),form.customerId));
+  const shortages=items.flatMap((r,i)=>r.sku&&(!limits[i]||Number(r.qty)>limits[i])?[i]:[]);
+  const blocked=busy||!skuLimit||changed.length>0||shortages.length>0;
+  return <Panel title={t("销售出库申请")} action={<button className="btn" onClick={()=>{if(leave())done()}}>{t("关闭")}</button>}><form className="wh-form" onChange={feedback?clearError:undefined} onSubmit={async e=>{e.preventDefault();if(blocked||incompletePrice)return;if(await mutate("orderCreate",{...form,site:"印尼",items})){draft.clear();done();}}}>{seed?.whatsappItems&&<div className="wh-catalog-seed"><p>WhatsApp · {seed.whatsappItems.length} SKU · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p>
       <button type="button" className="btn" onClick={()=>{
         if(!data.customers.some((c:Row)=>c.id===seed.customerId&&c.active&&(data.actor.role==="管理员"||c.sales_user_id===data.actor.id))||
            seed.whatsappItems.some((line:DraftLine)=>{const price=catalog.get(line.sku)?.price;return price?.status!=="published"||price.version!==line.priceVersion||Number(line.unitPrice)!==price.standardPrice})){
@@ -318,9 +333,38 @@ function CreateOrder({data,busy,mutate,done,newCustomer,seed}:{seed?:Row|null;da
         draft.setValue(value=>({...value,form:{...value.form,customerId:seed.customerId,websiteLeadId:seed.websiteLeadId||"",websiteInquiryId:seed.websiteInquiryId||"",note:seed.note||""},items:seed.whatsappItems}));
       }}>{t("带入 WhatsApp 报价并替换当前草稿明细")}</button></div>}{seed?.websiteLeadId&&!seed?.whatsappItems&&<div className="wh-catalog-seed"><p>{t("网站询盘")} {seed.externalId} · {t("请核对客户后带入，商品与报价需单独填写。")}</p><button type="button" className="btn" onClick={()=>setForm({...form,customerId:seed.customerId,websiteLeadId:seed.websiteLeadId,websiteInquiryId:seed.externalId})}>{t("带入询盘客户")}</button></div>}{form.websiteLeadId&&<p className="notice">{t("关联网站询盘")}: {form.websiteInquiryId} <button className="btn" type="button" onClick={()=>setForm({...form,websiteLeadId:"",websiteInquiryId:""})}>{t("解除关联")}</button></p>}{seed?.sku&&<div className="wh-catalog-seed"><p><SkuLabel sku={seed.sku}/> · {money(seed.unitPrice)} · {t("报价带入将替换当前草稿的商品明细，请先核对客户。")}</p><button type="button" className="btn" onClick={()=>draft.setValue(value=>({...value,form:{...value.form,customerId:seed.customerId||value.form.customerId,websiteLeadId:"",websiteInquiryId:""},items:[{sku:seed.sku,qty:String(seed.qty),unitPrice:String(seed.unitPrice),productColor:"",productSize:"",priceRequestId:seed.priceRequestId||"",priceVersion:seed.priceRequestId?undefined:seed.priceVersion}]}))}>{t("带入选定报价")}</button></div>}<p className={draft.error?"notice warn":"wh-copy"} role="status">{draft.error?t(draft.error):t("草稿已保存到本机，仅当前账号可恢复")+" · "+draft.saved}</p><div className="wh-grid"><Field label={t("客户")}><select required value={form.customerId} onChange={e=>setForm({...form,customerId:e.target.value,websiteLeadId:"",websiteInquiryId:""})}><option value="">{t("选择客户")}</option>{data.customers.filter((c:Row)=>data.actor.role==="管理员"||c.sales_user_id===data.actor.id).map((c:Row)=><option key={c.id} value={c.id}>{c.company_short_name||c.name} · {c.phone}</option>)}</select></Field><Field label={t("客户档案")}><button className="btn" type="button" onClick={()=>{if(leave())newCustomer()}}>{t("新增客户")}</button></Field><Field label={t("订单日期")}><input required type="date" max={today()} value={form.businessDate} onChange={e=>setForm({...form,businessDate:e.target.value})}/></Field><Field label={t("业务类型")}><select required value={form.saleType} onChange={e=>setForm({...form,saleType:e.target.value,paymentTerms:e.target.value==="consignment"?"credit":"prepaid",settlementMode:e.target.value==="consignment"?"consignment":"prepaid"})}><option value="">{t("请选择业务类型")}</option>{Object.entries(SALE_TYPES).map(([value,label])=><option key={value} value={value}>{t(label)}</option>)}</select></Field><Field label={t("业务代码")}><input maxLength={40} value={form.businessCode} onChange={e=>setForm({...form,businessCode:e.target.value})} placeholder={t("可选，填写已约定的业务代码")}/></Field><Field label={t("结算方式")}><select value={form.settlementMode||"prepaid"} onChange={e=>setForm({...form,settlementMode:e.target.value,paymentTerms:e.target.value==="prepaid"?"prepaid":"credit",saleType:e.target.value==="consignment"?"consignment":form.saleType==="consignment"?"cash":form.saleType})}><option value="prepaid">{t("先款后货")}</option><option value="credit">{t("赊销")}</option><option value="consignment">{t("寄卖")}</option></select></Field><Field label={t("合同 / 确认依据")}><input value={form.contractReference||""} onChange={e=>setForm({...form,contractReference:e.target.value})}/></Field>{(form.settlementMode||"prepaid")!=="prepaid"&&<Field label={t("约定回款 / 对账日期")}><input required type="date" min={form.businessDate} value={form.dueDate} onChange={e=>setForm({...form,dueDate:e.target.value})}/></Field>}<Field label={t("客户是否需要开票")}><select value={String(form.invoiceRequired)} onChange={e=>setForm({...form,invoiceRequired:e.target.value==="true"})}><option value="false">{t("不需要")}</option><option value="true">{t("需要")}</option></select></Field></div>
     <TableImport kind="order" busy={busy} maxRows={skuLimit} templateRows={data.skus.map((s:Row)=>({sku:s.sku,qty:"",unitPrice:""}))} description="每个文件对应当前客户的一张出库申请，SKU数量以系统已建档数量为上限；同一SKU合并为一行，核对客户和账期后再提交审批。" onApply={rows=>{if(rows.length>skuLimit)throw Error(`每单SKU数量不能超过系统已建档的${skuLimit}个SKU`);for(const row of rows)if(!data.skus.some((s:Row)=>s.sku===row.sku))throw Error(`第${row._row}行：SKU ${row.sku} 未建档`);setItems(rows.map(row=>({sku:row.sku,qty:String(row.qty),unitPrice:String(row.unitPrice),productColor:String(row.productColor||""),productSize:String(row.productSize||""),priceRequestId:""})));return true;}}/>
-    <div className="table-wrap"><table><thead><tr><th>{t("SKU / 商品")}</th><th>{t("件数")}</th><th>{t("成交单价 IDR")}</th><th>{t("金额")}</th><th>{t("两平台当前可用")}</th><th/></tr></thead><tbody>{items.map((r,i)=><tr key={i}><td><select aria-label={t("第{0}行SKU",[i+1])} required value={r.sku} onChange={e=>update(i,"sku",e.target.value)}><option value="">{t("选择 SKU")}</option>{data.skus.map((s:Row)=><option key={s.sku} value={s.sku} disabled={s.sku!==r.sku&&selectedSkus.has(s.sku)}>{s.sku} · {s.name}</option>)}</select><input aria-label={t("第{0}行颜色",[i+1])} placeholder={t("产品颜色（可选）")} maxLength={80} value={r.productColor} onChange={e=>update(i,"productColor",e.target.value)}/><input aria-label={t("第{0}行尺寸",[i+1])} placeholder={t("产品尺寸（可选）")} maxLength={80} value={r.productSize} onChange={e=>update(i,"productSize",e.target.value)}/></td><td><input aria-label={t("第{0}行数量",[i+1])} type="number" min="1" step="1" required value={r.qty} onChange={e=>update(i,"qty",e.target.value)}/></td><td><input aria-label={t("第{0}行单价",[i+1])} type="number" min="1" step="1" required value={r.unitPrice} onChange={e=>update(i,"unitPrice",e.target.value)} aria-describedby={pendingSkus.has(r.sku)?"proposed-price-"+i:undefined}/>
-        {pendingSkus.has(r.sku)&&<small id={"proposed-price-"+i}>{t("拟成交单价 IDR")} · {t(quoteReason(catalog.get(r.sku)?.price?.status))}</small>}
-      </td><td>{validPrice(r)&&Number(r.qty)>0?money(Number(r.qty)*Number(r.unitPrice)):"—"}</td><td>{r.sku?(()=>{const p=catalog.get(r.sku);return <><strong>{p?.available==null?t("待核实"):fmt(p.available)}</strong>{p?.available!=null&&p.available<Number(r.qty)&&<small>{t("审批时可核对仓外退货。")}</small>}<small>{r.priceRequestId?t("使用客户特批价"):p?.price?.status==="published"?t("最低报价")+" "+money(p.price.minimumPrice):t("待财务核价")}</small>{!r.priceRequestId&&p?.price?.status==="published"&&validPrice(r)&&Number(r.unitPrice)<p.price.minimumPrice&&<small className="wh-warning">{t("需价格例外审核")}</small>}</>;})():"—"}</td><td>{items.length>1&&<button className="btn" type="button" onClick={()=>setItems(items.filter((_,n)=>n!==i))}>{t("移除")}</button>}</td></tr>)}</tbody></table></div><div className="wh-actions"><button type="button" className="btn" disabled={busy||items.length>=skuLimit} onClick={()=>setItems(current=>current.length<skuLimit?[...current,blankLine()]:current)}>＋ SKU</button><span role="status">{t("订单明细 {0} / {1} 行；同一 SKU 只需填写一行。",[items.length,skuLimit])}</span><strong>{t(needsQuote.length?"暂估金额":"订单商品金额")} {incompletePrice?"—":money(total)}</strong></div><Field label={t("销售备注及开票抬头资料")} wide><textarea value={form.note} onChange={e=>setForm({...form,note:e.target.value})} placeholder={t("收货要求、约定账期；需开票时填写抬头等资料")}/></Field><p className="wh-copy">{t("同一订单使用一种结算方式。供应链核对并预留库存后由销售确认客户意见；先款后货须财务确认实际到账，才能签发出库指令。")}</p>
+    <div className="table-wrap wh-order-lines"><table>
+      <thead><tr><th>{t("SKU / 商品")}</th><th>{t("件数")}</th><th>{t("成交单价 IDR")}</th><th>{t("金额")}</th><th>{tr("可申请数量","Batas pengajuan")}</th><th/></tr></thead>
+      <tbody>{items.map((r,i)=>{
+        const p=catalog.get(r.sku),short=Boolean(r.sku&&(!limits[i]||Number(r.qty)>limits[i]));
+        return <tr key={i} data-short={short}>
+          <td>
+            <select aria-label={t("第{0}行SKU",[i+1])} required value={r.sku} onChange={e=>update(i,"sku",e.target.value)}>
+              <option value="">{t("选择 SKU")}</option>
+              {data.skus.map((s:Row)=><option key={s.sku} value={s.sku} disabled={s.sku!==r.sku&&selectedSkus.has(s.sku)}>{s.sku} · {s.name}</option>)}
+            </select>
+            <div className="wh-order-variant">
+              <input aria-label={t("第{0}行颜色",[i+1])} placeholder={t("产品颜色（可选）")} maxLength={80} value={r.productColor} onChange={e=>update(i,"productColor",e.target.value)}/>
+              <input aria-label={t("第{0}行尺寸",[i+1])} placeholder={t("产品尺寸（可选）")} maxLength={80} value={r.productSize} onChange={e=>update(i,"productSize",e.target.value)}/>
+            </div>
+          </td>
+          <td data-label={t("件数")}>
+            <input id={"wh-order-qty-"+i} aria-label={t("第{0}行数量",[i+1])} aria-invalid={short} aria-describedby={r.sku?"wh-stock-cap-"+i:undefined}
+              type="number" min="1" step="1" required value={r.qty} onChange={e=>update(i,"qty",e.target.value)}/>
+          </td>
+          <td data-label={t("成交单价 IDR")}>
+            <input aria-label={t("第{0}行单价",[i+1])} type="number" min="1" step="1" required value={r.unitPrice} onChange={e=>update(i,"unitPrice",e.target.value)} aria-describedby={pendingSkus.has(r.sku)?"proposed-price-"+i:undefined}/>
+            {pendingSkus.has(r.sku)&&<small id={"proposed-price-"+i}>{t("拟成交单价 IDR")} · {t(quoteReason(p?.price?.status))}</small>}
+            {r.sku&&<small>{r.priceRequestId?t("使用客户特批价"):p?.price?.status==="published"?t("最低报价")+" "+money(p.price.minimumPrice):t("待财务核价")}</small>}
+            {!r.priceRequestId&&p?.price?.status==="published"&&validPrice(r)&&Number(r.unitPrice)<p.price.minimumPrice&&<small className="wh-warning">{t("需价格例外审核")}</small>}
+          </td>
+          <td data-label={t("金额")}>{validPrice(r)&&Number(r.qty)>0?money(Number(r.qty)*Number(r.unitPrice)):"—"}</td>
+          <td id={"wh-stock-cap-"+i}>{r.sku?<OrderStockLine sku={r.sku} qty={r.qty} customerId={form.customerId} product={p} busy={busy} onAdjust={qty=>update(i,"qty",qty)}/>:"—"}</td>
+          <td>{(items.length>1||short)&&<button className="btn" disabled={busy} type="button" onClick={()=>setItems(items.length===1?[blankLine()]:items.filter((_,n)=>n!==i))}>{t("移除")}</button>}</td>
+        </tr>;
+      })}</tbody>
+    </table></div>
+    <div className="wh-actions"><button type="button" className="btn" disabled={busy||items.length>=skuLimit} onClick={()=>setItems(current=>current.length<skuLimit?[...current,blankLine()]:current)}>＋ SKU</button><span role="status">{t("订单明细 {0} / {1} 行；同一 SKU 只需填写一行。",[items.length,skuLimit])}</span><strong>{t(needsQuote.length?"暂估金额":"订单商品金额")} {incompletePrice?"—":money(total)}</strong></div><Field label={t("销售备注及开票抬头资料")} wide><textarea value={form.note} onChange={e=>setForm({...form,note:e.target.value})} placeholder={t("收货要求、约定账期；需开票时填写抬头等资料")}/></Field><p className="wh-copy">{t("同一订单使用一种结算方式。供应链核对并预留库存后由销售确认客户意见；先款后货须财务确认实际到账，才能签发出库指令。")}</p>
     {needsQuote.length>0&&<div className="wh-catalog-price-review" role="status" style={{overflowWrap:"anywhere"}}>
       <strong>{t("{0} 个 SKU 待财务核价",[needsQuote.length])}</strong>
       {needsQuote.slice(0,3).map(quoteLine)}
@@ -328,12 +372,20 @@ function CreateOrder({data,busy,mutate,done,newCustomer,seed}:{seed?:Row|null;da
         {needsQuote.slice(3).map(quoteLine)}
       </details>}
       {incompletePrice&&<p>{t("请填写大于零的拟成交单价，按整数印尼盾填写。")}</p>}
-      <p>{t("可整单提交。财务核价期间，供应链可先核对其他商品库存。核价后自动关联原单，保留拟成交单价。")}</p>
+      {!shortages.length&&<p>{t("可整单提交。财务核价期间，供应链可先核对其他商品库存。核价后自动关联原单，保留拟成交单价。")}</p>}
     </div>}
     {changed.length>0&&<div className="notice warn" role="alert">
       <strong>{t("草稿中的标准报价已更新，请核对后再提交")}</strong>
       {changed.map(line=><p key={line.sku}><SkuLabel sku={line.sku}/> · {money(Number(line.unitPrice))} → {money(catalog.get(line.sku)?.price.standardPrice)}</p>)}
       <button className="btn" type="button" disabled={busy} onClick={()=>setItems(items.map(line=>stale(line)?standardLine(line):line))}>{t("使用最新标准价")}</button>
+    </div>}
+    {feedback&&!shortages.length&&<OrderActionFeedback feedback={feedback}/>}
+    {shortages.length>0&&<div className="wh-order-shortages" role="alert">
+      <strong>{tr(`${shortages.length} 行库存不足或待核实，请调整后再提交`,`Stok kurang atau belum terverifikasi pada ${shortages.length} baris. Sesuaikan sebelum mengirim.`)}</strong>
+      <button type="button" className="btn" onClick={()=>{
+        const input=document.getElementById("wh-order-qty-"+shortages[0]);
+        input?.scrollIntoView({block:"center"});input?.focus({preventScroll:true});
+      }}>{tr("定位到","Lihat")} {items[shortages[0]].sku}</button>
     </div>}
     <button className="btn primary" type="submit" disabled={blocked}>{t(needsQuote.length?"提交整单并送核价":"提交出库申请")}</button></form></Panel>;
 }
