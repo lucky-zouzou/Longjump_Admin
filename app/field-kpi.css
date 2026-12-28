@@ -1,0 +1,53 @@
+.field-kpi { display:grid; gap:16px; grid-template-columns:minmax(0,1fr); line-height:1.55; font-size:14px; font-variant-numeric:tabular-nums; color:#213d39; padding-bottom:32px; }
+.field-kpi :is(.fk-row,.fk-filters,.fk-links,.fk-rules form,.fk-detail>nav) { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.field-kpi .fk-row { justify-content:space-between; }
+.field-kpi .fk-row h3 { font-size:24px; margin:0; }
+.field-kpi .fk-filters>* { max-width:100%; width:auto; min-width:0; }
+.field-kpi .fk-summary { display:grid; grid-template-columns:minmax(240px,1fr) 2.3fr; border-radius:16px; overflow:hidden; border:1px solid #dbe8e3; background:#fff; }
+.field-kpi :is(.fk-status,.fk-total) { display:grid; align-content:center; gap:6px; padding:20px 24px; overflow-wrap:anywhere; }
+.field-kpi .fk-total { color:#d9eee8; background:linear-gradient(120deg,#123f38,#206859); }
+.field-kpi .fk-total strong { font-size:clamp(24px,2vw,32px); line-height:1.3; color:white; }
+.field-kpi .fk-status strong { font-size:17px; }
+.field-kpi .fk-links button { font:inherit; font-size:13px; color:#0c6453; border:1px solid #cfe6de; background:#f1f9f6; padding:6px 10px; border-radius:8px; }
+.field-kpi button:not(:disabled) { cursor:pointer; }
+.field-kpi .fk-metrics { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; }
+.field-kpi .fk-metrics button { display:grid; gap:5px; color:inherit; text-align:left; border:1px solid #dbe6e1; background:white; border-radius:14px; padding:16px; align-content:start; font:inherit; overflow-wrap:anywhere; }
+.field-kpi .fk-metrics button:hover,.field-kpi .fk-links button:hover { background:#f4faf7; border-color:#25816c; }
+.field-kpi .fk-metrics span { font-weight:650; }
+.field-kpi .fk-metrics b { font-size:23px; letter-spacing:-.5px; }
+.field-kpi .fk-metrics small { font-size:13px; color:#526a65; }
+.field-kpi .fk-metrics progress { width:100%; height:6px; appearance:none; background:#e6eee9; border:0; border-radius:6px; overflow:hidden; margin:4px 0; }
+.field-kpi progress::-webkit-progress-bar { background:#e6eee9; }
+.field-kpi progress::-webkit-progress-value { background:#19816b; }
+.field-kpi progress::-moz-progress-bar { background:#19816b; }
+.field-kpi .fk-rules { color:#4d645e; }
+.field-kpi .fk-rules summary { cursor:pointer; font-weight:650; }
+.field-kpi .fk-rules input[type=number] { width:90px; }
+.field-kpi .fk-detail { display:grid; gap:14px; grid-template-columns:minmax(0,1fr); border-radius:16px; background:white; border:1px solid #dbe6e1; padding:18px; scroll-margin-top:130px; }
+.field-kpi .fk-detail>nav { padding-bottom:12px; border-bottom:1px solid #dbe6e1; }
+.field-kpi .fk-detail>nav button { background:none; color:#4d645e; font:inherit; font-weight:650; padding:9px 14px; border-radius:9px; border:0; }
+.field-kpi .fk-detail>nav [aria-pressed=true] { color:#115846; background:#e2f3ec; }
+.field-kpi .fk-alerts { position:sticky; top:78px; z-index:2; background:#ecf8f3; padding:10px 14px; color:#14614c; border-radius:8px; overflow-wrap:anywhere; }
+.field-kpi .fk-alerts:empty { display:none; }
+.field-kpi .fk-alerts [role=alert] { color:#a22d35; }
+@media(max-width:1120px) {
+  .field-kpi .fk-metrics { gap:8px; }
+  .field-kpi .fk-metrics button { padding:12px; }
+}
+@media(max-width:860px) {
+  .field-kpi .fk-summary { grid-template-columns:minmax(0,1fr); }
+  .field-kpi :is(.fk-status,.fk-total) { padding:14px; }
+  .field-kpi .fk-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .field-kpi .fk-metrics button:last-child { grid-column:1/-1; }
+  .field-kpi .fk-detail { padding:12px; gap:10px; }
+  .field-kpi .fk-detail>nav { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px; }
+  .field-kpi .fk-detail>nav button { padding:9px 5px; }
+  .field-kpi .fk-metrics b { font-size:20px; }
+  .field-kpi .fk-filters { width:100%; }
+  .field-kpi .fk-filters input { flex:1; }
+  .field-kpi .fk-filters select { order:3; flex-basis:100%; }
+}
+.field-kpi .fk-team summary { cursor:pointer; color:#166151; font-weight:650; }
+.field-kpi .fk-team>div { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); margin-top:10px; }
+.field-kpi .fk-team button { display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; background:white; border-radius:10px; border:1px solid #d9e6df; color:inherit; font:inherit; padding:10px; overflow-wrap:anywhere; }
+.field-kpi .fk-team [aria-pressed=true] { border-color:#166151; background:#f2faf7; }

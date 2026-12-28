@@ -1,0 +1,53 @@
+.kpi-activity {
+  display:grid;
+  gap:16px;
+  min-width:0;
+  font-size:14px;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+.kpi-activity :is(p,small) { margin:0; color:#526860; }
+.kpi-activity a { color:#126851; text-decoration:underline; }
+.kpi-activity .ka-split { display:grid; gap:20px; grid-template-columns:minmax(260px,32%) minmax(0,1fr); align-items:start; }
+.kpi-activity .ka-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+.kpi-activity .ka-grid .btn { justify-self:start; }
+.kpi-activity .ka-detail,.kpi-activity .ka-calendar,.kpi-activity .ka-review { min-width:0; display:grid; gap:14px; }
+.kpi-activity .ka-detail .ka-notes { white-space:pre-wrap; }
+.kpi-activity .ka-bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.kpi-activity .ka-review { border-top:1px solid #dbe6e0; padding-top:12px; }
+.kpi-activity .ka-visits { padding:12px; border-radius:10px; background:#eff7f4; }
+.kpi-activity .ka-visits button { margin-left:auto; }
+.kpi-activity .ka-visits p { margin-top:6px; }
+.kpi-activity .btn { min-height:40px; white-space:normal; }
+.kpi-activity .ka-warning { color:#944819; }
+.kpi-activity .ka-tag { display:inline-block; font-weight:600; font-size:12px; border-radius:6px; padding:4px 8px; }
+.kpi-activity [data-review="approved"] { color:#165a48; background:#e4f4ec; }
+.kpi-activity [data-review="pending"] { color:#83540d; background:#fff4db; }
+.kpi-activity [data-review="rejected"] { color:#962638; background:#feecec; }
+.kpi-activity .ka-dates { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; text-align:center; }
+.kpi-activity .ka-dates button { min-width:0; border:0; border-radius:8px; font-size:14px; font-variant-numeric:tabular-nums; padding:8px 0; min-height:40px; }
+.kpi-activity .ka-dates button[data-review=""] { background:#f5f7f6; }
+.kpi-activity .ka-dates button:disabled { opacity:.45; }
+.kpi-activity .ka-weeks { display:flex; flex-wrap:wrap; gap:8px; }
+.kpi-activity .ka-weeks button { display:grid; gap:4px; flex:1 1 98px; padding:8px; line-height:1.3; }
+.kpi-activity .ka-weeks span { font-weight:500; font-size:13px; }
+.kpi-activity .ka-leads { min-width:0; grid-template-columns:minmax(0,1fr); display:grid; max-height:520px; overflow:auto; gap:4px; padding:2px; }
+.kpi-activity .ka-leads button { display:flex; background:white; border:1px solid #dbe6e0; color:inherit; align-items:center; justify-content:space-between; gap:6px; padding:10px; text-align:left; border-radius:10px; }
+.kpi-activity .ka-leads button span { min-width:0; }
+.kpi-activity .ka-leads .ka-tag { flex-shrink:0; max-width:45%; }
+.kpi-activity .ka-leads small { display:block; }
+.kpi-activity button[aria-pressed="true"] { box-shadow:inset 0 0 0 2px #1a7763; color:#134e41; font-weight:700; }
+.kpi-activity .ka-weeks button[aria-pressed="true"],.kpi-activity .ka-leads button[aria-pressed="true"] { background:#eff8f4; }
+@media(max-width:900px) {
+  .kpi-activity .ka-split { grid-template-columns:minmax(0,1fr); }
+  .kpi-activity .ka-leads { max-height:200px; }
+  .kpi-activity .ka-calendar { gap:8px; }
+}
+@media(max-width:600px) {
+  .kpi-activity .ka-grid { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .kpi-activity .btn { padding:10px; min-height:44px; }
+  .kpi-activity .ka-grid .btn { width:100%; }
+  .kpi-activity .ka-dates { gap:3px; }
+  .kpi-activity .ka-dates button { min-height:38px; }
+  .kpi-activity :is(input,select,textarea) { font-size:16px; }
+}
