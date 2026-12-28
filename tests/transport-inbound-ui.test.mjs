@@ -148,3 +148,29 @@ test('撤销的入库明细暂停上架，已关联单号保留查阅但不再�
   const mixed={...data,items:[data.items[0],{...data.items[1],pending_shelf_qty:5}]};
   assert.match(mount(operator,mixed).render(),/分次确认 5 件/);
 });
+
+test('已上架可移除未匹配错号并填原因，已关联单号受保护',async()=>{
+ const data={...leg,stage:'on_shelf',inboundRefs:['QY-001','BAD-NO']};
+ const u=mount({role:'海运',id:'SEA'},data);
+ const html=u.render();
+ assert.match(html,/更正未匹配的入库单号/);assert.doesNotMatch(html,/保存核对单号|移除入库单号 QY-001/);
+ assert.ok(u.button('移除单号').disabled);
+ u.edit(u.field('input'),'手误重复登记');u.button('移除单号').onClick();
+ assert.deepEqual(u.writes[0].payload,{legId:leg.id,version:leg.version,reason:'手误重复登记',documentNo:'BAD-NO',remove:true});
+ for(const actor of [operator,{role:'海运',id:'OTHER'}])assert.doesNotMatch(mount(actor,data).render(),/更正未匹配/);
+});
+test('人工冲回重复待上架须管理员填写依据，仅提交一行及原记录版本',async()=>{
+ const entry={rowId:'r',linkedId:'q',leg_id:leg.id,version:leg.version,qty:5,receipt_no:'ASN-42',documentNo:'IN-42',sku:'A'};
+ const data={...leg,corrections:[entry],items:[{...leg.items[0],shelfBlocked:true}]};
+ const u=mount({role:'管理员'},data);
+ assert.match(u.render(),/冲回重复待上架/);
+ assert.doesNotMatch(mount({role:'供应链'},data).render(),/冲回重复待上架/);
+ u.edit(u.field('input'),'已核对两张凭证');await u.field('form').onSubmit({preventDefault(){}});
+ assert.deepEqual(u.writes[0],{action:'correctDuplicateReceipt',payload:{rowId:'r',linkedId:'q',legId:leg.id,version:leg.version,qty:5,reason:'已核对两张凭证',confirmed:true}});
+});
+test('已上架有入库异常时，分批和主批次都不显示流程已完成',()=>{
+ const data={...leg,stage:'on_shelf',inboundIssues:[{documentNo:'ASN-1',sku:'A',message:'重复签收风险'}]};
+ const u=mount({role:'海运',id:'SEA'},data);
+ assert.match(u.header([data]),/到仓待核对/);assert.match(u.render(),/核对入库差异/);
+ assert.doesNotMatch(u.render(),/流程完成/);
+});

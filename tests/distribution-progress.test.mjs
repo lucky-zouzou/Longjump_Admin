@@ -49,3 +49,14 @@ test('国内赊销部分签收并行核销，拒收待实收、待核减和已�
  assert.match(show(resolved,[],{contractOutstandingMinor:0}),/签收与拒收已核清/);
  assert.doesNotMatch(show({...resolved,received:0,refused:560},[],{contractOutstandingMinor:0}),/已完成实物交付/);
 });
+
+test('国内余量待审与批准后各有下一步，工厂只看数量',()=>{
+ const pending={status:'approved',canShip:true,fulfillment:{total:5,workTotal:3,packed:3,shipped:3,received:3,held:2}};
+ const factory={actor:{role:'工厂'}};
+ assert.match(render(ui.DomesticProgress,pending,factory),/未发余量变更待独立审核/);
+ const approved={...pending,fulfillment:{...pending.fulfillment,total:3,closed:2,held:0},financial:{refundDueMinor:2050,contractOutstandingMinor:0}};
+ assert.match(render(ui.DomesticProgress,approved),/待退款 ¥20.50/);
+ assert.match(render(ui.DomesticProgress,approved,factory),/2 件未发已终止/);
+ assert.doesNotMatch(render(ui.DomesticProgress,approved,factory),/¥|待退款/);
+ assert.doesNotMatch(render(ui.DomesticProgress,pending,factory,'id'),/[\u3400-\u9fff]/);
+});

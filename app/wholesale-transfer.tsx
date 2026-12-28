@@ -103,7 +103,7 @@ export function splitRemaining(items:Item[],transfers:Transfer[]=[]){
 }
 
 type ReceiptProps={
- info:Pick<Lot,'available'|'reserved'|'location'|'custodian'|'shipped'|'received'>&{canReceive?:boolean;receipts?:{business_date:string;qty:number;warehouse:string;proof_ref:string}[]};
+ info:Pick<Lot,'available'|'reserved'|'location'|'custodian'|'shipped'|'received'>&{canReceive?:boolean;receipts?:{business_date:string;qty:number;warehouse:string;proof_ref:string;proof_line?:number}[]};
  orderId:string;version:number;returnId:string;date:string;today:string;busy:boolean;
  mutate:(action:string,payload:Record<string,unknown>)=>Promise<boolean>;
 };
@@ -113,19 +113,20 @@ export function OffsiteReceipt({info,orderId,version,returnId,date,today,busy,mu
  return <>
   <small>{[info.location,info.custodian].filter(Boolean).join(' · ')}</small>
   <small>{t('可转 {0} 件',[info.available])} · {t('已预留 {0} 件',[info.reserved])} · {t('已直转 {0} 件',[info.shipped])} · {t('已返仓 {0} 件',[info.received])}</small>
-  {info.receipts?.map(r=><small key={[r.business_date,r.warehouse,r.proof_ref].join('/')}>{r.business_date} · {r.warehouse} · {t('已返仓 {0} 件',[r.qty])} · {r.proof_ref}</small>)}
+  {info.receipts?.map(r=><small key={[r.business_date,r.warehouse,r.proof_ref,r.proof_line].join('/')}>{r.business_date} · {r.warehouse} · {t('已返仓 {0} 件',[r.qty])} · {r.proof_ref} · {t('凭证行号')} {r.proof_line??1}</small>)}
   {info.canReceive&&info.available>0&&<details className="wh-direct-receipt">
    <summary>{t('余货返仓')}</summary>
    <form onSubmit={async e=>{
     e.preventDefault();
     if(!confirmed||busy)return;
     const form=e.currentTarget,values=new FormData(form);
-    if(await mutate('orderOffsiteReceive',{orderId,version,returnId,qty:Number(values.get('qty')),warehouse:values.get('warehouse'),proofRef:values.get('proofRef'),businessDate:values.get('businessDate'),receivedConfirmed:true})){form.reset();setConfirmed(false);}
+    if(await mutate('orderOffsiteReceive',{orderId,version,returnId,qty:Number(values.get('qty')),warehouse:values.get('warehouse'),proofRef:values.get('proofRef'),proofLine:values.get('proofLine'),businessDate:values.get('businessDate'),receivedConfirmed:true})){form.reset();setConfirmed(false);}
    }}>
     <label className="wh-field"><span>{t('返仓件数')}</span><input required type="number" min="1" max={info.available} step="1" name="qty" defaultValue={info.available}/></label>
     <label className="wh-field"><span>{t('收货仓库')}</span><input required maxLength={160} name="warehouse"/></label>
     <label className="wh-field"><span>{t('返仓日期')}</span><input required type="date" name="businessDate" min={date} max={today} defaultValue={today}/></label>
     <label className="wh-field"><span>{t('验收单号 / 凭证引用')}</span><input required maxLength={160} name="proofRef"/></label>
+    <label className="wh-field"><span>{t('凭证行号（默认 1）')}</span><input name="proofLine" type="number" min="1" step="1" max="1000000000" defaultValue="1" required/></label>
     <label className="wh-check"><input required type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>{t('仓库已实际收货并验收合格')}</label>
     <button className="btn" disabled={busy||!confirmed}>{t('确认余货返仓')}</button>
    </form>

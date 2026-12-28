@@ -42,6 +42,8 @@ const cases=[
   ["exportProductionOrder",["管理员","工厂"]],
   ["acceptProductionOrder",["管理员","工厂"]],
   ["updateProductionProgress",["管理员","工厂"]],
+  ["submitProductionRework",["工厂"]],
+  ["correctDuplicateReceipt",["管理员"]],
   ["confirmProductionQc",["管理员","供应链"]],
   ["createShipmentBatch",["管理员","供应链"]],
   ["updateShipmentEta",["管理员","海运"]],

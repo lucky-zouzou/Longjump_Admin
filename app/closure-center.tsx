@@ -46,7 +46,7 @@ function context(c:CaseRow){
 }
 export default function ClosureCenter({initialQueue='',canSync=false}:{initialQueue?:string;canSync?:boolean}){
  const [tab,setTab]=useState(()=>typeof window!=='undefined'&&['appeals','returns'].includes(new URLSearchParams(window.location.search).get('view')||'')?new URLSearchParams(window.location.search).get('view')!:'checks');
- const [data,setData]=useState<Result|null>(null),[kind,setKind]=useState(''),[query,setQuery]=useState(''),[page,setPage]=useState(1);
+ const [data,setData]=useState<Result|null>(null),[kind,setKind]=useState(()=>typeof window!=='undefined'&&new URLSearchParams(window.location.search).get('kind')==='operating_finance'?'operating_finance':''),[query,setQuery]=useState(''),[page,setPage]=useState(1);
  const [tier,setTier]=useState<Tier>('active');
  const [expanded,setExpanded]=useState<string[]>([]);
  const [queue,setQueue]=useState<string>(queues.some(([k])=>k===initialQueue)?initialQueue:''),[assignee,setAssignee]=useState('');

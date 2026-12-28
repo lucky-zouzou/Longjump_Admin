@@ -27,7 +27,7 @@ const notice={id:'n1',version:4,notice_no:'N-01',production_order_id:'MO',purcha
   status:'issued',approval_status:'approved',created_by:'S',site:'印尼',channel:'Shopee',warehouse_name:'仓甲',
   items:[{itemId:'i',sku:'BV-L',qty:60}],packing:{},files:[],history:[]};
 
-function mount(actor,notices=[notice],purchase=po){
+function mount(actor,notices=[notice],purchase=po,liveOrder=order){
   const nodes=[],opened=[];
   const capture=jsx=>(tag,props,...rest)=>{nodes.push({tag,...props});return jsx(tag,props,...rest);};
   const imports={'react/jsx-runtime':{...runtime,jsx:capture(runtime.jsx),jsxs:capture(runtime.jsxs)},
@@ -44,7 +44,7 @@ function mount(actor,notices=[notice],purchase=po){
     return renderToStaticMarkup(React.createElement(component,{actor,dispatch,act,busy:false,...props}));
   }
   const buttons=label=>nodes.filter(node=>node.tag==='button'&&node.children===label&&!node.disabled);
-  return {dispatch,opened,buttons,orders:(dispatchView=true)=>render(ProductionOrders,{dispatchView,data:{actor,productionOrders:[order]}}),
+  return {dispatch,opened,buttons,orders:(dispatchView=true)=>render(ProductionOrders,{dispatchView,data:{actor,productionOrders:[liveOrder]}}),
     docs:()=>render(FactoryDocuments,{}),click(label){assert.equal(buttons(label).length,1,label);buttons(label)[0].onClick();}};
 }
 
@@ -128,4 +128,15 @@ test('短发时区分通知和实发，提交后等待刷新避免使用旧数�
   assert.equal(page.buttons('复核装箱清单').length,0);
   page.docs();
   assert.equal(page.buttons('复核装箱清单').length,0);
+});
+
+test('质检退回按实物与资料分流，工厂只交返工回执，复检须等待工厂',()=>{
+ const rejected={...order,qc_status:'rejected',evidence:[{stage:'qc_rejected',disposition:'rework',requestId:'C1',note:'车线返工',dueDate:'2026-12-31',reference:'QC1'}]};
+ const view=(actor,row)=>mount(actor,[],{...po,available:[]},row).orders(false);
+ assert.match(view(factory,rejected),/提交返工回执/);assert.match(view(factory,rejected),/车线返工/);
+ assert.doesNotMatch(view(supply,rejected),/>质检通过<|>提交返工回执</);
+ const reply={...rejected,qc_status:'pending',evidence:[...rejected.evidence,{stage:'rework_completed',requestId:'C1',reference:'FIX1',note:'车线返工完成',items:[{id:'Q',sku:'REWORK-A',qty:2}]}]};
+ assert.match(view(supply,reply),/REWORK-A · 本轮返工 2 件/);assert.match(view(supply,reply),/>复检通过</);assert.doesNotMatch(view(factory,reply),/>提交返工回执</);
+ const docs={...rejected,evidence:[{...rejected.evidence[0],disposition:'documents',note:'编号错误'}]};
+ assert.match(view(supply,docs),/>更正资料并确认通过</);assert.doesNotMatch(view(factory,docs),/>提交返工回执</);
 });

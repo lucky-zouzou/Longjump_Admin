@@ -23,7 +23,7 @@ export default function OnlineSalesCompass({data,month,details,navigate}:{data:R
  const cutOff=!sameCutoff?'截至各站点当地昨日':row.window.to?'截至 '+row.window.to:'暂无完整日';
  return <section className="personal-compass" aria-label="我的目标与差距">
  <header className="pc-heading">
-  <div><h3>{scope}</h3><p>{portfolio?row.assigned+'/'+row.scopeCount+' 项已下达':row.ownerName} · {cutOff}</p></div>
+  <div><h3>{scope}</h3><p>{portfolio?row.ownerAssigned+'/'+row.scopeCount+' 项已落实':row.ownerName} · {cutOff}</p></div>
   {rows.length>1&&<label>负责范围
    <select value={portfolio?'':row.key} onChange={e=>setSelected(e.target.value)}>
     {rows[0].shopId&&<option value="">全部授权店铺</option>}
@@ -31,6 +31,7 @@ export default function OnlineSalesCompass({data,month,details,navigate}:{data:R
    </select>
   </label>}
  </header>
+ {portfolio&&row.pendingHandover>0&&<p role="status">{row.pendingHandover} 家店铺正在交接，请管理员确认目标归属。</p>}
  {row.issue&&<p role="status">{row.issue}</p>}
  {row.reviews?.map((d:Row)=><p role="status" key={d.date}>{d.date} · 上次核定 {quantity(d.previousQty)} · 待复核 {quantity(d.pendingQty)} · 暂停计算达成率</p>)}
  <div className="pc-hero">

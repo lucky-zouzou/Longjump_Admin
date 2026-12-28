@@ -13,7 +13,7 @@ const data={actor,serverTime:'2026-11-24T01:00:00Z',canFinance:true,staff:[{id:'
 const shipment={id:'s2',costKind:'sample',items:[{itemId:'i1',sku:'BAG-A',qty:4}],costs:[]};
 test('actual sample forms and action states render Indonesian without Chinese system copy',()=>{
  const common={o,data,busy:false,act:async()=>true,close:()=>{}};
- for(const mode of ['review','assign','ship','receipt','cancel','cost']){const html=render(ui.SampleAction,{...common,mode,target:shipment});assert.doesNotMatch(html,/[\u3400-\u9fff]/,mode);assert.match(html,/Simpan/);}
+ for(const mode of ['review','assign','handover','ship','receipt','cancel','cost']){const html=render(ui.SampleAction,{...common,mode,target:shipment});assert.doesNotMatch(html,/[\u3400-\u9fff]/,mode);assert.match(html,/Simpan/);}
  assert.doesNotMatch(render(ui.SampleAction,{...common,mode:'cost',target:{...shipment,costKind:'freight'}}),/[\u3400-\u9fff]/);
  assert.doesNotMatch(render(ui.SampleCreate,common),/[\u3400-\u9fff]/);assert.doesNotMatch(render(ui.SampleDetail,common),/[\u3400-\u9fff]/);
  assert.match(render(ui.SampleDetail,common,'zh'),/实际收件人/);
@@ -61,4 +61,16 @@ test('寄样登记自动选中千易仓库，切换语言保持真实仓名和�
  assert.doesNotMatch(html,/[\u3400-\u9fff]/);
  assert.match(render(ui.SampleAction,props,'zh'),/千易仓库 · 已匹配/);
  assert.deepEqual(compile('../app/outbound-fields.tsx','',{'./wholesale-language':locale}).shipmentWarehouse(outboundDirectory,'Jakarta TikTok',''),{erpWarehouse:'Jakarta Utara',erpWarehouseId:'7'});
+});
+
+test('寄样交接仅按授权显示，未派仓时只指定物流，已派仓保留前后责任人与理由',()=>{
+ const common={o,data,busy:false,act:async()=>true,close:()=>{},mode:'handover',target:null};
+ assert.doesNotMatch(render(ui.SampleDetail,common,'zh'),/交接寄样负责人/);
+ const order={...o,capabilities:{handover:true,needsHandover:true},workKinds:['handover'],events:[{id:'h1',created_at:data.serverTime,action:'handover',actor_name:'Admin',detail:{changes:[{role:'warehouse',fromName:'Sari',toName:'Budi'}],reason:'test-reason'}}]};
+ const html=render(ui.SampleDetail,{...common,o:order},'zh');
+ assert.match(html,/交接寄样负责人/);assert.match(html,/Sari → Budi/);assert.match(html,/test-reason/);
+ const approved=render(ui.SampleAction,{...common,o:{...order,status:'approved'}},'zh');
+ assert.match(approved,/物流负责人/);assert.doesNotMatch(approved,/仓库执行账号/);
+ const assigned=render(ui.SampleAction,{...common,o:order},'zh');
+ assert.match(assigned,/仓库执行账号/);assert.match(assigned,/交接原因/);
 });

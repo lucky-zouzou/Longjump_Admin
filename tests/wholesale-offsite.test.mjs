@@ -327,3 +327,119 @@ test('仓外在手含已预留，不列为可售，交接与余货返仓各只�
  const lot=history.rows.find(r=>r.site==='印尼'&&r.sku==='BAG-A'&&r.channel==='线下分销');
  assert.equal(lot.offsite,1);assert.equal(lot.totalQty,1);
 });
+
+test('返仓凭证按原退货批次、规范编号和明细行防重，不多扣办公室余量',async t=>{
+ for(const erp of [true,false]){
+  const f=await setup(t,{modern:true}),{a,users}=f,rid=await f.back(a,4);
+  if(erp)f.sqlite.exec("UPDATE qianyi_settings SET stock_source='qianyi' WHERE id=1");
+  const receive=(proofRef,proofLine)=>f.change(users.admin,a,'orderOffsiteReceive',{returnId:rid,qty:1,warehouse,businessDate:day,proofRef,proofLine,receivedConfirmed:true});
+  const before=f.sum().qty;
+  await receive('INV-00015');
+  for(const ref of ['INV-\u200B00015','ｉｎｖ—０００１５',' INV-00015 '])await assert.rejects(receive(ref),/已登记/);
+  await assert.rejects(receive('\u200B'),e=>e.status===400);
+  await assert.rejects(receive('INV-00015',0),/行号/);
+  assert.equal((await f.lot(rid)).available,3);
+  assert.equal(f.sum().qty,before+(erp?0:1));
+  await receive('INV-00015','２');
+  assert.equal((await f.lot(rid)).available,2);
+  assert.equal(f.sum().qty,before+(erp?0:2));
+  const history=(await f.order(a)).returns[0].offsite.receipts;
+  assert.deepEqual(history.map(h=>h.proof_line).sort(),[1,2]);
+  assert.ok(history.every(h=>h.proof_ref==='INV-00015'));
+ }
+});
+
+async function refundSetup(t){
+ const f=await setup(t,{modern:true}),{a,users}=f;
+ const customerId=f.orderRow(a).customer_id;
+ const bankId=(await f.call(users.finance,'bankReceiptCreate',{customerId,amount:100000,reference:'BANK-OVERPAYMENT',businessDate:day,bankAccount:'BCA',note:'TEST bank receipt'})).id;
+ await f.back(a,1);
+ const shared={amount:100000,reference:'RF-12345',businessDate:day,note:'TEST bank refund'};
+ const bankVersion=f.one('SELECT version FROM wholesale_bank_receipts WHERE id=?',bankId).version;
+ const order=(ref=shared.reference)=>f.change(users.finance,a,'financeAdd',{kind:'refund',...shared,reference:ref});
+ const bank=(ref=shared.reference)=>f.call(users.finance,'bankReceiptRefund',{receiptId:bankId,version:bankVersion,...shared,reference:ref});
+ const parts=[{orderId:a,version:f.orderRow(a).version,amount:60000},{receiptId:bankId,version:bankVersion,amount:40000}];
+ const split=(extra={})=>f.call(users.finance,'refundAllocate',{customerId,...shared,parts,confirmed:true,...extra});
+ return {...f,refundOrder:order,bank,split,parts};
+}
+test('退款凭据跨台账、跨提交顺序与并发防重，只记一次银行流出',async t=>{
+ for(const mode of ['order','bank','race']){
+  const f=await refundSetup(t);
+  const left=()=>f.refundOrder(),right=()=>f.bank('ＲＦ—１２３\u200B４５');
+  if(mode==='race'){
+   const r=await Promise.allSettled([left(),right()]);
+   assert.equal(r.filter(x=>x.status==='fulfilled').length,1);
+   assert.equal(r.find(x=>x.status==='rejected').reason.status,409);
+  }else{
+   await (mode==='order'?left():right());
+   await assert.rejects(mode==='order'?right():left(),/退款流水已登记/);
+  }
+  assert.equal((await f.view(f.users.finance)).dashboard.cashRefunded,100000);
+  assert.equal(f.one('SELECT count(*) n FROM wholesale_refund_claims').n,1);
+ }
+});
+test('同一客户跨订单和余额分摊真实退款，分摊守恒、失败不部分入账、流水原号只用一次',async t=>{
+ const f=await refundSetup(t),[o,b]=f.parts;
+ await assert.rejects(f.split({confirmed:false}),e=>e.status===400);
+ await assert.rejects(f.split({customerId:'another'}),e=>e.status===409);
+ await assert.rejects(f.split({amount:90000}),/分摊合计/);
+ await assert.rejects(f.split({parts:[o,o]}),/分摊明细/);
+ await assert.rejects(f.split({parts:[o,{...b,amount:110000}]}),/可退余额/);
+ assert.equal(f.one('SELECT count(*) n FROM wholesale_refund_claims').n,0);
+ await f.split();
+ const r=await f.view(f.users.finance);
+ assert.equal(r.dashboard.cashRefunded,100000);
+ assert.equal((await f.order(f.a)).refundDue,40000);
+ assert.equal(r.bankReceipts.find(x=>x.id===b.receiptId).refunded_amount,40000);
+ await assert.rejects(f.change(f.users.finance,f.a,'financeAdd',{kind:'refund',amount:1,reference:'rf-12345',businessDate:day,note:'TEST duplicate'}),/退款流水已登记/);
+});
+
+test('分摊退款只允许整笔冲正，关联订单和银行预收并发时只恢复一次',async t=>{
+ const f=await refundSetup(t),[,b]=f.parts;
+ await f.split();
+ const read=()=>f.view(f.users.finance),before=await read();
+ const g=before.refundGroups[0],entry=g.parts[0].entryId;
+ assert.equal(before.orders.find(o=>o.id===f.a).entries.find(e=>e.id===entry).groupRefund,true);
+ const correction={reference:'TEST-CORRECTION',businessDate:day,note:'TEST 核对退款并冲正'};
+ await assert.rejects(f.change(f.users.finance,f.a,'financeReverse',{entryId:entry,...correction}),/整笔冲正/);
+ const versions=[f.orderRow(f.a).version,before.bankReceipts.find(r=>r.id===b.receiptId).version];
+ const reverse=(extra={},actor=f.users.finance)=>f.call(actor,'refundGroupReverse',{...correction,customerId:g.customer_id,originalReference:g.reference,amount:g.amount,versions,confirmed:true,...extra});
+ await assert.rejects(reverse({},f.users.sales),e=>e.status===403);
+ await assert.rejects(reverse({versions:[versions[0],versions[1]-1]}),/分摊明细/);
+ await assert.rejects(reverse({confirmed:false}),e=>e.status===400);
+ assert.equal((await read()).dashboard.cashRefunded,100000);
+ const results=await Promise.allSettled([reverse(),reverse({reference:'SECOND'})]);
+ assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+ const after=await read(),order=after.orders.find(o=>o.id===f.a),bank=after.bankReceipts.find(r=>r.id===b.receiptId);
+ assert.equal(after.dashboard.cashRefunded,0);
+ assert.equal(after.refundGroups.length,0);
+ assert.equal(order.refundDue,100000);
+ assert.equal(order.version,versions[0]+1);
+ assert.equal(bank.version,versions[1]+1);
+ assert.equal(bank.refunded_amount,0);
+ assert.equal(after.bankEvents.find(e=>e.reverses_id===g.parts[1].eventId).amount,40000);
+ assert.equal(order.entries.find(e=>e.reverses_id===entry).amount,60000);
+ await assert.rejects(reverse({versions:[order.version,bank.version]}),/分摊明细/);
+ await assert.rejects(f.refundOrder('rf—12345'),/退款流水已登记/);
+ const {wholesaleExportSheets}=await import('../lib/wholesale-finance.mjs');
+ const {wholesaleBankSnapshot}=await import('../lib/finance-bank-snapshot.mjs');
+ const snapshot=wholesaleBankSnapshot(after,month,day);
+ assert.equal(snapshot.totals.refunded,0);
+ assert.equal(snapshot.totals.unallocated,100000);
+ const sheets=wholesaleExportSheets(after,{mode:'all',month,asOfDate:day,exportedAt:new Date().toISOString()});
+ assert.equal(sheets.find(s=>s.name==='银行收支流水').rows.reduce((n,r)=>n+r[6],0),0);
+ assert.equal(sheets.find(s=>s.name==='银行收款余额').rows.find(r=>r[0]===bank.reference)[8],100000);
+});
+
+test('分摊和单单退款不能动用次日退货形成的余额，当日确有余额仍可退',async t=>{
+ const f=await refundSetup(t),[o,b]=f.parts;
+ const now=Date.now;
+ t.after(()=>{Date.now=now;});
+ Date.now=()=>now()+86400000;
+ await f.back(f.a,1,{businessDate:indonesiaDate()});
+ const version=f.orderRow(f.a).version;
+ await assert.rejects(f.split({parts:[{...o,amount:160000,version},b],amount:200000}),/业务日期对应/);
+ await assert.rejects(f.change(f.users.finance,f.a,'financeAdd',{kind:'refund',businessDate:day,amount:100001,reference:'EARLY',note:'TEST 错用次日余额'}),/业务日期对应/);
+ await f.split({parts:[{...o,version},b]});
+ assert.equal((await f.order(f.a)).refundDue,140000);
+});
