@@ -13,14 +13,85 @@ export function CustomerMaintenance({data,busy,mutate}:Props){
 }
 export function FinanceCorrection({order,busy,mutate}:{order:Row;busy:boolean;mutate:Props['mutate']}){
  const {t,money}=useWholesaleLanguage(),[entryId,setEntryId]=useState(''),[day,setDay]=useState(today()),[reference,setReference]=useState(''),[note,setNote]=useState('');
- const entries=order.entries.filter((e:Row)=>['receipt','refund'].includes(e.kind)&&!order.entries.some((r:Row)=>r.reverses_id===e.id));
- return <details className="wh-action-box"><summary>{t("纠正回款或退款记录")}</summary><p>{t("冲正保留原记录；银行收款核销撤销后，金额返回未分配余额。")}</p><form onSubmit={async e=>{e.preventDefault();if(await mutate('financeReverse',{entryId,version:order.version,businessDate:day,reference,note})){setEntryId('');setReference('');setNote('');}}}><div className="wh-grid"><Field label="原始记录"><select required value={entryId} onChange={e=>setEntryId(e.target.value)}><option value="">{t("请选择")}</option>{entries.map((e:Row)=><option key={e.id} value={e.id}>{e.business_date} · {e.reference} · {money(e.amount)}</option>)}</select></Field><Field label="冲正日期"><input required type="date" max={today()} value={day} onChange={e=>setDay(e.target.value)}/></Field><Field label="冲正凭证编号"><input required value={reference} onChange={e=>setReference(e.target.value)}/></Field><Field label="冲正原因"><input required minLength={4} value={note} onChange={e=>setNote(e.target.value)}/></Field></div><button disabled={busy} className="btn danger">{t("确认冲正或撤销核销")}</button></form></details>;
+ const entries=order.entries.filter((e:Row)=>['receipt','refund'].includes(e.kind)&&!e.groupRefund&&!order.entries.some((r:Row)=>r.reverses_id===e.id));
+ return <details className="wh-action-box"><summary>{t("纠正回款或退款记录")}</summary><p>{t("冲正保留原记录；银行收款核销撤销后，金额返回未分配余额。")}</p>{order.entries.some((e:Row)=>e.groupRefund)&&<p>{t('该退款已分摊，请在银行收款与多订单核销中整笔冲正。')}</p>}<form onSubmit={async e=>{e.preventDefault();if(await mutate('financeReverse',{entryId,version:order.version,businessDate:day,reference,note})){setEntryId('');setReference('');setNote('');}}}><div className="wh-grid"><Field label="原始记录"><select required value={entryId} onChange={e=>setEntryId(e.target.value)}><option value="">{t("请选择")}</option>{entries.map((e:Row)=><option key={e.id} value={e.id}>{e.business_date} · {e.reference} · {money(e.amount)}</option>)}</select></Field><Field label="冲正日期"><input required type="date" max={today()} value={day} onChange={e=>setDay(e.target.value)}/></Field><Field label="冲正凭证编号"><input required value={reference} onChange={e=>setReference(e.target.value)}/></Field><Field label="冲正原因"><input required minLength={4} value={note} onChange={e=>setNote(e.target.value)}/></Field></div><button disabled={busy} className="btn danger">{t("确认冲正或撤销核销")}</button></form></details>;
 }
+function GroupCorrection({data,busy,mutate}:Props){
+ const {t,money}=useWholesaleLanguage();
+ const [selected,setSelected]=useState('');
+ const groups:Row[]=data.refundGroups||[];
+ if(!groups.length)return null;
+ const group=groups.find(g=>g.reference===selected);
+ const parts:Row[]=(group?.parts||[]).map((p:Row)=>{
+   const source=p.orderId?data.orders.find((o:Row)=>o.id===p.orderId):data.bankReceipts.find((b:Row)=>b.id===p.receiptId);
+   return {...p,version:source?.version,label:source?.order_no||source?.reference};
+ });
+ return <details className="wh-action-box"><summary>{t('整笔冲正分摊退款')}</summary>
+   <Field label="原始记录"><select value={selected} onChange={e=>setSelected(e.target.value)}>
+    <option value="">{t('请选择')}</option>{groups.map(g=><option key={g.reference} value={g.reference}>{g.business_date} · {g.reference} · {data.customers.find((c:Row)=>c.id===g.customer_id)?.name} · {money(g.amount)}</option>)}
+   </select></Field>
+   {group&&<form key={JSON.stringify([selected,parts])} onSubmit={async e=>{
+     e.preventDefault();
+     const values=new FormData(e.currentTarget);
+     if(await mutate('refundGroupReverse',{originalReference:selected,amount:group.amount,customerId:group.customer_id,versions:parts.map(p=>p.version),
+       reference:values.get('reference'),businessDate:values.get('businessDate'),note:values.get('note'),confirmed:values.has('confirmed')}))setSelected('');
+   }}>
+    {parts.map(p=><p key={p.entryId||p.eventId}>{p.label} · {t(p.orderId?'待退款':'未分配余额')} + {money(p.amount)}</p>)}
+    <div className="wh-grid">
+     <Field label="冲正日期"><input name="businessDate" type="date" min={group.business_date} max={today()} defaultValue={today()} required/></Field>
+     <Field label="冲正凭证编号"><input name="reference" maxLength={160} required/></Field>
+     <Field label="冲正原因"><input name="note" minLength={4} maxLength={600} required/></Field>
+    </div>
+    <label className="wh-check"><input type="checkbox" name="confirmed" required/>{t('已核实银行凭证，整笔冲正并保留原退款流水号。')}</label>
+    <button className="btn danger" disabled={busy||parts.some(p=>!p.version)}>{t('整笔冲正分摊退款')} · {money(group.amount)}</button>
+   </form>}
+ </details>;
+}
+function SplitRefund({data,busy,mutate}:Props){
+ const {t,money}=useWholesaleLanguage();
+ const [customer,setCustomer]=useState(''),[amounts,setAmounts]=useState<Record<string,string>>({}),[total,setTotal]=useState('');
+ const options:Row[]=[
+   ...data.orders.filter((o:Row)=>o.refundDue>0).map((o:Row)=>({id:o.id,customer:o.customer_id,version:o.version,kind:'orderId',label:o.order_no,max:o.refundDue})),
+   ...(data.bankReceipts||[]).map((b:Row)=>({id:b.id,customer:b.customer_id,version:b.version,kind:'receiptId',label:b.reference,max:b.amount-b.allocated_amount-b.refunded_amount-b.voided_amount})).filter((b:Row)=>b.max>0)
+ ];
+ const counts=new Map<string,number>();
+ for(const o of options)counts.set(o.customer,(counts.get(o.customer)||0)+1);
+ const customers=data.customers.filter((c:Row)=>(counts.get(c.id)||0)>1);
+ if(!customers.length)return null;
+ const rows=options.filter(o=>o.customer===customer);
+ const parts=rows.filter(o=>Number(amounts[o.id])>0).map(o=>({[o.kind]:o.id,amount:Number(amounts[o.id]),version:o.version}));
+ const sum=parts.reduce((s,r)=>s+r.amount,0);
+ return <details className="wh-action-box"><summary>{t('一笔银行退款分摊至多单')}</summary>
+  <form onSubmit={async e=>{
+   e.preventDefault();
+   const form=e.currentTarget,values=new FormData(form);
+   if(await mutate('refundAllocate',{customerId:customer,amount:Number(total),parts,reference:values.get('reference'),businessDate:values.get('businessDate'),note:values.get('note'),confirmed:values.has('confirm')})){
+    form.reset();setCustomer('');setAmounts({});setTotal('');
+   }
+  }}>
+   <div className="wh-grid">
+    <Field label="客户"><select required value={customer} onChange={e=>{setCustomer(e.target.value);setAmounts({});setTotal('')}}><option value="">{t('选择客户')}</option>{customers.map((c:Row)=><option key={c.id} value={c.id}>{c.name} · {c.code}</option>)}</select></Field>
+    <Field label="实际退款总额 IDR"><input type="number" required min={1} step={1} value={total} onChange={e=>setTotal(e.target.value)}/></Field>
+   </div>
+   {customer&&<div key={customer} className="wh-grid">
+    <Field label="银行流水号"><input name="reference" maxLength={160} required/></Field>
+    <Field label="实际业务日期"><input type="date" name="businessDate" required max={today()} defaultValue={today()}/></Field>
+    <Field label="核对说明及账户 / 票据依据"><input name="note" minLength={4} maxLength={600} required/></Field>
+    {rows.map(o=><label className="field" key={o.id}><span>{o.label} · {t(o.kind==='orderId'?'待退款':'未分配余额')} {money(o.max)}</span>
+     <input type="number" min={0} max={o.max} step={1} value={amounts[o.id]||''} onChange={e=>setAmounts({...amounts,[o.id]:e.target.value})}/></label>)}
+    <p aria-live="polite">{t('分摊合计')} {money(sum)} / {money(Number(total))}</p>
+    <label className="wh-check" key={JSON.stringify([total,parts])}><input type="checkbox" required name="confirm"/>{t('已核实银行退款及各项分摊')}</label>
+    <button className="btn primary" disabled={busy||parts.length<2||parts.length>50||sum!==Number(total)}>{t('登记退款分摊')}</button>
+   </div>}
+  </form>
+ </details>;
+}
+
 export function BankReceiptManager({data,busy,mutate}:Props){
  const {t,money}=useWholesaleLanguage(),[form,setForm]=useState({customerId:'',amount:'',reference:'',bankAccount:'',businessDate:today(),note:''}),[selected,setSelected]=useState(()=>typeof window==='undefined'?'':new URLSearchParams(window.location.search).get('receipt')||''),[allocations,setAllocations]=useState<Record<string,string>>({}),[day,setDay]=useState(today()),[note,setNote]=useState(''),[event,setEvent]=useState({kind:'bankReceiptRefund',amount:'',reference:''});
  const bank=(data.bankReceipts||[]).find((b:Row)=>b.id===selected),eligible=bank?data.orders.filter((o:Row)=>o.customer_id===bank.customer_id&&o.outstanding>0&&!['pending','rejected','cancelled'].includes(o.status)):[];
  const remaining=bank?bank.amount-bank.allocated_amount-bank.refunded_amount-bank.voided_amount:0;
- return <section className="panel"><h4>{t("银行收款与多订单核销")}</h4><a href={'/?page=finance-workbench&financeTab=feeds&feed=bank'}>{t("导入银行流水")}</a><p>{t("银行流水登记一次，可分配至同一客户的多张订单；未分配余额保留为客户预收。")}</p><details><summary>{t("登记对公收款")}</summary><DocumentReader kind="payment" busy={busy} onApply={v=>{
+ return <section className="panel"><h4>{t("银行收款与多订单核销")}</h4><GroupCorrection data={data} busy={busy} mutate={mutate}/><SplitRefund data={data} busy={busy} mutate={mutate}/><a href={'/?page=finance-workbench&financeTab=feeds&feed=bank'}>{t("导入银行流水")}</a><p>{t("银行流水登记一次，可分配至同一客户的多张订单；未分配余额保留为客户预收。")}</p><details><summary>{t("登记对公收款")}</summary><DocumentReader kind="payment" busy={busy} onApply={v=>{
    if(v.currency!=='IDR'||!v.amount||!Number.isSafeInteger(Number(v.amount))||!v.reference)throw Error(t("请确认实收为整数印尼盾且有银行流水号"));
    setForm({...form,amount:String(Number(v.amount)),reference:v.reference,businessDate:v.businessDate||form.businessDate});
  }}/><form className="wh-form" onSubmit={async e=>{e.preventDefault();if(await mutate('bankReceiptCreate',form))setForm({...form,amount:'',reference:'',note:''});}}><div className="wh-grid"><Field label="客户"><select required value={form.customerId} onChange={e=>setForm({...form,customerId:e.target.value})}><option value="">{t("选择客户")}</option>{data.customers.filter((c:Row)=>c.active).map((c:Row)=><option key={c.id} value={c.id}>{c.name} · {c.code}</option>)}</select></Field>{[['amount','实际到账金额 IDR'],['reference','银行流水号'],['bankAccount','公司收款账户'],['businessDate','实际到账日期'],['note','核对说明']].map(([key,label])=><Field key={key} label={label}><input required type={key==='amount'?'number':key==='businessDate'?'date':'text'} min={key==='amount'?1:undefined} max={key==='businessDate'?today():undefined} value={form[key as keyof typeof form]} onChange={e=>setForm({...form,[key]:e.target.value})}/></Field>)}</div><button disabled={busy} className="btn primary">{t("确认实际到账")}</button></form></details>

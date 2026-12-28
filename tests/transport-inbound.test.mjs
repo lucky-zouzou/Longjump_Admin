@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {workspaceTasks} from '../lib/workspace-tasks.mjs';
 import {transportFixture} from './transport-fixture.mjs';
 import {reconcileTransportInbound} from '../server/transport-inbound.mjs';
 import {transportBatchProgress} from '../lib/transport-workflow.mjs';
@@ -259,4 +260,78 @@ test('千易明确的百世跟踪号与当前绑定不同，即使单号已补�
  await f.pull([log(3)],[{...asn(3),trackNumber:'BS111999777'}]);
  assert.equal(f.match().received,0);
  assert.match(f.issues(),/跟踪号/);
+});
+
+test('同单异号晚到，重复手工签收暂停上架，管理员核对冲回待上架后可继续分批',async t=>{
+ const f=await setup(t);
+ await f.ref('IN-42');await f.pull([log(5)]);assert.equal(f.match().received,5);
+ const before=f.stock();assert.equal((await f.receive('ASN-42',5)).status,200);
+ await f.pull([log(5)],[asn(5)]);
+ assert.equal((await f.shelf(10,'before-match')).status,409);
+ for(let i=0;i<2;i++)assert.equal(f.match().issues,1);
+ assert.match(f.issues(),/重复签收/);
+ assert.equal((await f.shelf(10,'bad')).status,409);
+ assert.equal((await workspaceTasks(f.db,f.users.indonesia)).some(r=>r.entity===f.leg().id),false);
+ const view=async a=>(await f.read(a)).transportBatches[0].legs[0];
+ assert.equal((await view(f.users.indonesia)).corrections,undefined);
+ const [row]=(await view(f.users.admin)).corrections;
+ const {rowId,linkedId,qty,version}=row;
+ const fix=(actor,patch={})=>f.post(actor,'correctDuplicateReceipt',{rowId,linkedId,qty,version,legId:f.leg().id,reason:'原单和待核单为同一笔',confirmed:true,...patch});
+ assert.equal((await fix(f.sea)).status,403);
+ assert.equal((await fix(f.users.admin,{qty:6})).status,409);
+ assert.equal((await fix(f.users.admin,{confirmed:false})).status,400);
+ const ok=await fix(f.users.admin);assert.equal(ok.status,200,ok.error);
+ assert.equal((await fix(f.users.admin)).status,409);
+ assert.equal(f.match().issues,0);assert.equal(f.item().received_qty,5);
+ assert.equal(f.leg().stage,'awaiting_receipt');assert.equal(f.stock().qty,before.qty);
+ assert.equal(f.stock().pending_shelf_qty,5);
+ assert.equal(f.one("SELECT total_received_qty qty FROM transport_receipts WHERE receipt_no='ASN-42'").qty,0);
+ assert.equal(f.one("SELECT json_extract(detail_json,'$.before.qty') qty FROM audit_logs WHERE action='更正重复待上架签收'").qty,5);
+ assert.equal((await f.shelf(5,'first')).status,200);
+ await f.pull([log(5),log(5,52)],[asn(10,0,'FINISHED')]);
+ assert.equal(f.match().received,5);assert.equal(f.match().issues,0);
+ assert.equal((await f.shelf(5,'last')).status,200);
+ assert.equal(f.one('SELECT status FROM transport_batches').status,'completed');
+});
+
+test('已返回的千易别名在核对任务运行前拦截重复人工签收',async t=>{
+ const f=await setup(t);await f.ref('IN-42');await f.pull([log(5)]);f.match();
+ await f.pull([log(5)],[asn(5)]);
+ assert.equal((await f.receive('asn-42',5)).status,409);
+ assert.equal(f.item().received_qty,5);
+});
+test('晚到别名发现已上架重复，保留原记录及异常，不提供待上架冲回',async t=>{
+ const f=await setup(t);await f.ref('IN-42');await f.pull([log(5)]);f.match();
+ await f.receive('ASN-42',5);await f.shelf(10,'done');await f.pull([log(5)],[asn(5)]);
+ assert.equal(f.match().issues,1);assert.equal(f.item().sellable_qty,10);
+ assert.equal((await f.read(f.users.admin)).transportBatches[0].legs[0].corrections,undefined);
+});
+test('已完成只允许留痕移除待核错号，保留已匹配凭据与全部业务数量',async t=>{
+ const f=await setup(t);await f.ref('ERR-99');await f.ref('IN-42');
+ f.sqlite.exec("UPDATE transport_inbound_refs SET created_at='2026-12-22'");
+ await f.pull([log(10)],[asn(10,0,'FINISHED')]);assert.equal(f.match().issues,1);
+ await f.shelf(10,'done');const before=f.stock(),item=f.item();
+ const remove=(actor,patch={})=>f.post(actor,'linkTransportInbound',{legId:f.leg().id,version:f.leg().version,documentNo:'ERR-99',reason:'原单号抄错',remove:true,...patch});
+ assert.equal((await remove(f.users.indonesia)).status,403);
+ assert.equal((await remove(f.sea,{documentNo:'IN-42'})).status,409);
+ assert.equal((await remove(f.users.admin,{remove:false})).status,409);
+ assert.equal((await remove(f.users.admin,{reason:''})).status,400);
+ assert.equal((await remove(f.sea)).status,200);
+ assert.equal(f.issues(),'');assert.equal(f.match().issues,0);
+ assert.deepEqual(f.stock(),before);assert.deepEqual(f.item(),item);
+ assert.equal(f.one("SELECT json_extract(detail_json,'$.reason') reason FROM audit_logs WHERE action='移除千易待核单号'").reason,'原单号抄错');
+ assert.equal(f.one('SELECT status FROM transport_batches').status,'completed');
+});
+
+test('千易流水晚于两笔同单异号的手工签收，只关联原业务号，待核入库单号由管理员留痕更正',async t=>{
+ const f=await setup(t);
+ await f.receive('IN-42',5);await f.receive('ASN-42',5);await f.pull([log(5)],[asn(5)]);
+ assert.equal(f.match().verified,5);assert.equal(f.match().issues,1);
+ assert.equal((await f.shelf(10,'bad')).status,409);
+ const [row]=(await f.read(f.users.admin)).transportBatches[0].legs[0].corrections;
+ assert.equal(row.receipt_no,'ASN-42');
+ const {rowId,linkedId,qty,version}=row;
+ const result=await f.post(f.users.admin,'correctDuplicateReceipt',{rowId,linkedId,qty,version,legId:f.leg().id,reason:'核对重复签收凭证',confirmed:true});
+ assert.equal(result.status,200,result.error);assert.equal(f.match().issues,0);
+ assert.equal((await f.shelf(5,'good')).status,200);assert.equal(f.item().sellable_qty,5);
 });

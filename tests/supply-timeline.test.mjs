@@ -119,3 +119,15 @@ test('线下补录按实际发货日完成，审批或后续开船均不会重�
   if(stage==='booking')events.push({stage:'booking',at:t(13)});
  }
 });
+
+test('分批发货按未完成的动作交接，历史通知停止计时，多批并行展示',()=>{
+ const d=data(),read=()=>projectSupplyTimeline(d,t(20)).rows[0];
+ d.notices=[notice(6,{status:'linked',transport_batch_id:'b'})];
+ assert.equal(read().owner,'供应链甲');assert.match(read().splits.find(x=>x.key==='notice:remaining:o').label,/4 件/);
+ const n=notice(4,{id:'n2',created_at:t(14),status:'issued',approval_status:'pending',approval_at:null,items_json:'[{"itemId":"i","qty":4}]',packing_json:'{}'});
+ d.notices.push(n);assert.equal(read().owner,'管理员 · 待明确');
+ assert.deepEqual(read().splits.filter(x=>x.state==='active').map(x=>x.key),['notice-approval:n2']);
+ n.approval_status='approved';n.approval_at=t(15);assert.equal(read().owner,'工厂甲');
+ n.items_json='[{"itemId":"i","qty":2}]';assert.equal(read().owner,'工厂甲 / 供应链甲');
+ n.status='cancelled';assert.equal(read().owner,'供应链甲');
+});

@@ -18,13 +18,13 @@ import {overlapMessage} from "../../../lib/sales-completeness.mjs";
 import {workspaceTasks} from "../../../lib/workspace-tasks.mjs";
 import {purchaseDocumentsForSubmission,FactoryDocumentError,keyOf} from "../../../lib/purchase-documents.mjs";
 import {packingTransportContext,mergedPackingTransportContext} from "../../../lib/factory-documents.mjs";
-import {inboundSummaries,linkTransportInbound} from "../../../lib/transport-inbound.mjs";
+import {inboundSummaries,linkTransportInbound,correctDuplicateReceipt} from "../../../lib/transport-inbound.mjs";
 import {cardSummaries} from "../../../lib/best-tracking-auto.mjs";
 import {moduleSnapshot,MODULE_FIELDS,mobileModules,hasIndependentLedger} from "../../../lib/workspace-model.mjs";
 import {readHistory,historyCsv,HistoryError} from "../../../lib/history-query.mjs";
 import {previewInbound,submitInbound,readInboundDocuments,InboundError} from "../../../lib/inbound.mjs";
 import {createCatalogSku,SkuCatalogError} from "../../../lib/sku-catalog.mjs";
-import {productionTracking,productionDocument,productionFingerprint} from "../../../lib/production-workflow.mjs";
+import {productionTracking,productionDocument,productionFingerprint,productionQcStep} from "../../../lib/production-workflow.mjs";
 import {saveSalesAdSpend,repairRepeatedAdSpend,SalesAdSpendError} from "../../../lib/sales-ad-spend.mjs";
 import {publicSystemSnapshot} from "../../../lib/system-response.mjs";
 import {normalizeSales,SITE_CURRENCIES} from "../../../lib/sales-data.mjs";
@@ -333,7 +333,7 @@ export async function GET(request:Request) {
       const items=productionItemsByOrder.get(order.id)??[];
       const shortQty=items.reduce((sum,i)=>sum+i.shortQty,0),surplusQty=items.reduce((sum,i)=>sum+i.surplusQty,0);
       const producedVariance=shortQty>0||surplusQty>0;
-      return {...order,shortQty,surplusQty,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visibleNewProductionQty:items.reduce((sum,row)=>sum+Number(row.newProductionQty||0),0),visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
+      return {...order,shortQty,surplusQty,canReviewQc:actor.role==="管理员"||actor.role==="供应链"&&purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.assigned_supply_user_id===actor.id,workflowVersion:purchaseOrderRows.find(p=>p.id===order.purchase_order_id)?.workflow_version||0,items,visibleNewProductionQty:items.reduce((sum,row)=>sum+Number(row.newProductionQty||0),0),visiblePlannedQty:items.reduce((sum,row)=>sum+Number(row.visiblePlanned||0),0),visibleProducedQty:items.reduce((sum,row)=>sum+Number(row.visibleProduced||0),0),remainingToShip:items.reduce((sum,row)=>sum+Number(row.remainingToShip||0),0),producedVariance,evidence:parseJson(order.evidence_json,[])};
     }).filter((order)=>actor.role!=="运营"||order.items.length>0)
       .filter((order)=>actor.role!=="工厂"||order.assigned_user_id===actor.id)
       .sort((a,b)=>Number(b.producedVariance)-Number(a.producedVariance)||Date.parse(b.updated_at)-Date.parse(a.updated_at));
@@ -398,7 +398,7 @@ export async function GET(request:Request) {
       return true;
     });
     const bestCards=module==="batches"&&roleVisibleTransportLegs.length?await cardSummaries(database(),roleVisibleTransportLegs.map(l=>l.id)):new Map();
-    const inbound=await inboundSummaries(database(),roleVisibleTransportLegs.map(l=>l.id));
+    const inbound=await inboundSummaries(database(),roleVisibleTransportLegs.map(l=>l.id),actor);
     const unfinishedBatches=new Set(transportLegRows.filter(l=>!["on_shelf","voided"].includes(l.stage)).map(l=>l.batch_id));
     const strandedBatches=new Set(transportRows.filter(b=>b.status!=="completed"&&!unfinishedBatches.has(b.id)).map(b=>b.id));
     const transportLegViews:AnyRow[]=roleVisibleTransportLegs.map((leg):AnyRow=>{
@@ -644,6 +644,7 @@ export async function POST(request:Request) {
     if (action === "acceptProductionOrder") return await acceptProductionOrder(actor,payload);
     if (action === "updateProductionProgress") return await updateProductionProgress(actor,payload);
     if (action === "completeProductionOrder") return await completeProductionOrder(actor,payload);
+    if (action === "submitProductionRework") return await submitProductionRework(actor,payload);
     if (action === "confirmProductionQc") return await confirmProductionQc(actor,payload);
     if (action === "createShipmentBatch") return await createShipmentBatch(actor,payload);
     if (action === "advanceShipmentBatch") return await advanceShipmentBatch(actor,payload);
@@ -667,7 +668,8 @@ export async function POST(request:Request) {
     if (action === "voidTransportLeg") return Response.json(await voidTransportLeg(database(),actor,payload));
     if (action === "advanceTransportLeg") return await advanceTransportLeg(actor,payload);
     if (action === "updateTransportLegPlan") return await updateTransportLegPlan(actor,payload);
-    if (action === "linkTransportInbound") return Response.json(await linkTransportInbound(database(),actor,{legId:payload.legId,documentNo:payload.documentNo,version:payload.version,remove:payload.remove}));
+    if (action === "correctDuplicateReceipt") return Response.json(await correctDuplicateReceipt(database(),actor,payload));
+    if (action === "linkTransportInbound") return Response.json(await linkTransportInbound(database(),actor,{legId:payload.legId,documentNo:payload.documentNo,version:payload.version,remove:payload.remove,reason:payload.reason}));
     if (action === "receiveTransportLeg") return await receiveTransportLeg(actor,payload);
     if (action === "confirmTransportShelf") return await confirmTransportShelf(actor,payload);
     if (action === "advanceBatch") return await advanceBatch(actor, payload);
@@ -1226,23 +1228,89 @@ async function completeProductionOrder(actor:Actor,payload:AnyRow){
   return Response.json({ok:true,status,totalProduced,shortQty,surplusQty,differences,variance:surplusQty-shortQty});
 }
 
+async function loadQualityOrder(actor:Actor,id:string,reply=false){
+  const order=await database().prepare(`SELECT o.*,p.assigned_supply_user_id FROM series_production_orders o
+    JOIN series_purchase_orders p ON p.id=o.purchase_order_id
+    WHERE o.id=? AND p.status<>'cancelled' AND NOT EXISTS(SELECT 1 FROM historical_execution_closures WHERE order_id=o.id)`)
+    .bind(id).first<AnyRow>();
+  if(!order||!["completed","completed_with_variance"].includes(order.status))throw new HttpError(409,"仅在执行的已完工生产单可以质检或登记返工");
+  if(reply)requireAssignedActor(actor,"工厂",order.assigned_user_id,"生产单");
+  else requireAssignedActor(actor,"供应链",order.assigned_supply_user_id,"生产质检");
+  return order;
+}
+function qualityGuard(actor:Actor,order:AnyRow,requireFactory=false){
+  return guardStatement(database(),actor,"生产质检状态校验",`EXISTS(SELECT 1 FROM series_production_orders o
+    JOIN series_purchase_orders p ON p.id=o.purchase_order_id
+    WHERE o.id=? AND o.updated_at=? AND o.qc_status=? AND o.status=? AND o.evidence_json IS ?
+    AND o.assigned_user_id IS ? AND p.assigned_supply_user_id IS ? AND p.status<>'cancelled'
+    AND NOT EXISTS(SELECT 1 FROM historical_execution_closures WHERE order_id=o.id)
+    AND EXISTS(SELECT 1 FROM users WHERE id=? AND active=1 AND role=?)
+    AND (?=0 OR EXISTS(SELECT 1 FROM users WHERE id=o.assigned_user_id AND active=1 AND role='工厂')))`,
+    [order.id,order.updated_at,order.qc_status,order.status,order.evidence_json,order.assigned_user_id,order.assigned_supply_user_id,actor.id,actor.role,Number(requireFactory)]);
+}
+async function submitProductionRework(actor:Actor,payload:AnyRow){
+  if(actor.role!=="工厂")throw new HttpError(403,"请由本单工厂提交返工回执");
+  const order=await loadQualityOrder(actor,cleanText(payload.productionOrderId,120),true);
+  const step=productionQcStep(order),note=cleanText(payload.note,500),reference=cleanText(payload.evidenceRef);
+  if(step.type!=="rework"||!step.event.requestId||step.event.requestId!==payload.requestId)
+    throw new HttpError(409,"返工要求已更新或已提交，请刷新后核对");
+  if(note.length<3||!reference)throw new HttpError(400,"请填写返工凭证编号和整改说明");
+  const db=database(),at=nowIso(),evidence=parseJson<AnyRow[]>(order.evidence_json,[]);
+  const source=await all("SELECT id,sku,produced_qty FROM series_production_order_items WHERE production_order_id=?",[order.id]);
+  const lines=new Map(source.map(row=>[row.id,row]));
+  if(!Array.isArray(payload.items)||!payload.items.length||payload.items.length>source.length)
+    throw new HttpError(400,"请按 SKU 填写本轮实际返工数量");
+  const items=payload.items.map((input:AnyRow)=>{
+    const item=lines.get(input?.id);
+    if(!item||!Number.isSafeInteger(input.qty)||input.qty<=0||input.qty>item.produced_qty)
+      throw new HttpError(400,"请核对返工 SKU 和数量，不能重复或超过原完工量");
+    lines.delete(item.id);
+    return {id:item.id,sku:item.sku,qty:input.qty};
+  });
+  const reply={stage:"rework_completed",requestId:step.event.requestId,reference,note,items,at,by:actor.name,role:actor.role};
+  await atomicBatch(db,[
+    qualityGuard(actor,order,true),
+    db.prepare("UPDATE series_production_orders SET qc_status='pending',evidence_json=?,updated_at=? WHERE id=?")
+      .bind(JSON.stringify([...evidence,reply]),at,order.id),
+    db.prepare("UPDATE series_purchase_orders SET status='awaiting_qc',updated_at=? WHERE id=?").bind(at,order.purchase_order_id),
+    audit(actor,"提交工厂返工回执","series_production_order",order.id,reply),
+  ]);
+  return Response.json({ok:true,qcStatus:"pending"});
+}
 async function confirmProductionQc(actor:Actor,payload:AnyRow){
   requireBusinessPermission(actor,"production.qc");
   const productionOrderId=cleanText(payload.productionOrderId,120),decision=cleanText(payload.decision,20),evidenceRef=cleanText(payload.evidenceRef,240),note=cleanText(payload.note,500);
   if(!["pass","reject"].includes(decision)||!evidenceRef||note.length<3) throw new HttpError(400,"请选择质检结果，并填写质检报告编号和说明");
-  const db=database(),order=await db.prepare("SELECT * FROM series_production_orders WHERE id=?").bind(productionOrderId).first<AnyRow>();
-  if(!order||!["completed","completed_with_variance"].includes(order.status)) throw new HttpError(409,"只有已完工生产单可以质检");
+  const db=database(),order=await loadQualityOrder(actor,productionOrderId);
   if(order.qc_status==="passed")throw new HttpError(409,"该生产单已质检通过，不能重复确认或退回");
   const timestamp=nowIso(),qcStatus=decision==="pass"?"passed":"rejected";
-  const evidence=parseJson<AnyRow[]>(order.evidence_json,[]);evidence.push({stage:decision==="pass"?"qc_passed":"qc_rejected",reference:evidenceRef,note,at:timestamp,by:actor.name,role:actor.role});
+  const step=productionQcStep(order);
+  if(step.type==="rework")throw new HttpError(409,"请等工厂提交本次返工回执，再登记复检");
+  if(step.event?.requestId&&payload.requestId!==step.event.requestId)throw new HttpError(409,"质检轮次已更新，请刷新后核对");
+  const disposition=decision==="reject"?payload.disposition:"";
+  if(decision==="reject"&&!["rework","documents"].includes(disposition))throw new HttpError(400,"请明确选择实物返工或资料更正");
+  const dueDate=disposition==="rework"?cleanText(payload.dueDate):"";
+  if(disposition==="rework"){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)||!Number.isFinite(Date.parse(dueDate))||new Date(dueDate).toISOString().slice(0,10)!==dueDate||dueDate<chinaDate())
+      throw new HttpError(400,"请填写不早于今天的返工期限");
+    if(!await db.prepare("SELECT 1 FROM users WHERE id=? AND role='工厂' AND active=1").bind(order.assigned_user_id).first())
+      throw new HttpError(409,"本单缺少有效工厂经办人，请先核对工厂账号");
+  }
+  const evidence=parseJson<AnyRow[]>(order.evidence_json,[]);
+  if(step.type==="recheck"&&evidence.some(e=>e.stage==="qc_rejected"&&cleanSku(e.reference)===cleanSku(evidenceRef)))
+    throw new HttpError(409,"请填写本次复检的新报告编号，不能沿用退回的报告");
+  const event={stage:decision==="pass"?"qc_passed":"qc_rejected",reference:evidenceRef,note,at:timestamp,by:actor.name,role:actor.role,
+    ...(step.event?.requestId?{reviewOf:step.event.requestId}:{}),
+    ...(disposition?{disposition,requestId:makeId("quality"),dueDate}:{})};
+  evidence.push(event);
   await atomicBatch(db,[
-    guardStatement(db,actor,"生产质检状态校验","EXISTS(SELECT 1 FROM series_production_orders WHERE id=? AND updated_at=? AND qc_status=?)",[order.id,order.updated_at,order.qc_status]),
+    qualityGuard(actor,order,disposition==="rework"),
     db.prepare("UPDATE series_production_orders SET qc_status=?,qc_evidence=?,qc_at=?,qc_by=?,evidence_json=?,updated_at=? WHERE id=?").bind(qcStatus,evidenceRef,timestamp,actor.id,JSON.stringify(evidence),timestamp,productionOrderId),
     db.prepare("UPDATE series_purchase_orders SET status=?,updated_at=? WHERE id=?").bind(decision==="pass"?"ready_to_ship":"qc_rejected",timestamp,order.purchase_order_id),
     ...await productionStockStatements(db,actor,productionOrderId,timestamp,null,{quality:decision==='pass'?'passed':'rejected',evidence:evidenceRef}),
-    audit(actor,decision==="pass"?"生产质检通过":"生产质检不通过","series_production_order",productionOrderId,{evidenceRef,note}),
+    audit(actor,decision==="pass"?"生产质检通过":"生产质检不通过","series_production_order",productionOrderId,{...event,evidenceRef}),
   ]);
-  return Response.json({ok:true,qcStatus});
+  return Response.json({ok:true,qcStatus,requestId:event.requestId});
 }
 
 // Only the server can provide approved history or re-resolved notice references.
@@ -1379,7 +1447,12 @@ async function receiveTransportLeg(actor:Actor,payload:AnyRow){
   if(await db.prepare(`SELECT 1 FROM transport_receipts WHERE receipt_no=? COLLATE NOCASE
     UNION ALL SELECT 1 FROM inbound_documents WHERE receipt_no=? COLLATE NOCASE
     UNION ALL SELECT 1 FROM inbound_receipts WHERE receipt_no=? COLLATE NOCASE
-    UNION ALL SELECT 1 FROM transport_inbound_links WHERE document_no=? OR asn_no=?`).bind(receiptNo,receiptNo,receiptNo,receiptNo,receiptNo).first())
+    UNION ALL SELECT 1 FROM transport_inbound_links WHERE document_no=? OR asn_no=?
+    UNION ALL SELECT 1 FROM qianyi_snapshots s JOIN json_each(s.payload_json) j
+      JOIN transport_inbound_links x ON x.document_no IN (j.value->>'businessNumber',j.value->>'asnNumber')
+      WHERE s.kind='inventoryAsn' AND s.scope='all' AND x.source='qianyi'
+        AND ? COLLATE NOCASE IN (j.value->>'businessNumber',j.value->>'asnNumber')`)
+    .bind(receiptNo,receiptNo,receiptNo,receiptNo,receiptNo,receiptNo).first())
     throw new HttpError(409,"到仓单号已经登记，请核对历史入库记录，勿重复入库");
   const sourceItems=await all("SELECT li.*,bi.name FROM transport_leg_items li JOIN transport_batch_items bi ON bi.id=li.batch_item_id WHERE li.leg_id=?",[legId]);
   const inputMap=new Map<string,{received:number;quarantine:number}>();
@@ -1810,9 +1883,18 @@ async function assignUser(actor:Actor,payload:AnyRow) {
     const admins=await db.prepare("SELECT COUNT(*) total FROM users WHERE role='管理员' AND active=1").first<AnyRow>();
     if(Number(admins?.total||0)<=1) throw new HttpError(400,"系统必须至少保留一个启用中的管理员账号");
   }
-  const result=await db.prepare("UPDATE users SET role=?,site=?,channel=?,responsibility_unit=?,active=?,updated_at=? WHERE id=?").bind(role,role==="销售"?"印尼":role==="运营"?site:null,role==="销售"?"线下分销":role==="运营"?channel:null,responsibilityUnit,active,nowIso(),userId).run();
-  if(!result.meta.changes) throw new HttpError(404,"账号不存在；请让该成员先登录一次系统");
-  await audit(actor,"调整账号权限","user",userId,{role,site,channel,responsibilityUnit,active}).run();
+  const leavingSupply=target.role==="供应链"&&target.active&&(!active||role!=="供应链");
+  const pendingSample="SELECT order_no FROM marketing_sample_orders WHERE status IN ('approved','assigned','partial') AND (logistics_user_id=? OR warehouse_user_id=?)";
+  if(leavingSupply){
+    const first=await db.prepare(pendingSample+" ORDER BY created_at,id LIMIT 1").bind(userId,userId).first<AnyRow>();
+    if(first)throw new HttpError(409,`该成员还有未完成的寄样单（${first.order_no}）。请到「营销与达人 → 寄样管理」交接寄样负责人，再停用或调岗。`);
+  }
+  const check="EXISTS(SELECT 1 FROM users WHERE id=? AND role=? AND active=?)"+(leavingSupply?" AND NOT EXISTS("+pendingSample+")":"");
+  await atomicBatch(db,[
+    guardStatement(db,actor,"账号权限交接",check,[userId,target.role,target.active,...(leavingSupply?[userId,userId]:[])]),
+    db.prepare("UPDATE users SET role=?,site=?,channel=?,responsibility_unit=?,active=?,updated_at=? WHERE id=?").bind(role,role==="销售"?"印尼":role==="运营"?site:null,role==="销售"?"线下分销":role==="运营"?channel:null,responsibilityUnit,active,nowIso(),userId),
+    audit(actor,"调整账号权限","user",userId,{role,site,channel,responsibilityUnit,active})
+  ]);
   return Response.json({ok:true});
 }
 

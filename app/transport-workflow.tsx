@@ -17,7 +17,8 @@ const stamp=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Sha
 
 export function TransportBatchHeader({batch}:{batch:Row}){
   const progress=transportBatchProgress(batch.legs);
-  const tone=batch.exceptions?.length?'amber':progress?.complete?'green':'blue';
+  const review=batch.legs.some((leg:Row)=>leg.stage!=='voided'&&leg.inboundIssues?.length);
+  const tone=review||batch.exceptions?.length?'amber':progress?.complete?'green':'blue';
   return <>
     <header>
       <div>
@@ -28,7 +29,7 @@ export function TransportBatchHeader({batch}:{batch:Row}){
         <p>{fmt(batch.series_count)} 个系列 · {fmt(progress?.skuCount??batch.visibleSkuCount)} 个 SKU
           {batch.voidedQty>0&&` · 已关闭旧单 ${fmt(batch.voidedQty)} 件，不计入进度`}</p>
       </div>
-      <span className={`pill ${tone}`}>{progress?.label||'已关闭旧单'}</span>
+      <span className={`pill ${tone}`}>{review?'到仓待核对':progress?.label||'已关闭旧单'}</span>
     </header>
     {progress?.percent&&<div className="transport-arrival">
       <div>
@@ -66,36 +67,60 @@ function InboundEvidence({leg}:{leg:Row}){
   </>;
 }
 
+function DuplicateCorrection({row,act,busy}:{row:Row;act:Act;busy:boolean}){
+  const [reason,setReason]=useState(''),[error,setError]=useState('');
+  useDirtyGuard(Boolean(reason));
+  return <details className="transport-trace"><summary>核对重复签收 · {row.sku} · {fmt(row.qty)} 件</summary>
+    <p>保留千易 {row.documentNo} / {row.asnNo}，仅冲回手工签收 {row.receipt_no} 的待上架数量。原凭证 {row.proof}。不改变千易实物及已上架数量。</p>
+    <form onSubmit={async e=>{
+      e.preventDefault();setError('');
+      const {rowId,linkedId,version,qty}=row;
+      if(await act('correctDuplicateReceipt',{rowId,linkedId,legId:row.leg_id,version,qty,reason:reason.trim(),confirmed:true},
+        '已更正重复签收，剩余数量继续核对',setError))setReason('');
+    }}>
+      <label>更正依据<input required minLength={4} maxLength={300} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+      <label><input type="checkbox" required disabled={busy}/> 已核对千易流水和签收凭证，确认同一批货重复登记</label>
+      <button className="btn danger" type="submit" disabled={busy||reason.trim().length<4}>冲回重复待上架 {fmt(row.qty)} 件</button>
+      {error&&<p role="alert">{error}</p>}
+    </form>
+  </details>;
+}
+
 function InboundReferences({leg,act,busy}:{leg:Row;act:Act;busy:boolean}){
   const [entry,setEntry]=useState({value:'',version:leg.version});
   const [message,setMessage]=useState(''),[error,setError]=useState('');
   const matched=new Set<string>((leg.inboundLinks||[]).flatMap((link:Row)=>[link.documentNo,link.asnNo].filter(Boolean).map(no=>no.toUpperCase())));
   const refs:string[]=(leg.inboundRefs||[]).filter((no:string)=>!matched.has(no.toUpperCase()));
+  const completed=leg.stage==='on_shelf';
   const documentNo=entry.value.trim();
   const stale=Boolean(documentNo&&entry.version!==leg.version);
   useDirtyGuard(Boolean(documentNo));
   const save=async(no:string,remove=false)=>{
-    if(!no||busy||(!remove&&stale))return;
+    if(!no||busy||(!remove&&stale)||completed&&(!remove||stale||documentNo.length<3))return;
     setMessage('');setError('');
     const success=remove?'已移除核对单号，已确认的实收保持不变。':'已保存单号，下次同步将按仓库和 SKU 核对千易入库明细。';
-    const result=await act('linkTransportInbound',{legId:leg.id,version:leg.version,documentNo:no,...(remove?{remove:true}:{})},success,setError);
+    const result=await act('linkTransportInbound',{legId:leg.id,version:leg.version,documentNo:no,...(remove?{remove:true}:{}),...(completed?{reason:documentNo}:{})},success,setError);
     if(result){
-      if(!remove)setEntry({value:'',version:leg.version});
+      if(!remove||completed)setEntry({value:'',version:leg.version});
       setMessage(success);
     }
   };
+  if(completed&&!refs.length)return null;
   return <details className="transport-trace transport-refs">
-    <summary>补充千易入库单号{refs.length>0&&` · 已填 ${fmt(refs.length)} 张`}</summary>
-    <p>自动匹配缺少单号时，填写千易原单号即可。下次同步时核对仓库、SKU 和数量，移除单号不会撤销已确认的实收。</p>
+    <summary>{completed?'更正未匹配的入库单号':'补充千易入库单号'}{refs.length>0&&` · 已填 ${fmt(refs.length)} 张`}</summary>
+    {completed?<><p>本分批已完成。只能移除填错的待核单号，原签收、上架和库存保持不变，操作和原因将留档。</p>
+      <label>更正原因<input required minLength={3} maxLength={300} placeholder="请说明单号填写错误的原因" value={entry.value} disabled={busy}
+        onChange={e=>{setEntry({value:e.target.value,version:leg.version});setError('');setMessage('');}}/></label></>:
+      <p>自动匹配缺少单号时，填写千易原单号即可。下次同步时核对仓库、SKU 和数量，移除单号不会撤销已确认的实收。</p>}
     {refs.map(no=><div key={no} className="transport-actions">
       <strong>{no}</strong>
-      <button type="button" className="btn" aria-label={`移除入库单号 ${no}`} disabled={busy} onClick={()=>void save(no,true)}>移除单号</button>
+      <button type="button" className="btn" aria-label={`移除入库单号 ${no}`} disabled={busy||completed&&(stale||documentNo.length<3)} onClick={()=>void save(no,true)}>移除单号</button>
     </div>)}
-    <form className="transport-actions" onSubmit={e=>{e.preventDefault();void save(documentNo);}}>
+    {!completed&&<form className="transport-actions" onSubmit={e=>{e.preventDefault();void save(documentNo);}}>
       <input aria-label="千易入库单号" required placeholder="填写完整的千易入库单号" disabled={busy} value={entry.value}
         onChange={e=>{setEntry({value:e.target.value,version:leg.version});setError('');setMessage('');}}/>
       <button className="btn" type="submit" disabled={busy||!documentNo||stale||matched.has(documentNo.toUpperCase())||refs.includes(documentNo)}>保存核对单号</button>
-    </form>
+    </form>}
     {stale&&<p role="alert" className="notice warn">本分批已更新，请核对后重新填写单号。</p>}
     {message&&<p role="status">{message}</p>}{error&&<p role="alert" className="notice error">{error}</p>}
   </details>;
@@ -110,7 +135,7 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
   const guide=transportGuidance(leg,actor,users);
   const voided=leg.stage==='voided';
   const canShelf=canConfirmTransportShelf(leg,actor);
-  const canLink=guide.index>0&&guide.index<transportSteps.length-1&&hasPermission(actor.role,'transport.receive')
+  const canLink=(guide.index>0&&guide.index<transportSteps.length-1||leg.stage==='on_shelf'&&leg.inboundRefs?.length)&&hasPermission(actor.role,'transport.receive')
     &&(actor.role!=='海运'||Boolean(leg.assigned_user_id&&leg.assigned_user_id===actor.id));
   const receiving=leg.stage==='awaiting_receipt';
   const partial=receiving&&leg.receivedQty>0;
@@ -139,23 +164,25 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
   const blockedItems=(leg.items||[]).filter((item:Row)=>item.shelfBlocked&&Number(item.pending_shelf_qty)>0);
   const readyQty=pendingItems.reduce((sum:number,item:Row)=>sum+Number(item.pending_shelf_qty),0);
   const shelfItem=pendingItems.find((i:Row)=>i.id===form.itemId);
-  const receiptOwner=autoReceiving&&!reviewInbound?'系统自动核对':guide.owner;
+  const receiptOwner=reviewInbound?(leg.corrections?.length?'管理员':leg.assigned_user_id?'海运负责人':'供应链'):autoReceiving?'系统自动核对':guide.owner;
   return <section className="transport-guide" data-entity-id={leg.id} tabIndex={-1} aria-label={`目的地 ${leg.leg_no}`}>
-    <header><div><h4>{leg.leg_no}</h4><p>{leg.site} · {leg.channel} · {leg.warehouse_name}</p></div><span className={`pill ${leg.stage==='on_shelf'?'green':'blue'}`}>{voided?(cancellation?'已取消 · 未发货':'已关闭 · 历史到仓已另录'):partial?'部分到仓':transportSteps[guide.index]?.[1]||leg.stage}</span></header>
+    <header><div><h4>{leg.leg_no}</h4><p>{leg.site} · {leg.channel} · {leg.warehouse_name}</p></div><span className={`pill ${reviewInbound?'amber':leg.stage==='on_shelf'?'green':'blue'}`}>{reviewInbound?'到仓待核对':voided?(cancellation?'已取消 · 未发货':'已关闭 · 历史到仓已另录'):partial?'部分到仓':transportSteps[guide.index]?.[1]||leg.stage}</span></header>
     {!voided&&<ol className="transport-flow" aria-label="目的地运输流程">{transportSteps.map(([key,label],i)=><li key={key} className={i<guide.index?'done':i===guide.index?'current':''} aria-current={i===guide.index?'step':undefined}><i>{i<guide.index?'✓':i+1}</i><span>{partial&&key==='awaiting_receipt'?'分批到仓':partial&&key==='shelf_pending'&&pendingItems.length?'可先上架':label}</span></li>)}</ol>}
     <div className="transport-facts"><span>当前处理人<strong>{receiptOwner}{partial&&pendingItems.length>0?' · 站点运营':''}</strong></span><span>开船 / 预计到仓<strong>{voided?'已停止到仓跟进':`${leg.etd||'未登记'} / ${leg.eta||'未登记'}`}</strong></span><span>已到仓 / 发运<strong>{fmt(leg.receivedQty)} / {fmt(leg.total_qty)} 件</strong></span><span>待上架 / 隔离<strong>{fmt(leg.pendingShelfQty)} / {fmt(leg.quarantineQty)} 件</strong></span></div>
     {!voided && isBestCarrier(carrier) && (leg.bestTracking||[]).map((r:Row)=><div key={r.waybill} className="transport-next"><strong>百世 · {r.waybill}</strong><p>{r.description||r.status||'等待实际节点'}{r.at?' · '+stamp(r.at)+'（北京时间）':''}</p>{r.timelineConflict&&<div className="notice warn"><strong>运输日期待核对，自动推进已暂停</strong><p>百世实际到港 {r.timelineConflict.arrival}，早于本分批登记的开船日 {r.timelineConflict.departure}。请海运负责人核对运单；如开船日期填错，在下方“调整预计到仓日期”中更正开船日并说明原因。核实后系统自动重新判断。</p></div>}{r.error&&<small>{r.error} · 上次同步 {stamp(r.updatedAt)}</small>}</div>)}
     {!voided && isBestCarrier(carrier) && <BestTracking key={leg.id} legId={leg.id} references={(leg.evidence || []).map((e:Row) => String(e.reference || ''))}/>}
     {!voided&&<InboundEvidence leg={leg}/>}
-    {blockedItems.length>0&&<p className="notice warn">{blockedItems.map((i:Row)=>i.sku).join('、')} 的千易入库流水有变更，请核对原单后再上架。</p>}
+    {!voided&&actor.role==='管理员'&&leg.corrections?.map((row:Row)=>
+      <DuplicateCorrection key={row.rowId+'-'+row.version} row={row} act={act} busy={busy||Boolean(mode||receipt)}/>)}
+    {blockedItems.length>0&&<p className="notice warn">{blockedItems.map((i:Row)=>i.sku).join('、')} 的千易入库流水有变更或疑似重复签收，请核对原单后再上架。</p>}
     {canLink&&<InboundReferences leg={leg} act={act} busy={busy||Boolean(mode||receipt)}/>}
     <div className="transport-next">
-      <strong>{voided?'旧单已关闭，记录可追溯':leg.stage==='on_shelf'?'流程完成':
+      <strong>{voided?'旧单已关闭，记录可追溯':reviewInbound?'核对入库差异':leg.stage==='on_shelf'?'流程完成':
         partial&&pendingItems.length?'合格品可先上架，余货继续核对':
-        autoReceiving?(reviewInbound?'核对入库差异':'等待千易入库凭证'):`下一步：${guide.label}`}</strong>
-      <p>{autoReceiving?'系统按入库明细核对实收。百世签收仅表示交付，已关联的入库单无需补录。':guide.hint}</p>
+        autoReceiving?'等待千易入库凭证':`下一步：${guide.label}`}</strong>
+      <p>{reviewInbound?'请按上方提示核对原单。重复待上架件请管理员核验后更正，已上架件保留记录，不自动冲回。':autoReceiving?'系统按入库明细核对实收。百世签收仅表示交付，已关联的入库单无需补录。':guide.hint}</p>
       {partial&&pendingItems.length>0&&<p>{leg.site} · {leg.channel} 运营可按平台实际情况分次确认 {fmt(readyQty)} 件。千易接管的库存以同步结果为准。</p>}
-      {!voided&&!guide.allowed&&!canShelf&&!autoReceiving&&leg.stage!=='on_shelf'&&<p className="transport-wait">等待 {guide.owner} 处理，当前账号可查看进展。</p>}
+      {!voided&&!guide.allowed&&!canShelf&&!autoReceiving&&!reviewInbound&&leg.stage!=='on_shelf'&&<p className="transport-wait">等待 {guide.owner} 处理，当前账号可查看进展。</p>}
     </div>
     {(leg.exceptions||[]).map((issue:Row,i:number)=><div className="notice warn" key={i}><strong>{issue.type}</strong> {issue.detail}</div>)}
     {!mode&&!voided&&!receipt&&<div className="transport-actions">

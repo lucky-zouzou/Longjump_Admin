@@ -1,3 +1,5 @@
+import {readClosureCenter,mutateClosureCenter} from '../lib/closure-center.mjs';
+import {reconciliationTasks} from '../lib/reconciliation-work.mjs';
 import {mutateStoreCosts} from '../lib/store-cost-statements.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +15,7 @@ async function setup(t){
  const shop=id=>({shopId:id,name:'TEST SHOP '+id,siteCode:'MY',platform:'TIKTOK',currency:'MYR',status:'UNLOCK',authExpiredStatus:'NORMAL'});
  let orders=[1,2].map(id=>({orderNumber:'ORDER-'+id,shopId:id,shop:shop(id).name,siteCode:'MY',platform:'TIKTOK',currency:'MYR',shippingTime:Date.parse(day+'T08:00:00+08:00'),status:'SHIPPED',isOriginalOrder:true,tag:{},skuList:[{orderSkuId:id,sku:'BAG-A',quantity:2,payAmount:id*30,tag:{}}]}));
  const client={orders:async()=>orders,list:async type=>type==='QUERY_SHOP_LIST'?[shop(1),shop(2)]:[]};
- f.service=createQianyiSync({db:f.sqlite,client,credentials:()=>null,now:()=>new Date('2026-11-02T08:00:00Z')});
+ f.service=createQianyiSync({db:f.sqlite,client,credentials:()=>null,now:()=>new Date('2026-11-05T08:00:00Z')});
  f.service.configure(f.users.admin,{version:f.service.settings().version,syncEnabled:true,importEnabled:true,startDate:day,confirmed:true});await f.service.sync(f.users.admin,{date:day});
  f.sqlite.prepare('INSERT INTO finance_rates VALUES(?,?,?,?,?,?,?,?)').run('rate1',month,'MYR',1,1.5,'TEST exchange','finance-1',day);
  f.read=(actor=f.users.admin,p={})=>readOperatingFinance(f.db,actor,{...range,...p});
@@ -58,4 +60,49 @@ test('reviewed expense statements feed real store report, corrections invalidate
  r=await f.read();assert.equal(r.rows.find(s=>s.id==='1').automatic.actual.ads,1500);assert.equal(r.rows.find(s=>s.id==='2').automatic.actual.ads,null);
  await f.save('actual');assert.equal((await f.read()).rows.find(s=>s.id==='1').actualStale,false);
  await mutateStoreCosts(f.db,f.users.finance,{...p,key:statement.key,revision:2,amount:11});row=(await f.read()).rows.find(s=>s.id==='1');assert.equal(row.actualStale,true);assert.equal(row.actual.ads,null);
+});
+
+test('店铺核算只派给能处理原单的财务，权限收窄保留转派记录，同月延长截止日沿用原任务',async t=>{
+ const f=await setup(t),{admin,finance}=f.users;
+ const assign=async(ownerId,to=day)=>{
+  const r=await f.read(admin,{to}),shop=r.rows[0];
+  return mutateOperatingFinance(f.db,admin,{action:'followup',month,to,basis:'actual',shopId:shop.id,values:{},version:r.version,sourceHash:shop.sourceHash,revision:0,evidence:'TEST verify settlement',confirmed:true,ownerId,reviewDate:'2099-01-01'});
+ };
+ await assign(finance.id);
+ const before=(await f.read()).rows[0].followup;
+ assert.equal((await f.read(admin,{to:'2026-11-02'})).rows[0].followup.caseKey,before.caseKey);
+ f.sqlite.prepare("INSERT INTO finance_access_modes(user_id,mode,actor_id,reason,updated_at) VALUES(?,'scoped',?,'TEST',?)").run(finance.id,admin.id,new Date().toISOString());
+ assert.ok(!(await f.read()).reviewers.some(u=>u.id===finance.id));
+ await assert.rejects(assign(finance.id),/总部核算权限/);
+ assert.equal((await reconciliationTasks(f.db,finance)).length,0);
+ const pending=await readClosureCenter(f.db,admin,{kind:'operating_finance',queue:'handoff'});
+ assert.ok(pending.items.some(c=>c.key===before.caseKey&&c.needsTransfer));
+ await assign(admin.id,'2026-11-02');
+ const after=(await f.read(admin,{to:'2026-11-03'})).rows[0].followup;
+ assert.equal(after.caseKey,before.caseKey);assert.equal(after.owner,admin.name);
+ assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM reconciliation_cases WHERE kind='operating_finance'").get().n,1);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM reconciliation_events WHERE case_key=?').get(after.caseKey).n,2);
+ await assert.rejects(assign(admin.id),/较早/);
+});
+test('跨日缺日报按店铺和来源合并，补齐后必须重查来源才能结案',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-11-03T08:00:00Z')});
+ const f=await setup(t),{admin,finance}=f.users;
+ const work=()=>readClosureCenter(f.db,admin,{kind:'operating_finance'});
+ let r=await work();
+ assert.equal(r.items.length,2);assert.ok(r.items.every(x=>x.scope.source==='salesDays'&&x.state==='unregistered'));
+ const {key}=r.items.find(c=>c.scope.shopId==='1');
+ await mutateClosureCenter(f.db,admin,{action:'assign',items:[{key,version:0}],version:r.version,ownerId:finance.id,reviewDate:'2099-01-01',evidence:'TEST check daily sync'});
+ t.mock.timers.tick(86400000);
+ r=await work();assert.equal(r.items.length,2);
+ const c=r.items.find(i=>i.key===key);
+ assert.equal(c.ownerId,finance.id);assert.equal(c.reviewDate,'2099-01-01');assert.match(c.issue,/2 天/);assert.ok(c.sourceChanged);
+ assert.match(c.action.href,/to=2026-11-03/);
+ const s=(await f.read(finance,{to:'2026-11-03'})).rows[0].sourceReviews;
+ assert.equal(s.length,1);assert.equal(s[0].owner,finance.name);
+ for(const d of ['2026-11-02','2026-11-03'])await f.service.sync(admin,{date:d});
+ r=await work();assert.ok(r.items.find(i=>i.key===key)?.awaitingRecheck);
+ assert.equal(f.sqlite.prepare('SELECT state FROM reconciliation_cases WHERE case_key=?').get(key).state,'working');
+ const done=await mutateClosureCenter(f.db,admin,{action:'refresh',keys:[key],version:r.version});
+ assert.equal(done.resolved,1);assert.equal((await work()).items.length,0);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM reconciliation_cases').get().n,1);
 });

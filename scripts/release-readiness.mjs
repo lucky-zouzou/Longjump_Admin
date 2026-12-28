@@ -27,7 +27,7 @@ try{
  const requiredMigrations=['0100_historical_execution.sql','0101_warehouse_ledger.sql','0102_platform_appeals.sql','0103_closure_center.sql','0104_warehouse_return_finance.sql','0105_qianyi_physical_mirror.sql','0106_finance_closure.sql','0107_sales_closure.sql','0108_transport_writeoff_requests.sql','0109_domestic_returns.sql'];
  requiredMigrations.push('0110_wholesale_catalog_scope.sql','0111_warehouse_ownership_rules.sql','0112_sales_amount_trace.sql','0113_qianyi_outbound_refs.sql','0114_wholesale_offsite.sql','0115_wholesale_return_proofs.sql','0116_campaign_stock_authority.sql');
  requiredMigrations.push('0117_wholesale_daily_fx.sql');
- requiredMigrations.push('0118_finance_feeds.sql','0119_whatsapp.sql','0120_biteship.sql','0121_xendit.sql','0122_document_sources.sql','0123_offline_transport.sql','0124_transport_inbound.sql');
+ requiredMigrations.push('0118_finance_feeds.sql','0119_whatsapp.sql','0120_biteship.sql','0121_xendit.sql','0122_document_sources.sql','0123_offline_transport.sql','0124_transport_inbound.sql','0126_domestic_remainder.sql','0128_wholesale_identity.sql','0129_wholesale_refund_reversal.sql');
  for(const name of requiredMigrations){
   if(!sql.prepare('SELECT 1 FROM local_migrations WHERE name=?').get(name))throw Error('Missing release migration '+name);
  }
@@ -42,6 +42,12 @@ try{
  sql.prepare('SELECT available FROM wholesale_offsite_balance LIMIT 1').get();
  sql.prepare('SELECT proof_key,proof_line FROM wholesale_returns INDEXED BY uq_wh_return_proof WHERE proof_key IS NOT NULL LIMIT 1').get();
  // Resolve the integration views and tables without retrieving business rows or contacting providers.
+ sql.prepare('SELECT order_id,status,reviewer_id,effective_date FROM domestic_remainder_requests LIMIT 0').get();
+ sql.prepare('SELECT request_id,item_id,qty FROM domestic_remainder_lines LIMIT 0').get();
+ sql.prepare('SELECT work_qty,hold_qty,closed_qty FROM domestic_adjusted_items LIMIT 0').get();
+ sql.prepare('SELECT return_id,original_proof_ref,proof_key,proof_line FROM wholesale_offsite_receipts LIMIT 0').get();
+ sql.prepare('SELECT reference_key,customer_id,amount,parts_json FROM wholesale_refund_claims LIMIT 0').get();
+ sql.prepare('SELECT receipt_id,reverses_id FROM wholesale_bank_events LIMIT 0').get();
  const integrationSources=['finance_feed_entries','finance_feed_decisions','finance_feed_runs','finance_active_ads_bindings',
   'whatsapp_events','biteship_bookings','biteship_events','biteship_deliveries','biteship_latest','biteship_progress',
   'xendit_links','xendit_inbox','xendit_events','xendit_order_holds','document_sync_events','offline_transport_requests','offline_stock_dispatches'];

@@ -29,9 +29,14 @@ test('工厂导出核对→生产进度→完工待质检→供应链放行，�
  await assert.rejects(svc.updateProductionProgress(f.factory,{productionOrderId:f.order().id,progressPct:20,evidenceRef:'PROGRESS-2'}),/不能倒退/);
  await svc.completeProductionOrder(f.factory,{productionOrderId:f.order().id,evidenceRef:'FINISH-1',note:'短产一件待核对',items:[{id:f.item().id,producedQty:9}]});
  assert.equal(f.order().status,'completed_with_variance');assert.equal(f.order().qc_status,'pending');
- const qc=decision=>svc.confirmProductionQc(f.users.supply,{productionOrderId:f.order().id,decision,evidenceRef:'QC-1',note:decision==='pass'?'复检质量合格':'车线问题返工'});
+ let requestId;
+ const qc=decision=>svc.confirmProductionQc(f.users.supply,{productionOrderId:f.order().id,decision,disposition:'rework',dueDate:day,requestId,evidenceRef:decision==='pass'?'QC-2':'QC-1',note:decision==='pass'?'复检质量合格':'车线问题返工'});
  await assert.rejects(svc.confirmProductionQc(f.factory,{productionOrderId:f.order().id,decision:'pass',evidenceRef:'QC',note:'不允许自检放行'}),/权限/);
- await qc('reject');assert.equal((await read(f.users.sales)).productionTracking[0].stage,'qc_rejected');
+ requestId=(await(await qc('reject')).json()).requestId;assert.equal((await read(f.users.sales)).productionTracking[0].stage,'qc_rejected');
+ await assert.rejects(qc('pass'),/返工回执/);
+ svc.setActor(f.factory);
+ const reply=await svc.POST(new Request('http://localhost/api/system',{method:'POST',body:JSON.stringify({action:'submitProductionRework',productionOrderId:f.order().id,requestId,items:[{id:f.item().id,qty:2}],evidenceRef:'RE-1',note:'车线问题已返工'})}));
+ assert.equal(reply.status,200);
  await qc('pass');const view=await read(f.users.sales);assert.equal(view.productionTracking[0].stage,'ready_to_ship');
  assert.ok(view.productionTracking[0].events.some(e=>e.label==='登记生产完成，转待质检'));
  assert.ok(view.productionTracking[0].events.some(e=>e.label==='质检通过'));

@@ -109,7 +109,9 @@ export default function UserManagement({users,actorId,busy,act,onCreated}:Props)
           <td><select aria-label={`${user.name}的渠道`} disabled={busy||saving||draft.role!=="运营"} value={draft.role==="销售"?"线下分销":draft.channel} onChange={event=>update(user,{channel:event.target.value})}><option value="">{draft.role==="运营"?"请选择":"按岗位"}</option>{[...CHANNELS,...(draft.role==="销售"||draft.channel==="线下分销"?["线下分销"]:[])].map(channel=><option key={channel}>{channel}</option>)}</select></td>
           <td><input aria-label={`${user.name}的责任单位`} disabled={busy||saving} maxLength={120} value={draft.responsibility_unit} onChange={event=>update(user,{responsibility_unit:event.target.value})} placeholder="工厂 / 承运商 / 团队"/></td>
           <td><select aria-label={`${user.name}的状态`} disabled={busy||saving||self} value={String(draft.active)} onChange={event=>update(user,{active:event.target.value==="true"})}><option value="true">启用</option><option value="false">停用</option></select></td>
-          <td><button className="btn primary" disabled={busy||saving} onClick={()=>save(user)}>保存</button></td>
+          <td><button className="btn primary" disabled={busy||saving} onClick={()=>save(user)}>保存</button>
+            {user.role==='供应链'&&(!draft.active||draft.role!=='供应链')&&<a className="btn" target="_blank" rel="noreferrer" href={'/?page=marketing-samples&handover='+encodeURIComponent(user.id)}>查看待交接寄样</a>}
+          </td>
         </tr>;
       })}</tbody></table></div>
     </section>

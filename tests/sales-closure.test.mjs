@@ -405,3 +405,31 @@ test('首次名单不倒推上月，补拉旧单保留无主，新月份正常�
  assert.equal((await readSalesDashboard(f.db,malaysia,cross,'2026-12-02')).totalQty,9);
  assert.equal((await readSalesDashboard(f.db,admin,cross,'2026-12-02')).totalQty,18);
 });
+
+test('两店目标交接只计一次，现任待接收时不显示全部落实，转交后旧业绩仍归原人',async t=>{
+ const f=await prepare();t.after(()=>f.sqlite.close());
+ const {admin,malaysia,indonesia}=f.users;
+ for(const id of ['1','2'])assignShop(f,id,malaysia);
+ directory(f,1,f.day,malaysia);
+ await saveSalesTarget(f.db,admin,{month:period,reason:'原主管两家店铺目标',allocations:['1','2'].map(id=>shopGoal(id,malaysia))});
+ const start=(await f.targets(admin)).shopSummary;
+ assert.equal(start.ownerAssigned,2);
+ assert.equal(start.achievement,.9);
+ directory(f,2,'2026-12-02',indonesia);assignShop(f,'1',indonesia,'2026-12-02');
+ const {shopSummary:s,shopRows}=await f.targets(admin);
+ assert.deepEqual([s.assigned,s.scopeCount,s.ownerAssigned,s.pendingHandover],[2,2,1,1]);
+ assert.equal(s.targetRevenue,200);assert.equal(s.budgetCny,60);
+ assert.equal(s.revenueCny,180);assert.equal(s.achievement,null);assert.equal(s.quantityAchievement,null);
+ assert.equal(shopRows.filter(r=>r.assignmentConflict).length,1);
+ const next=await operatorWorkspaceActor(f.db,indonesia,workspace);
+ const personal=await f.targets(next);
+ assert.equal(personal.total.pendingHandover,1);
+ assert.equal(personal.rows[0].target,null);
+ assert.equal(personal.rows[0].previousTarget,undefined);
+ await saveSalesTarget(f.db,admin,shopGoal('1',indonesia,{version:1,transferFrom:malaysia.id}));
+ const after=await f.targets(admin);
+ assert.equal(after.shopSummary.ownerAssigned,2);assert.equal(after.shopSummary.pendingHandover,0);
+ assert.equal(after.shopSummary.revenueCny,180);
+ assert.equal(after.people.find(r=>r.id===malaysia.id).qty,9);
+ assert.equal((await f.targets(next)).rows[0].target.owner_id,indonesia.id);
+});

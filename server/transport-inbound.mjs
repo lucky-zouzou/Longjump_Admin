@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {bestCountries,disputedLink} from '../lib/best-tracking-auto.mjs';
 import {isBestCarrier} from '../lib/best-carrier.mjs';
 import {warehouseKey} from '../lib/qianyi-warehouse-map.mjs';
-import {changedInboundIssue,inboundStages} from '../lib/transport-inbound.mjs';
+import {changedInboundIssue,duplicateInboundIssue,missingInboundRef,inboundStages} from '../lib/transport-inbound.mjs';
 import {transportCompletionStatements,transportBatchCompletion} from '../lib/inventory-holds.mjs';
 import {qianyiInboundEvidence} from './qianyi-inbound.mjs';
 
@@ -132,7 +132,7 @@ function reconcile(db,at){
   register(leg,link.document_no);register(leg,link.asn_no);
  }
  const receipts=all(`SELECT r.id receipt_id,r.receipt_no,r.proof_ref,r.leg_id,r.actor_id,r.received_at,i.sku,i.id leg_item_id,ri.received_qty qty
-   FROM transport_receipts r JOIN transport_receipt_items ri ON ri.receipt_id=r.id JOIN transport_leg_items i ON i.id=ri.leg_item_id`);
+   FROM transport_receipts r JOIN transport_receipt_items ri ON ri.receipt_id=r.id JOIN transport_leg_items i ON i.id=ri.leg_item_id WHERE ri.received_qty>0`);
  const byItem=group(receipts,r=>r.leg_item_id);
  const docs=group(links,r=>r.receipt_id);
  for(const r of receipts){
@@ -242,13 +242,19 @@ function reconcile(db,at){
   const matches=recorded.filter(a=>ids.includes(norm(a.receipt_no))||ids.includes(norm(a.proof_ref))||
    (docs.get(a.receipt_id)||[]).some(x=>x.leg_item_id===item.id&&[x.document_no,x.asn_no].some(no=>ids.includes(norm(no)))));
   const sameEntry=matches.filter(a=>(docs.get(a.receipt_id)||[]).every(x=>x.source!==(local?'history':'qianyi')||x.leg_item_id!==item.id));
-  const existing=sameEntry[0];
+  // If both exact identifiers were entered by hand before the first sync,
+  // attach the verified flow only to its exact inventory bill. Keep the
+  // distinct ASN receipt separate for review, never infer by quantity alone.
+  const manualPair=!local&&sameEntry.length===2&&ids.length===2&&sameEntry.every(a=>
+   a.actor_id!==robot&&a.qty===qty&&ids.includes(norm(a.receipt_no))&&!docs.get(a.receipt_id)?.some(x=>x.leg_item_id===item.id));
+  const existing=manualPair?sameEntry.find(a=>norm(a.receipt_no)===norm(r.documentNo)):sameEntry[0];
   // Keep known historical documents out of the normal receipt path, even
   // if their original transport number was never recorded or is ambiguous.
   if(!local&&!existing&&ids.some(id=>historyNumbers.has(key(id,item.sku)))&&!matches.length){
    report('该单号已在历史到仓登记，请核对原单归属');continue;
   }
-  if(sameEntry.length>1||existing&&existing.qty!==qty){report('已登记到仓单与流水数量不一致或凭据重复，请核对原单');continue;}
+  if(!manualPair&&!local&&sameEntry.length>1&&r.asnNumber){report(duplicateInboundIssue);continue;}
+  if(!manualPair&&sameEntry.length>1||existing&&existing.qty!==qty){report('已登记到仓单与流水数量不一致或凭据重复，请核对原单');continue;}
   if(!existing){
    // A second purchase line with the same SKU in this leg is ambiguous. Never
    // split a source line across orders by arbitrary row order.
@@ -285,6 +291,23 @@ function reconcile(db,at){
   docs.get(receipt.receipt_id).push({source:local?'history':'qianyi',document_no:r.documentNo,asn_no:r.asnNumber,leg_item_id:item.id});
   touched.add(l);
  }
+ // Recheck even if there was no new quantity. An ASN arriving after a partial
+ // receipt can reveal that a separate manual receipt used the same document.
+ // Do not change physical stock or remove evidence. Separate verified partials
+ // on the same bill have their own source lines and are not duplicates.
+ const unverified=receipts.filter(r=>r.actor_id!==robot&&!docs.get(r.receipt_id)?.some(x=>x.leg_item_id===r.leg_item_id&&x.source==='qianyi'));
+ if(unverified.length){
+  const manual=group(unverified,r=>key(norm(r.receipt_no),r.sku));
+  for(const x of all("SELECT * FROM transport_inbound_links WHERE source='qianyi'")){
+   for(const no of distinct([x.document_no,x.asn_no].map(norm))){
+    for(const r of manual.get(key(no,x.sku))||[]){
+     if(x.receipt_id===r.receipt_id)continue;
+     issue(legs.get(r.leg_id),r.receipt_no,r.sku,duplicateInboundIssue);
+     if(r.leg_id!==x.leg_id)issue(legs.get(x.leg_id),x.document_no,x.sku,duplicateInboundIssue);
+    }
+   }
+  }
+ }
  // Use the same stage and batch completion SQL as manual receipt / shelf.
  const adapter={prepare:sql=>({bind:(...args)=>()=>db.prepare(sql).run(...args)})};
  for(const l of changed){
@@ -296,7 +319,7 @@ function reconcile(db,at){
   for(const r of l.refs){
    if(!enabled)issue(l,r.document_no,'','千易库存尚未接管，请核对同步设置');
    else if(!seenRefs.has(key(l.id,norm(r.document_no)))&&latest?.fetched_at>=r.created_at&&!links.some(x=>x.leg_id===l.id&&[norm(x.document_no),norm(x.asn_no)].includes(norm(r.document_no))))
-    issue(l,r.document_no,'','千易本次未返回此入库单，请核对单号与流水日期');
+    issue(l,r.document_no,'',missingInboundRef);
   }
   if(!enabled||l.stage!=='awaiting_receipt'||touched.has(l)||!l.items.some(i=>i.qty>i.received_qty))continue;
   // Partial receipt is normal. Only escalate unresolved balances after all

@@ -13,7 +13,7 @@ type R=Record<string,any>;
 const n=(v:unknown)=>v==null?'待核实':Number(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
 const money=(v:unknown)=>v==null?'待核实':'¥'+n(v);
 const units=(v:unknown)=>v==null?'待核实':n(v)+' 件';
-const status=(r:R)=>r.assignmentConflict?'交接待核对':r.historical?'历史归属':r.target?'已下达':'待下达';
+const status=(r:R)=>r.targetHandoverPending?'交接待核对':r.historical?'历史归属':r.target?'已下达':'待下达';
 const pct=(v:number|null|undefined)=>v==null?'—':(v*100).toFixed(1)+'%';
 const roasText=(r:R)=>r.roas!=null?n(r.roas)+'×':r.revenueComplete&&r.costComplete&&r.adCostCny===0?'无投放':'待核实';
 const monthNow=()=>new Date(Date.now()+8*3600000).toISOString().slice(0,7);
@@ -84,9 +84,9 @@ function TargetEditor({row,users,month,onClose,onSaved}:{row:R;users:R[];month:s
 }
 
 export default function SalesTargets({initialMonth='',personal=false,onNavigate}:{initialMonth?:string;personal?:boolean;onNavigate:(page:string,view:string,month:string)=>void}){
- const [month,setMonth]=useState(()=>initial(initialMonth)),[data,setData]=useState<R|null>(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState('board'),[dimension,setDimension]=useState('people'),[edit,setEdit]=useState<R|null>(null),[channel,setChannel]=useState(''),[site,setSite]=useState(''),[owner,setOwner]=useState(''),[teams,setTeams]=useState(false),[pending,setPending]=useState(false);
+ const [month,setMonth]=useState(()=>initial(initialMonth)),[data,setData]=useState<R|null>(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false),[tab,setTab]=useState('board'),[dimension,setDimension]=useState('people'),[edit,setEdit]=useState<R|null>(null),[channel,setChannel]=useState(''),[site,setSite]=useState(''),[owner,setOwner]=useState(''),[teams,setTeams]=useState(false),[pending,setPending]=useState(false),[handover,setHandover]=useState(false);
  const request=useRef(0),panel=useRef<HTMLDivElement>(null),guard=useDirtyGuard(false);
- const changeMonth=(next:string)=>{if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(next)||next===month||!guard())return;setData(null);setEdit(null);setError('');setMonth(next);setMessage('');onNavigate('sales-targets',personal?'compass':'',next);};
+ const changeMonth=(next:string)=>{if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(next)||next===month||!guard())return;setData(null);setEdit(null);setHandover(false);setError('');setMonth(next);setMessage('');onNavigate('sales-targets',personal?'compass':'',next);};
  const moveMonth=(delta:number)=>{const date=new Date(`${month}-01T00:00:00Z`);date.setUTCMonth(date.getUTCMonth()+delta);changeMonth(date.toISOString().slice(0,7));};
  const load=useCallback(async()=>{const seq=++request.current;try{const d=await api(month);if(seq===request.current){setData(d);setError('');}return d;}catch(e){if(seq===request.current)setError((e as Error).message);throw e;}},[month]);
  const invalidate=useCallback(()=>{request.current++;},[]);
@@ -97,7 +97,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  const groupRows=(rows:R[])=>rows.map(r=>({'月份':month,'名称':r.name,'范围':r.scopeLabels?.join('、'),
   '完成率对应销售额CNY':r.targetActual,'销售额差距CNY':r.revenueGap,'未设销售额目标业绩CNY':r.untargetedRevenue,
   '完成率对应销量':r.targetActualQty,'销量差距':r.quantityGap,'未设销量目标销量':r.untargetedQty,
-  '销量完成率':pct(r.quantityAchievement),'库存口径':r.sharedInventory?'渠道共享':'当前份额','任务分配':`${r.assigned}/${r.scopeCount}`,'销售目标CNY':r.assigned?r.targetRevenue:null,'已导入销售额CNY':r.revenueCny,'销量目标':r.assigned?r.targetQty:null,'已导入销量':r.qty,'已分配任务完成率':pct(r.achievement),'广告预算CNY':r.assigned?r.budgetCny:null,'已知实际广告费CNY':r.adCostCny,'预算使用率':pct(r.budgetUse),'整体ROAS':r.roas,'销售额贡献占比':pct(r.revenueShare),'销量贡献占比':pct(r.quantityShare),'当前占用库存件数':r.sharedInventory?null:r.held,'当前库存占比':r.sharedInventory?null:pct(r.inventoryShare),'当前可售件数':r.sharedInventory?null:r.available,'当前预留件数':r.sharedInventory?null:r.reserved,'当前待上架件数':r.sharedInventory?null:r.pending,'当前隔离件数':r.sharedInventory?null:r.quarantine,'日报完整度':`${r.completeDays}/${r.expectedDays}`,'费用完整天数':r.sharedInventory?null:`${r.adDays}/${r.expectedDays}`,'销售额完整':r.revenueComplete?'是':'否','广告费完整':r.sharedInventory?'渠道费用未分摊':r.costComplete?'是':'否'}));
+  '销量完成率':pct(r.quantityAchievement),'库存口径':r.sharedInventory?'渠道共享':'当前份额','已设目标':`${r.assigned}/${r.scopeCount}`,'已落实负责人':r.ownerAssigned,'待交接':r.pendingHandover,'销售目标CNY':r.assigned?r.targetRevenue:null,'已导入销售额CNY':r.revenueCny,'销量目标':r.assigned?r.targetQty:null,'已导入销量':r.qty,'已分配任务完成率':pct(r.achievement),'广告预算CNY':r.assigned?r.budgetCny:null,'已知实际广告费CNY':r.adCostCny,'预算使用率':pct(r.budgetUse),'整体ROAS':r.roas,'销售额贡献占比':pct(r.revenueShare),'销量贡献占比':pct(r.quantityShare),'当前占用库存件数':r.sharedInventory?null:r.held,'当前库存占比':r.sharedInventory?null:pct(r.inventoryShare),'当前可售件数':r.sharedInventory?null:r.available,'当前预留件数':r.sharedInventory?null:r.reserved,'当前待上架件数':r.sharedInventory?null:r.pending,'当前隔离件数':r.sharedInventory?null:r.quarantine,'日报完整度':`${r.completeDays}/${r.expectedDays}`,'费用完整天数':r.sharedInventory?null:`${r.adDays}/${r.expectedDays}`,'销售额完整':r.revenueComplete?'是':'否','广告费完整':r.sharedInventory?'渠道费用未分摊':r.costComplete?'是':'否'}));
  const taskRows=(rows:R[])=>rows.map(r=>({'月份':month,'任务状态':status(r),'归属备注':r.issue||'','库存口径':r.sharedInventory?'渠道共享':'当前份额','站点':r.site,'平台':r.channel,'店铺':r.shopName||'团队','待复核天数':r.reviews.length,'主责运营':r.ownerName,'目标版本':r.target?.version,'销售目标CNY':r.target?.revenue_cny,'实际销售CNY':r.revenueCny,'销售完成率':pct(r.achievement),'销量目标':r.target?.quantity,'实际销量':r.qty,'销量完成率':pct(r.quantityAchievement),'广告预算CNY':r.target?.budget_cny,'实际消耗CNY':r.adCostCny,'预算使用率':pct(r.budgetUse),'超预算CNY':r.overBudget,'ROAS':r.roas,'销售贡献':pct(r.revenueShare),'库存数量':r.sharedInventory?null:r.held,'库存占比':r.sharedInventory?null:pct(r.inventoryShare),'可售':r.sharedInventory?null:r.available,'预留':r.sharedInventory?null:r.reserved,'待上架':r.sharedInventory?null:r.pending,'隔离':r.sharedInventory?null:r.quarantine,'库存异常SKU':r.sharedInventory?null:r.inventoryAnomalies,'数据截至当地日期':r.window.to,'完整日报天数':r.completeDays,'应报天数':r.expectedDays,'费用完整天数':r.adDays,'疑似重复广告费天数':r.repeatedDays,'销售额完整':r.revenueComplete?'是':'否','广告费完整':r.sharedInventory?'渠道费用未分摊':r.costComplete?'是':'否','备注':r.target?.note||''}));
  const byShop=data.shopRows||(data.rows[0]?.shopId?data.rows:[]);
  if(byShop.length)add('店铺任务',taskRows(byShop));
@@ -124,17 +124,17 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
  const report:R|null=data&&split&&!team?{...data,rows:data.shopRows,total:data.shopSummary,sites:data.shopSites,groups:data.shopGroups}:data;
  const t=report?.total,delta=data?.reconciliation;
  const filterRows:R[]=report?.rows.filter((r:R)=>(!site||r.site===site)&&(!channel||r.channel===channel)
-  &&(!owner||(r.ownerId||'unassigned')===owner)&&(!pending||!r.target&&!r.readOnly))||[];
+  &&(!owner||(r.ownerId||'unassigned')===owner)&&(!pending||!r.target&&!r.readOnly&&!r.assignmentConflict)&&(!handover||r.assignmentConflict))||[];
  const dims=[['people','个人'],['sites','站点'],['groups','平台小组']].filter(([k])=>!team||k!=='people');
  const dim=team&&dimension==='people'?'sites':dimension;
  const groups:R[]=report?.[dim]||[];
  const switchScope=(isTeam:boolean)=>{
   if(team===isTeam||!guard())return;
-  setTeams(isTeam);setEdit(null);setOwner('');setPending(false);setMessage('');
+  setTeams(isTeam);setEdit(null);setOwner('');setPending(false);setHandover(false);setMessage('');
  };
  const openTasks=(id='')=>{
   if(!guard())return;
-  setEdit(null);setSite('');setChannel('');setOwner(id);setPending(false);setTab('tasks');
+  setEdit(null);setSite('');setChannel('');setOwner(id);setPending(false);setHandover(false);setTab('tasks');
   requestAnimationFrame(()=>panel.current?.scrollIntoView({behavior:'smooth',block:'start'}));
  };
  return <div className="sales-targets"><header className="st-heading"><div><h2>{personal?'我的数据罗盘':'月度任务与销售贡献'}</h2></div><div className="st-toolbar"><button className="btn" aria-label="上个月" onClick={()=>moveMonth(-1)}>‹</button><label>任务月份<input type="month" value={month} onChange={e=>changeMonth(e.target.value)}/></label><button className="btn" aria-label="下个月" onClick={()=>moveMonth(1)}>›</button><button className="btn" disabled={busy} onClick={()=>void refresh()}>刷新</button><button className="btn" disabled={!data||busy} onClick={()=>void exportReport()}>导出 Excel</button></div></header>
@@ -147,7 +147,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
    <button aria-pressed={!team} className={!team?'active':''} onClick={()=>switchScope(false)}>店铺与个人</button>
    <button aria-pressed={team} className={team?'active':''} onClick={()=>switchScope(true)}>站点团队</button>
   </div>
-  {tab==='tasks'&&data.canManage&&!edit&&<ShopTargetAllocation data={data} filters={{owner,site,channel,pending:!team&&pending}} onSaved={async count=>{setMessage('已保存 '+count+' 家店铺的月度目标。');await load();}}/>}
+  {tab==='tasks'&&data.canManage&&!edit&&!handover&&<ShopTargetAllocation data={data} filters={{owner,site,channel,pending:!team&&pending}} onSaved={async count=>{setMessage('已保存 '+count+' 家店铺的月度目标。');await load();}}/>}
  </div>}
  {!(personal&&tab==='board')&&<ShopDifferences rows={data.shopDifferences||[]} delta={delta}/>}
  {personal&&tab==='board'&&<OnlineSalesCompass data={data} month={month} details={()=>{setTeams(false);openTasks();}} navigate={onNavigate}/>}
@@ -164,11 +164,11 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
   {shopMode?<article className="st-kpi"><span>销售目标差额 · CNY</span>
    {t.targetRevenue>0?<KpiValue value={t.revenueGap} prefix="¥"/>:<strong>未设目标</strong>}
    <small>{t.reviewDays?'存在待复核日报':t.untargetedRevenue!=null?'未设销售目标的业绩 '+money(t.untargetedRevenue):'仅计算设有销售目标的部分'}</small>
-   <div>目标已下达 {t.assigned}/{t.scopeCount}<b>{t.quantityGap!=null?'销量还差 '+units(t.quantityGap):''}</b></div>
+   <div>负责人已落实 {t.ownerAssigned}/{t.scopeCount}<b>{t.quantityGap!=null?'销量还差 '+units(t.quantityGap):''}</b></div>
   </article>:<article className="st-kpi"><span>当前占用库存 · 件</span><KpiValue value={t.held}/><small>可售 {n(t.available)} · 已预留 {n(t.reserved)}</small><div>待上架 {n(t.pending)}<b>隔离 {n(t.quarantine)}</b></div></article>}
   {shopMode?<article className="st-kpi"><span>已下达广告预算 · CNY</span>
    {t.assigned?<KpiValue value={t.budgetCny} prefix="¥"/>:<strong>待下达</strong>}
-   <small>已下达 {t.assigned} 家店铺</small>
+   <small>已设目标 {t.assigned}/{t.scopeCount} 家店铺</small>
    <div>渠道广告费不分摊到个人</div>
   </article>:<article className="st-kpi"><span>实际广告消耗 · CNY</span><KpiValue value={t.adCostCny} prefix="¥"/>
    <small>{t.costComplete?'费用数据已完整':'费用待核实'}</small>
@@ -180,7 +180,9 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
   <span>{data.fx.status==='unavailable'?'外币暂未折算':(data.fx.effectiveAt?.slice(0,10)||'')+(data.fx.status==='stale'?' 缓存汇率':' 参考汇率')}</span>
   {t.inventoryAnomalies>0&&<span className="st-warning">{t.inventoryAnomalies} 条库存异常待核对</span>}
   {t.reviewDays>0&&<span className="st-warning">{t.reviewDays} 批日报待复核{shopMode?' · 同日同站同平台计一批':''}</span>}
-  {tab==='board'&&data.canManage&&report.rows.some((r:R)=>!r.readOnly&&!r.target)&&<button className="pc-order-link" onClick={()=>{openTasks();setPending(true);}}>查看待下达目标 →</button>}
+  {shopMode&&t.pendingHandover>0&&<span className="st-warning">{t.pendingHandover} 家店铺目标待交接，相关完成率暂停计算
+   {data.canManage&&tab==='board'&&<button className="pc-order-link" onClick={()=>{openTasks();setHandover(true);}}>核对交接 →</button>}</span>}
+  {tab==='board'&&data.canManage&&report.rows.some((r:R)=>!r.readOnly&&!r.target&&!r.assignmentConflict)&&<button className="pc-order-link" onClick={()=>{openTasks();setPending(true);}}>查看待下达目标 →</button>}
  </div>
  </>}
  {tab==='board'?(personal?null:<>
@@ -195,7 +197,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
   <ComparisonBars showTargets label="销售目标与业绩对比" unit="CNY" items={groups.map(r=>({
    key:r.id||r.name,label:r.name,value:r.targetRevenue>0?r.achievement==null?null:r.targetActual:r.revenueCny,
    target:r.targetRevenue>0?r.targetRevenue:null,color:chartColors[0],
-   note:r.reviewDays?'日报待复核':!r.assigned?'目标待下达':!r.revenueComplete?'数据待齐':r.assigned+'/'+r.scopeCount+' 项已下达',
+   note:r.pendingHandover?'目标交接待核对':r.reviewDays?'日报待复核':!r.assigned?'目标待下达':!r.revenueComplete?'数据待齐':r.ownerAssigned+'/'+r.scopeCount+' 项已落实',
    onSelect:shopMode&&dim==='people'?()=>openTasks(r.id):undefined
   }))}/>
  </section>
@@ -209,7 +211,7 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
    <tbody>{groups.map(r=><tr key={r.id||r.name}>
     <td><b>{r.name}</b>
      {r.scopeLabels?.length>0&&<details className="st-scopes">
-      <summary>{r.assigned}/{r.scopeCount} 项已下达</summary>
+      <summary>{r.ownerAssigned}/{r.scopeCount} 项已落实{r.pendingHandover>0&&' · 交接待核对'}</summary>
       {r.scopeLabels.map((label:string,i:number)=><small key={i}>{label}</small>)}
      </details>}
      {shopMode&&dim==='people'&&<button className="pc-order-link" onClick={()=>openTasks(r.id)}>{data.canManage?'管理店铺目标':'店铺明细'} →</button>}
@@ -244,10 +246,11 @@ export default function SalesTargets({initialMonth='',personal=false,onNavigate}
     </select></label>}
     <label>站点<select value={site} onChange={e=>setSite(e.target.value)}><option value="">全部站点</option>{report.sites.map((s:R)=><option key={s.name}>{s.name}</option>)}</select></label>
     <label>平台<select value={channel} onChange={e=>setChannel(e.target.value)}><option value="">全部平台</option>{report.groups.map((g:R)=><option key={g.name}>{g.name}</option>)}</select></label>
-    {data.canManage&&<button className="btn" aria-pressed={pending} onClick={()=>setPending(!pending)}>只看待下达</button>}
+    {data.canManage&&<button className="btn" aria-pressed={pending} onClick={()=>{setHandover(false);setPending(!pending);}}>只看待下达</button>}
+    {shopMode&&data.canManage&&(t.pendingHandover>0||handover)&&<button className="btn" aria-pressed={handover} onClick={()=>{setPending(false);setHandover(!handover);}}>只看待交接</button>}
    </div>
   </div>
-  {!filterRows.length&&<p className="st-help">当前筛选下没有任务。{(owner||site||channel||pending)&&<button className="pc-order-link" onClick={()=>openTasks()}>清除筛选</button>}</p>}
+  {!filterRows.length&&<p className="st-help">当前筛选下没有任务。{(owner||site||channel||pending||handover)&&<button className="pc-order-link" onClick={()=>openTasks()}>清除筛选</button>}</p>}
   <div className="st-task-grid">{filterRows.map(r=><article key={r.key} className="st-task">
    <div className="st-section-head"><h4>{r.shopName||'团队'} · {r.site} <span>{r.channel}</span></h4><span className={r.target?'st-tag':'st-tag pending'}>{status(r)}</span></div>
    <div className="st-owner">主责运营 <b>{r.ownerName}</b>

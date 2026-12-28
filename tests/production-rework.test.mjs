@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {dispatchImportFixture} from './dispatch-import-fixture.mjs';
+import {svc} from './system-fixture.mjs';
+import {workspaceTasks} from '../lib/workspace-tasks.mjs';
+import {dispatchAvailability} from '../lib/factory-documents.mjs';
+import {readSupplyTimeline} from '../lib/supply-timeline.mjs';
+
+async function setup(t){
+ const f=await dispatchImportFixture({separate:true,complete:false});
+ t.after(()=>f.sqlite.close());
+ const productionOrderId=f.orders[0].id;
+ const item=f.sqlite.prepare('SELECT * FROM series_production_order_items WHERE production_order_id=?').get(productionOrderId);
+ const select=()=>f.sqlite.prepare('SELECT * FROM series_production_orders WHERE id=?').get(productionOrderId);
+ await svc.completeProductionOrder(f.factory,{productionOrderId,items:[{id:item.id,producedQty:10}],evidenceRef:'TEST-FINISH',note:'工厂登记完工'});
+ const post=async(actor,action,params)=>{
+  svc.setActor(actor);
+  const response=await svc.POST(new Request('http://localhost/api/system',{method:'POST',body:JSON.stringify({action,productionOrderId,...params})}));
+  return {status:response.status,...await response.json()};
+ };
+ const qc=(patch,actor=f.users.supply)=>post(actor,'confirmProductionQc',{decision:'reject',evidenceRef:'QC-1',note:'车线需要返工',...patch});
+ const reply=(requestId,actor=f.factory,qty=2)=>post(actor,'submitProductionRework',{requestId,items:[{id:item.id,qty}],evidenceRef:'FIX-1',note:'返工已完成'});
+ const tasks=async actor=>(await workspaceTasks(f.db,actor)).filter(t=>t.entity===productionOrderId).map(t=>t.title);
+ const available=async()=> (await dispatchAvailability(f.db,productionOrderId))[0].available;
+ const lot=()=>f.sqlite.prepare('SELECT * FROM factory_stock_lots WHERE origin_item_id=?').get(item.id);
+ const timeline=async()=> (await readSupplyTimeline(f.db,f.users.admin,{month:'2026-09'})).rows.find(row=>row.splits.some(s=>s.key==='qc:'+productionOrderId));
+ return {...f,select,qc,reply,tasks,available,lot,timeline};
+}
+test('返工由指定工厂回执、指定供应链复检，未回执不可放行，重复提交不计产',async t=>{
+ const f=await setup(t);
+ const {supply,supply2,admin}=f.users;
+ assert.equal((await f.qc({})).status,400);
+ assert.equal((await f.qc({disposition:'rework',dueDate:'2020-01-01'})).status,400);
+ const request=await f.qc({disposition:'rework',dueDate:'2099-01-01'});
+ assert.equal(request.status,200,request.error);
+ const {requestId}=request;
+ assert.deepEqual(await f.tasks(f.factory),['提交返工回执']);
+ assert.deepEqual(await f.tasks(supply),[]);assert.deepEqual(await f.tasks(supply2),[]);
+ assert.equal((await f.timeline()).splits.find(s=>s.id==='rework').state,'active');
+ assert.equal(await f.available(),0);assert.equal(f.lot().quality,'rejected');
+ const pass={decision:'pass',evidenceRef:'QC-2',note:'复检已合格',requestId};
+ assert.equal((await f.qc(pass)).status,409);
+ assert.equal((await f.qc({...pass,decision:'reject',disposition:'documents'})).status,409);
+ for(const a of [supply,admin,{...f.factory,id:'other'}])assert.equal((await f.reply(requestId,a)).status,403);
+ assert.equal((await f.reply('STALE')).status,409);
+ for(const qty of [0,11,1.2])assert.equal((await f.reply(requestId,undefined,qty)).status,400);
+ assert.equal((await f.reply(requestId)).status,200);
+ assert.equal(JSON.parse(f.select().evidence_json).at(-1).items[0].qty,2);
+ assert.equal((await f.reply(requestId)).status,409);
+ assert.deepEqual(await f.tasks(f.factory),[]);assert.deepEqual(await f.tasks(supply),['复检返工成品']);
+ assert.deepEqual(await f.tasks(supply2),[]);assert.equal(f.select().qc_status,'pending');
+ assert.equal((await f.qc({...pass,evidenceRef:'qc-1'})).status,409);
+ assert.equal((await f.qc(pass,supply2)).status,403);
+ assert.equal((await f.qc({...pass,requestId:'STALE'})).status,409);
+ assert.equal((await f.qc(pass)).status,200);
+ assert.equal(await f.available(),10);assert.equal(f.lot().qty,10);assert.equal(f.lot().quality,'passed');
+ assert.equal(f.select().total_produced_qty,10);
+ assert.equal((await f.timeline()).splits.find(s=>s.id==='rework').state,'done');
+});
+test('资料更正只交供应链，留痕复核且无需虚构工厂返工',async t=>{
+ const f=await setup(t);
+ const request=await f.qc({disposition:'documents',note:'核对抽检单号'});
+ assert.equal(request.status,200);assert.deepEqual(await f.tasks(f.factory),[]);
+ assert.deepEqual(await f.tasks(f.users.supply),['更正质检资料']);
+ assert.equal((await f.reply(request.requestId)).status,409);
+ assert.equal(await f.available(),0);
+ const pass=await f.qc({decision:'pass',evidenceRef:'QC-NEW',requestId:request.requestId,note:'已更正编号'});
+ assert.equal(pass.status,200);assert.equal(await f.available(),10);
+ const events=JSON.parse(f.select().evidence_json);
+ assert.equal(events.at(-1).reviewOf,request.requestId);
+ assert.equal(events.some(e=>e.stage==='rework_completed'),false);
+});
