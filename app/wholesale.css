@@ -120,3 +120,37 @@
 .wh-fx-preview-line { display:grid; justify-items:start; gap:5px; background:#eff8f4; padding:14px 16px; border-radius:10px; font-size:13px; margin-bottom:16px }
 .wh-fx-preview-line strong { color:#165949; font-size:18px; font-variant-numeric:tabular-nums }
 @media(max-width:760px){.wh-fx-summary span{display:block;margin:6px 0 0}.wh-fx-control{padding:14px}.wh-fx-preview-line strong{font-size:16px}}
+
+/* Keep order quantity, stock and the correction action on the same mobile card. */
+.wh-order-lines table { table-layout:fixed; min-width:880px }
+.wh-order-lines th:nth-child(1) { width:28% }
+.wh-order-lines th:nth-child(2) { width:11% }
+.wh-order-lines th:nth-child(3) { width:18% }
+.wh-order-lines th:nth-child(5) { width:17% }
+.wh-order-lines th:last-child { width:10% }
+.wh-order-lines td { overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.wh-order-lines td :is(input,select) { min-width:0; max-width:100%; width:100% }
+.wh-order-lines tr[data-short=true] td { background:#fff9f0 }
+.wh-order-lines input[aria-invalid=true] { outline:1px solid #c57636 }
+.wh-order-variant { display:flex; gap:6px; margin-top:6px }
+.wh-order-cap { color:#1b6656; display:grid; gap:4px; overflow-wrap:anywhere }
+.wh-order-cap[data-short=true] { color:#913e0f }
+.wh-order-cap > span { font-weight:650 }
+.wh-order-cap .btn { justify-self:start }
+.wh-order-shortages { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:12px; border-radius:10px; margin:12px 0; color:#853609; background:#fff4e4 }
+.wh-order-shortages .btn,.wh-order-cap .btn { white-space:normal; overflow-wrap:anywhere; max-width:100% }
+@media (max-width:920px) {
+  .wholesale .table-wrap.wh-order-lines { border:0; background:none; max-height:none; overflow:visible }
+  .wh-order-lines thead { display:none }
+  .wh-order-lines table,.wh-order-lines tbody { display:block; min-width:0; width:100% }
+  .wh-order-lines tr { display:grid; gap:12px; grid-template-columns:minmax(0,2fr) minmax(0,3fr); margin-bottom:12px; padding:14px; border:1px solid var(--line,#dae6df); border-radius:12px; background:white }
+  .wh-order-lines tr[data-short=true] { background:#fff9f0; border-color:#dda46b }
+  .wholesale .wh-order-lines tr td { display:block; min-width:0; padding:0; border:0; background:none }
+  .wh-order-lines td:first-child,.wh-order-lines td:nth-child(5) { grid-column:1/-1 }
+  .wh-order-lines td[data-label]::before { content:attr(data-label); display:block; color:#50645e; font-size:12px; margin-bottom:4px }
+  .wh-order-lines td:nth-child(5) { grid-row:3 }
+  .wh-order-lines td:last-child { align-self:center; text-align:right }
+  .wh-order-lines .wh-order-cap { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px }
+  .wh-order-lines .wh-order-cap .btn { margin-left:auto }
+  .wh-catalog .wh-stock-table td.wh-catalog-available { flex-wrap:wrap }
+}

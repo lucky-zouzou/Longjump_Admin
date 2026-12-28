@@ -31,3 +31,18 @@
  .wh-stock-review-results li{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)}
  .wh-stock-review-results li strong{grid-column:1/-1}
 }
+
+.wh-flow .wh-quantity-review h5{margin:0}
+.wh-quantity-lines{list-style:none;padding:0;margin:10px 0;max-height:26rem;overflow:auto;font-variant-numeric:tabular-nums}
+.wh-quantity-lines li{display:grid;grid-template-columns:minmax(0,1fr) minmax(6rem,9rem) minmax(4rem,7rem);align-items:center;gap:10px 16px;padding:12px 4px;border-top:1px solid #dfebe6;line-height:1.6}
+.wh-quantity-lines li>div>div{font-size:14px}
+.wh-quantity-lines input[aria-invalid=true]{border-color:#b24835;background:#fff8f5}
+.wh-quantity-lines .btn{align-self:end}
+.wh-quantity-review textarea{width:100%}
+@media(max-width:700px){
+ .wh-quantity-lines li{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ .wh-quantity-lines li>div{grid-column:1/-1}
+ .wh-quantity-lines input{font-size:16px;min-height:44px}
+ .wh-quantity-review .wh-actions .btn{width:100%}
+}
+.wh-quantity-lines li>div:only-child{grid-column:1/-1}

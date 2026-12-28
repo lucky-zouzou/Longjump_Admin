@@ -443,3 +443,27 @@ test('分摊和单单退款不能动用次日退货形成的余额，当日确�
  await f.split({parts:[{...o,version},b]});
  assert.equal((await f.order(f.a)).refundDue,140000);
 });
+
+test('销售申请只计其他客户单批可转上限，不叠加批次，不外泄其他销售的退货资料',async t=>{
+ const f=await setup(t,{qty:5}),buyer=f.orderRow(f.a).customer_id;
+ await f.back(f.a,3);
+ await f.back(f.a,2);
+ f.stock('BAG-A',0,0);
+ const limit=async actor=>(await f.view(actor)).catalog.products.find(p=>p.sku==='BAG-A');
+ const own=await limit(f.users.sales),other=await limit(f.users.sales2);
+ assert.equal(own.offsiteAvailable,3);
+ assert.equal(own.offsiteExcludedCustomerId,buyer);
+ assert.equal(own.offsiteAlternateAvailable,0);
+ assert.equal(other.offsiteAvailable,3);
+ assert.ok(!JSON.stringify(other).includes(buyer));
+ assert.deepEqual((await f.view(f.users.sales2)).offsiteLots,[]);
+ await assert.rejects(f.sale(1,{customerId:buyer}),/仓外可直转0件/);
+ await assert.rejects(f.sale(4),/仓外可直转3件/);
+ const next=await f.sale(3);
+ assert.equal(f.orderRow(next).status,'pending');
+ assert.equal(f.one('SELECT count(*) n FROM wholesale_transfer_reservations').n,0);
+ const lot=(await f.view()).offsiteLots.find(l=>l.available===3);
+ await f.approve(next,lot.returnId,3);
+ assert.equal((await limit(f.users.sales)).offsiteAvailable,2);
+ assert.equal(f.sum().reserved,0);
+});

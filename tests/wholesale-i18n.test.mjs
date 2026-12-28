@@ -36,7 +36,7 @@ function compileComponent(file,extra="",overrides={}){
   const url=new URL(file,import.meta.url),require=createRequire(url),compiledModule={exports:{}};
   const source=readFileSync(url,"utf8")+extra;
   const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
-  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./document-tools","./wholesale-fx-bulk","./wholesale-quote","./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
+  new Function("require","module","exports",compiled)(name=>name.endsWith(".css")?{}:overrides[name]??(["./document-tools","./wholesale-order-stock","./wholesale-fx-bulk","./wholesale-quote","./wholesale-transfer","./outbound-fields","./distribution-order-progress","./distribution-flow-summary","./offline-sales-compass","./dashboard-visuals","./interaction-feedback","./context-help"].includes(name)?compileComponent("../app/"+name.slice(2)+".tsx","",overrides):name==="./wholesale-workflow"?compileComponent("../app/wholesale-workflow.tsx","",overrides):name==="./sku-label"?compileComponent("../app/sku-label.tsx","",overrides):name==="./wholesale-customer-profiles"?compileComponent("../app/wholesale-customer-profiles.tsx","",overrides):name==="./distributor-link"?compileComponent("../app/distributor-link.tsx","",overrides):name==="./website-leads"?compileComponent("../app/website-leads.tsx","",overrides):name==="./wholesale-catalog"?compileComponent("../app/wholesale-catalog.tsx","",overrides):name==="./workspace-hooks"?compileComponent("../app/workspace-hooks.tsx","",overrides):name==="./wholesale-receipts"?compileComponent("../app/wholesale-receipts.tsx","",overrides):name==="./field-sales"?compileComponent("../app/field-sales.tsx","",overrides):name==="./wholesale-management-ui"?compileComponent("../app/wholesale-management-ui.tsx","",overrides):name==="./table-import"?compileComponent("../app/table-import.tsx","",overrides):require(name)),compiledModule,compiledModule.exports);
   return compiledModule.exports;
 }
 test("询盘入口独立读取，不轮询批发全量，打开原单时复核可见范围",async t=>{
@@ -405,4 +405,25 @@ test('仓外退货与分批直转表单提交真实来源标记，不带仓库�
  const last=requests.at(-1);assert.equal(last.a,'orderShip');assert.equal(last.p.transfer,true);
  assert.deepEqual(last.p.items,[{itemId:'i1',qty:2}]);assert.equal(last.p.trackingNo,'TRACKING');
  assert.ok(!('warehouse' in last.p||'erpBillNumber' in last.p||'erpWarehouse' in last.p));
+});
+
+test('库存目录零库存与待核实禁止申请但保留报价和特批入口，仓外可直转时仍能选购',()=>{
+ const locale=compileComponent('../app/wholesale-language.tsx');
+ const {default:Catalog}=compileComponent('../app/wholesale-catalog.tsx','',{'./wholesale-language':locale});
+ const price={status:'published',standardPrice:120000,minimumPrice:118000,longTerm:true,version:1};
+ const item={sku:'3118-BLACK-F',price,name:'Bag',active:true,onHand:0,reserved:0,available:0,pending:0,quarantine:0,stockStatus:'ready'};
+ const products=[item,{...item,sku:'WAIT',available:10,stockStatus:'unknown'},{...item,sku:'DIRECT',offsiteAvailable:3}];
+ const data={actor:{id:'s',role:'销售'},catalog:{products,totals:{available:0,stocked:0,unverified:1,priced:3},requests:[],canManage:false,asOf:'2026-12-15T00:00:00Z'}};
+ for(const language of ['zh','id']){
+   const html=renderToStaticMarkup(React.createElement(locale.WholesaleLanguageContext.Provider,{value:{language}},React.createElement(Catalog,{data,busy:false})));
+   if(language==='id')assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+   const rows=html.match(/<tr\b[^>]*>.*?<\/tr>/gs)??[];
+   for(const {sku} of products){
+     const row=rows.find(r=>r.includes(sku));
+     const button=name=>row.match(/<button\b[^>]*>.*?<\/button>/gs).find(b=>b.includes(translateWholesale(language,name)));
+     assert.equal(button('按报价申请出库').includes('disabled'),sku!=='DIRECT');
+     assert.equal(button('申请特批价格').includes('disabled'),false);
+     assert.equal(row.match(/<input\b[^>]*type="checkbox"[^>]*>/)[0].includes('disabled'),false);
+   }
+ }
 });

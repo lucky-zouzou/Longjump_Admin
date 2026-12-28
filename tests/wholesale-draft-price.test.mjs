@@ -73,11 +73,15 @@ function mountOrderForm(){
   };
   let language='zh';
   const locale={useWholesaleLanguage:()=>({t:(s,v)=>translateWholesale(language,s,v),money:String,fmt:String,language})};
-  const ui={};
+  const ui={},stock={};
+  const stockJs=ts.transpileModule(readFileSync(new URL('./wholesale-order-stock.tsx',file),'utf8'),{
+    compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}
+  }).outputText;
+  new Function('require','exports',stockJs)(name=>name==='./wholesale-language'?locale:require(name),stock);
   new Function('require','exports',js)(name=>name==='./workspace-hooks'?hooks:name==='./wholesale-language'?locale:
-    name.startsWith('./')?{}:require(name),ui);
+    name==='./wholesale-order-stock'?stock:name.startsWith('./')?{}:require(name),ui);
   const price={status:'published',version:1,standardPrice:100000,minimumPrice:90000};
-  const skus=['BAG-A','BAG-B'].map(sku=>({sku,price:{...price}}));
+  const skus=['BAG-A','BAG-B'].map(sku=>({sku,price:{...price},stockStatus:'ready',available:10}));
   const data={actor:{id:'sales'},skus,customers:[],catalog:{products:skus}};
   function find(predicate){
     const tree=ui.CreateOrder({data,seed:original,busy:false,mutate:async(_action,payload)=>{submitted=payload;return false;}});
@@ -89,7 +93,7 @@ function mountOrderForm(){
   const button=label=>find(n=>n.type==='button'&&n.props.children===label);
   const input=label=>find(n=>n.props['aria-label']===label);
   const submit=()=>find(n=>n.type==='form').onSubmit({preventDefault(){}});
-  return {button,input,submit,price,skus,find,ui,setLanguage:lang=>{language=lang;},
+  return {button,input,submit,price,skus,find,ui,stock,setLanguage:lang=>{language=lang;},
     get submitted(){return submitted;},get draft(){return draft;},set draft(value){draft=value;}};
 }
 
@@ -122,7 +126,7 @@ test('带入报价和选 SKU 时保留版本，跨日草稿须确认后才更新
 test('混合单可填写正整数拟成交价，缺价行送核价且不绕过其余行的版本检查',async()=>{
   const form=mountOrderForm(),{button,input,find,submit,skus}=form;
   const sku='CQS-51-COFFEE-M',send='提交整单并送核价';
-  skus[1]={sku,price:{status:'unpriced',version:0}};
+  skus[1]={...skus[1],sku,price:{status:'unpriced',version:0}};
   button('带入选定报价').onClick();
   button('＋ SKU').onClick();
   input('第2行SKU').onChange({target:{value:sku}});
@@ -178,4 +182,52 @@ test('手机及桌面订单台账均区分待核价暂估和已关联报价的�
   Object.assign(o,updated);
   assert.equal(render('zh').match(/报价已关联，待审核/g).length,2);
   assert.doesNotMatch(render('id'),/[\u3400-\u9fff]/);
+});
+
+test('销售开单实时拦截零库存与超量，移除缺货行和按可用量调整均保留其他商品及原报价',async()=>{
+  const form=mountOrderForm(),{button,input,submit,skus,find,stock}=form;
+  button('带入选定报价').onClick();
+  button('＋ SKU').onClick();
+  input('第2行SKU').onChange({target:{value:'BAG-B'}});
+  input('第2行数量').onChange({target:{value:'12'}});
+  skus[1].available=0;
+  assert.equal(button('提交出库申请').disabled,true);
+  await submit();
+  assert.equal(form.submitted,undefined);
+  assert.equal(form.draft.items[1].qty,'12');
+  const row=()=>find(n=>n.type===stock.OrderStockLine&&n.props.sku==='BAG-B');
+  assert.match(renderToStaticMarkup(React.createElement(stock.OrderStockLine,row())),/缺 12 件/);
+  skus[1].available=3;
+  const adjust=stock.OrderStockLine(row()).props.children.find(n=>n?.type==='button');
+  assert.equal(adjust.props.children,'改为 3 件');
+  adjust.props.onClick();
+  assert.equal(form.draft.items[1].qty,'3');
+  assert.equal(button('提交出库申请').disabled,false);
+  skus[0].stockStatus='unknown';
+  await submit();
+  assert.equal(form.submitted,undefined);
+  button('移除').onClick();
+  await submit();
+  assert.deepEqual(form.submitted.items.map(i=>[i.sku,i.qty,i.unitPrice,i.priceVersion]),[['BAG-B','3','100000',1]]);
+});
+
+test('仓外直转取单批上限，切换客户后排除本客户，千易缺行保留未知状态并阻止历史余额下单',async()=>{
+  const form=mountOrderForm(),{button,find,stock,skus,submit}=form;
+  const line=()=>find(n=>n.type===stock.OrderStockLine);
+  button('带入选定报价').onClick();
+  Object.assign(skus[0],{stockStatus:'unknown',available:10,offsiteAvailable:4,
+    offsiteExcludedCustomerId:'customer-a',offsiteAlternateAvailable:1});
+  form.draft.form.customerId='customer-a';
+  await submit();
+  assert.equal(form.submitted,undefined);
+  assert.equal(button('提交出库申请').disabled,true);
+  form.setLanguage('id');
+  const html=renderToStaticMarkup(React.createElement(stock.OrderStockLine,line()));
+  assert.match(html,/Belum terverifikasi/);
+  assert.match(html,/Ubah ke 1 unit/);
+  assert.doesNotMatch(html,/[\u3400-\u9fff]/);
+  form.draft.form.customerId='customer-b';
+  await submit();
+  assert.deepEqual(form.submitted.items.map(i=>[i.sku,i.qty]),[['BAG-A','2']]);
+  assert.equal(form.submitted.customerId,'customer-b');
 });

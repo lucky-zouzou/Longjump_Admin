@@ -1,5 +1,6 @@
 "use client";
 import SkuLabel from './sku-label';
+import {orderStockLimit,orderOffsiteLimit,orderWarehouseLimit} from './wholesale-order-limits.mjs';
 import QuoteTools from './wholesale-quote';
 import {canQuote, changeQuoteSelection} from '../lib/wholesale-quote.mjs';
 
@@ -131,7 +132,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
  const filtered=searchMatches.filter((p:Row)=>{
   if(filter==='fx')return p.fxBase&&canQuote(p,date);
   if(filter==='fixed')return !p.fxBase&&canQuote(p,date);
-  if(filter==='stock')return p.available>0;
+  if(filter==='stock')return orderStockLimit(p)>0;
   if(filter==='unverified')return p.stockStatus!=='ready';
   if(filter==='priced')return canQuote(p,date);
   if(filter==='expired')return priceStatus(p,date)==='expired';
@@ -194,6 +195,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
      <thead><tr>{['SKU / 商品','账面 / 预留','可接单库存','待上架 / 隔离','标准 / 最低报价','报价有效期','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead>
      <tbody>{products.map((p:Row)=>{
       const picked=canCreate&&selected.has(p.sku),status=priceStatus(p,date),valid=status==='published';
+      const available=orderWarehouseLimit(p),transfer=orderOffsiteLimit(p,''),canApply=orderStockLimit(p)>0;
       return <tr key={p.sku} className={picked?'wh-quote-selected':''}>
        <td data-label={t("SKU / 商品")}>
         <div className="wh-quote-product">
@@ -205,10 +207,13 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
         {p.demand&&p.needsPricing&&!waiting(p)&&<small className="wh-warning">{t('有订单或特批申请')}</small>}
        </td>
        <td data-label={t("账面 / 预留")}>{p.onHand===null?'—':fmt(p.onHand)} / {p.reserved===null?'—':fmt(p.reserved)}</td>
-       <td className="wh-catalog-available" data-label={t("可接单库存")}><strong className={p.stockStatus==='ready'?'wh-catalog-stock':'wh-warning'}>{p.available===null?t('待核实'):fmt(p.available)}</strong></td>
+       <td className="wh-catalog-available" data-label={t("可接单库存")}><strong className={available!==null?'wh-catalog-stock':'wh-warning'}>{available===null?t('待核实'):fmt(available)}</strong>
+        {canCreate&&transfer>0&&<small>{language==='id'?'Transfer langsung hingga':'仓外最多可直转'} {fmt(transfer)}</small>}
+        {canCreate&&!canApply&&<small className="wh-warning">{language==='id'?'Belum bisa diajukan':'暂不可申请出库'}</small>}
+       </td>
        <td data-label={t("待上架 / 隔离")}>{p.pending===null?'—':fmt(p.pending)} / {p.quarantine===null?'—':fmt(p.quarantine)}</td>
        <CatalogPrice price={p.price} status={status} manager={c.canManage} base={p.fxBase} issue={p.fxIssue} lines={pending.get(p.sku)}/>
-       <td><div className="wh-catalog-row-actions">{canCreate&&<><button className="btn" disabled={busy||!valid} onClick={()=>startOrder({sku:p.sku,unitPrice:p.price.standardPrice,priceVersion:p.price.version,qty:1})}>{t('按报价申请出库')}</button><button className="btn" disabled={busy} onClick={()=>select('request',p)}>{t('申请特批价格')}</button></>}{c.canManage&&<button className="btn" disabled={busy} onClick={()=>select('edit',p)}>{t('维护报价')}</button>}</div></td>
+       <td><div className="wh-catalog-row-actions">{canCreate&&<><button className="btn" disabled={busy||!valid||!canApply} onClick={()=>startOrder({sku:p.sku,unitPrice:p.price.standardPrice,priceVersion:p.price.version,qty:1})}>{t('按报价申请出库')}</button><button className="btn" disabled={busy} onClick={()=>select('request',p)}>{t('申请特批价格')}</button></>}{c.canManage&&<button className="btn" disabled={busy} onClick={()=>select('edit',p)}>{t('维护报价')}</button>}</div></td>
       </tr>;
      })}</tbody>
     </table>
@@ -221,7 +226,7 @@ export default function WholesaleCatalog({data,busy,mutate,startOrder,initialSku
    {pages>1&&<div className="report-pagination"><button className="btn" disabled={!current} onClick={()=>setPage(current-1)}>{t('上一页')}</button><span>{current+1} / {pages}</span><button className="btn" disabled={current+1>=pages} onClick={()=>setPage(current+1)}>{t('下一页')}</button></div>}
   </div>
   <div ref={target} className="wh-catalog-editor">{c.canManage&&editor&&<PriceEditor lines={pending.get(editor.sku)} key={editor.session} products={c.products} product={{...editor,fx,costBasis:c.costBases?.[editor.sku]}} history={c.priceHistory.filter((p:Row)=>p.sku===editor.sku)} busy={busy} mutate={mutate} close={()=>setEditor(null)}/>}{requestSku&&<PriceRequestForm key={requestSku} sku={requestSku} data={data} busy={busy} mutate={mutate} close={()=>setRequestSku('')}/>} {review&&<PriceDecision key={review.id} request={review} product={c.products.find((p:Row)=>p.sku===review.sku)} busy={busy} mutate={mutate} close={()=>setReview(null)}/>}</div>
-  {(canCreate||c.canManage)&&<div className="panel wh-catalog-panel"><div className="panel-head"><h4>{t('特批价格申请')}</h4><span className="wh-badge wait">{t('待审批')} · {c.requests.filter((r:Row)=>r.status==='pending').length}</span></div><p className="wh-copy">{t('特批价仅供指定客户、SKU、数量及期限使用，一次申请对应一张出库单。批准价格不预留库存；取消出库后需重新申请特批。')}</p><div className="table-wrap"><table><thead><tr>{['客户 / 销售','SKU / 件数','申请 / 批准单价','状态 / 有效期','依据 / 审批意见','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead><tbody>{c.requests.map((r:Row)=><tr key={r.id}><td>{r.customer_name}<small>{r.sales_name}</small></td><td><SkuLabel sku={r.sku}/><small>{fmt(r.qty)}</small></td><td>{money(r.requested_price)}<small>{r.approved_price?money(r.approved_price):'—'}</small></td><td>{t(r.used_order_id?'已用于出库申请':r.status==='approved'&&r.valid_until<today()?'报价已过期':statusNames[r.status])}<small>{r.valid_until||'—'}</small></td><td>{r.requested_reason}<small>{r.decision_reason}</small></td><td>{r.status==='pending'&&data.actor.role==='管理员'&&r.sales_user_id!==data.actor.id&&<button className="btn primary" disabled={busy} onClick={()=>select('review',r)}>{t('审批价格')}</button>}{r.status==='approved'&&!r.used_order_id&&r.valid_until>=today()&&(r.sales_user_id===data.actor.id||data.actor.role==='管理员')&&<button className="btn" disabled={busy} onClick={()=>startOrder({sku:r.sku,unitPrice:r.approved_price,qty:r.qty,customerId:r.customer_id,priceRequestId:r.id})}>{t('按特批价申请出库')}</button>}</td></tr>)}</tbody></table></div>{!c.requests.length&&<p className="wh-empty">{t('暂无特批价格申请')}</p>}</div>}
+  {(canCreate||c.canManage)&&<div className="panel wh-catalog-panel"><div className="panel-head"><h4>{t('特批价格申请')}</h4><span className="wh-badge wait">{t('待审批')} · {c.requests.filter((r:Row)=>r.status==='pending').length}</span></div><p className="wh-copy">{t('特批价仅供指定客户、SKU、数量及期限使用，一次申请对应一张出库单。批准价格不预留库存；取消出库后需重新申请特批。')}</p><div className="table-wrap"><table><thead><tr>{['客户 / 销售','SKU / 件数','申请 / 批准单价','状态 / 有效期','依据 / 审批意见','操作'].map(l=><th key={l}>{t(l)}</th>)}</tr></thead><tbody>{c.requests.map((r:Row)=><tr key={r.id}><td>{r.customer_name}<small>{r.sales_name}</small></td><td><SkuLabel sku={r.sku}/><small>{fmt(r.qty)}</small></td><td>{money(r.requested_price)}<small>{r.approved_price?money(r.approved_price):'—'}</small></td><td>{t(r.used_order_id?'已用于出库申请':r.status==='approved'&&r.valid_until<today()?'报价已过期':statusNames[r.status])}<small>{r.valid_until||'—'}</small></td><td>{r.requested_reason}<small>{r.decision_reason}</small></td><td>{r.status==='pending'&&data.actor.role==='管理员'&&r.sales_user_id!==data.actor.id&&<button className="btn primary" disabled={busy} onClick={()=>select('review',r)}>{t('审批价格')}</button>}{r.status==='approved'&&!r.used_order_id&&r.valid_until>=today()&&(r.sales_user_id===data.actor.id||data.actor.role==='管理员')&&<button className="btn" disabled={busy||!orderStockLimit(c.products.find((p:Row)=>p.sku===r.sku),r.customer_id)} onClick={()=>startOrder({sku:r.sku,unitPrice:r.approved_price,qty:r.qty,customerId:r.customer_id,priceRequestId:r.id})}>{t('按特批价申请出库')}</button>}</td></tr>)}</tbody></table></div>{!c.requests.length&&<p className="wh-empty">{t('暂无特批价格申请')}</p>}</div>}
  </section>;
 }
 const costFields=[['purchaseCost','采购成本 / 件'],['freightCost','海运费用 / 件'],['taxCost','税费 / 件'],['inboundCost','入仓费用 / 件']];
