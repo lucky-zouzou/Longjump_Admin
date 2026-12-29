@@ -33,7 +33,7 @@ export function dailyInbox(db,{batches,canRequest,at}){
    const snap=source.get(date);
    if(snap)for(const g of JSON.parse(snap.payload_json)){
     if(g.date===date)sources.set(key(date,g.site,g.channel),{fingerprint:g.sourceFingerprint,lines:g.lines?.length,
-      stale:!(now-Date.parse(snap.fetched_at)<=86400000),issue:g.issues?.[0]});
+      stale:!(now-Date.parse(g.fetchedAt||snap.fetched_at)<=86400000),issue:g.issues?.[0]});
    }
   }
   const m=sources.get(key(date,site,channel)),out={date,site,channel,fingerprint:m?.fingerprint,lines:m?.lines};
@@ -82,7 +82,7 @@ export function dailyReviewService({db,settings,iso,groupHash,actor,running,audi
   check(s.stock_source==='qianyi'&&s.import_enabled&&date>=s.start_date&&date<qianyiDate(new Date(at),site),'仅限千易接管期内已结束的发货日');
   const snap=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' AND scope=?").get(date);
   const g=snap&&JSON.parse(snap.payload_json).find(x=>x.site===site&&x.channel===channel&&x.date===date);
-  check(g?.lines&&!g.issues.length&&Date.parse(at)-Date.parse(snap.fetched_at)<=86400000,'请先重新读取当天完整源单，核对异常后再申请');
+  check(g?.lines&&!g.issues.length&&Date.parse(at)-Date.parse(g.fetchedAt||snap.fetched_at)<=86400000,'请先重新读取当天完整源单，核对异常后再申请');
   const fingerprint=groupHash(g);
   check(fingerprint===p.fingerprint,'千易源单已更新，请重新核对');
   check(!db.prepare("SELECT 1 FROM finance_period_events p WHERE month>=? AND status='closed' AND revision=(SELECT MAX(x.revision) FROM finance_period_events x WHERE x.month=p.month)").get(date.slice(0,7)),'期间已关账，须由财务沿原单办理调整或反关账');
@@ -125,7 +125,7 @@ export function dailyReviewService({db,settings,iso,groupHash,actor,running,audi
     let newId=null;
     if(p.action==='approve'){
      const {old,g,s,match,resolved,snap}=detail;
-     persistDayEvidence(db,g,snap.run_id,at);
+     persistDayEvidence(db,g,g.readRunId||snap.run_id,at);
      if(!old.reversed_at){
       db.prepare('UPDATE sales_records SET reversed_at=? WHERE import_id=? AND reversed_at IS NULL').run(at,old.id);
       db.prepare('UPDATE sales_imports SET reversed_at=?,reversed_by=?,reversal_reason=? WHERE id=? AND reversed_at IS NULL').run(at,u.id,'千易版本替代 '+id+' '+evidence,old.id);
