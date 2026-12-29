@@ -18,7 +18,7 @@ const stamp=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Sha
 export function TransportBatchHeader({batch}:{batch:Row}){
   const progress=transportBatchProgress(batch.legs);
   const review=batch.legs.some((leg:Row)=>leg.stage!=='voided'&&leg.inboundIssues?.length);
-  const tone=review||batch.exceptions?.length?'amber':progress?.complete?'green':'blue';
+  const tone=review||batch.exceptions?.length||batch.legs.some((leg:Row)=>leg.shelfRepair)?'amber':progress?.complete?'green':'blue';
   return <>
     <header>
       <div>
@@ -156,7 +156,7 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
     if(form.version!==leg.version||form.stage!==leg.stage){setError('该节点已更新，请取消后重新打开操作并核对。');return;}
     let action='advanceTransportLeg',payload:Row={legId:leg.id,version:form.version,evidenceRef:form.reference,note:form.note},success='节点已更新，请按新的下一步指引继续。';
     if(mode==='eta'){action='updateTransportLegPlan';payload={legId:leg.id,eta:form.eta,etd:form.etd,reason:form.note};success='预计到仓日期已更新。';}
-    else if(mode==='shelf'){action='confirmTransportShelf';payload={confirmationId:form.confirmationId,legItemId:form.itemId,shelvedQty:Number(form.qty),listingRef:form.reference,note:form.note};success='上架已登记，千易接管的库存按同步结果显示。';}
+    else if(mode==='shelf'){action='confirmTransportShelf';payload={confirmationId:form.confirmationId,version:form.version,legItemId:form.itemId,shelvedQty:Number(form.qty),listingRef:form.reference,note:form.note};success='上架已登记，千易接管的库存按同步结果显示。';}
     else{if(leg.stage==='booking')Object.assign(payload,{etd:form.etd,eta:form.eta});if(leg.stage==='port_arrived')Object.assign(payload,{ata:form.ata,portName:form.portName});}
     if(await act(action,payload,success,setError)){setMode('');setFeedback(success);}
   };
@@ -165,9 +165,13 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
   const readyQty=pendingItems.reduce((sum:number,item:Row)=>sum+Number(item.pending_shelf_qty),0);
   const shelfItem=pendingItems.find((i:Row)=>i.id===form.itemId);
   const receiptOwner=reviewInbound?(leg.corrections?.length?'管理员':leg.assigned_user_id?'海运负责人':'供应链'):autoReceiving?'系统自动核对':guide.owner;
+  const holdOnly=leg.stage==='shelf_pending'&&leg.pendingShelfQty===0&&leg.quarantineQty>0;
+  const canResolve=hasPermission(actor.role,'inventory.hold.resolve');
+  const canHandle=canResolve&&(leg.shelfRepair||holdOnly&&(actor.role==='管理员'||actor.role===guide.owner));
+  const statusOverride=reviewInbound?'到仓待核对':leg.shelfRepair||holdOnly?guide.label:'';
   return <section className="transport-guide" data-entity-id={leg.id} tabIndex={-1} aria-label={`目的地 ${leg.leg_no}`}>
-    <header><div><h4>{leg.leg_no}</h4><p>{leg.site} · {leg.channel} · {leg.warehouse_name}</p></div><span className={`pill ${reviewInbound?'amber':leg.stage==='on_shelf'?'green':'blue'}`}>{reviewInbound?'到仓待核对':voided?(cancellation?'已取消 · 未发货':'已关闭 · 历史到仓已另录'):partial?'部分到仓':transportSteps[guide.index]?.[1]||leg.stage}</span></header>
-    {!voided&&<ol className="transport-flow" aria-label="目的地运输流程">{transportSteps.map(([key,label],i)=><li key={key} className={i<guide.index?'done':i===guide.index?'current':''} aria-current={i===guide.index?'step':undefined}><i>{i<guide.index?'✓':i+1}</i><span>{partial&&key==='awaiting_receipt'?'分批到仓':partial&&key==='shelf_pending'&&pendingItems.length?'可先上架':label}</span></li>)}</ol>}
+    <header><div><h4>{leg.leg_no}</h4><p>{leg.site} · {leg.channel} · {leg.warehouse_name}</p></div><span className={`pill ${statusOverride?'amber':leg.stage==='on_shelf'?'green':'blue'}`}>{statusOverride||(voided?(cancellation?'已取消 · 未发货':'已关闭 · 历史到仓已另录'):partial?'部分到仓':transportSteps[guide.index]?.[1]||leg.stage)}</span></header>
+    {!voided&&<ol className="transport-flow" aria-label="目的地运输流程">{transportSteps.map(([key,label],i)=><li key={key} className={i<guide.index?'done':i===guide.index?'current':''} aria-current={i===guide.index?'step':undefined}><i>{i<guide.index?'✓':i+1}</i><span>{i===guide.index&&statusOverride?statusOverride:partial&&key==='awaiting_receipt'?'分批到仓':partial&&key==='shelf_pending'&&pendingItems.length?'可先上架':label}</span></li>)}</ol>}
     <div className="transport-facts"><span>当前处理人<strong>{receiptOwner}{partial&&pendingItems.length>0?' · 站点运营':''}</strong></span><span>开船 / 预计到仓<strong>{voided?'已停止到仓跟进':`${leg.etd||'未登记'} / ${leg.eta||'未登记'}`}</strong></span><span>已到仓 / 发运<strong>{fmt(leg.receivedQty)} / {fmt(leg.total_qty)} 件</strong></span><span>待上架 / 隔离<strong>{fmt(leg.pendingShelfQty)} / {fmt(leg.quarantineQty)} 件</strong></span></div>
     {!voided && isBestCarrier(carrier) && (leg.bestTracking||[]).map((r:Row)=><div key={r.waybill} className="transport-next"><strong>百世 · {r.waybill}</strong><p>{r.description||r.status||'等待实际节点'}{r.at?' · '+stamp(r.at)+'（北京时间）':''}</p>{r.timelineConflict&&<div className="notice warn"><strong>运输日期待核对，自动推进已暂停</strong><p>百世实际到港 {r.timelineConflict.arrival}，早于本分批登记的开船日 {r.timelineConflict.departure}。请海运负责人核对运单；如开船日期填错，在下方“调整预计到仓日期”中更正开船日并说明原因。核实后系统自动重新判断。</p></div>}{r.error&&<small>{r.error} · 上次同步 {stamp(r.updatedAt)}</small>}</div>)}
     {!voided && isBestCarrier(carrier) && <BestTracking key={leg.id} legId={leg.id} references={(leg.evidence || []).map((e:Row) => String(e.reference || ''))}/>}
@@ -177,12 +181,12 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
     {blockedItems.length>0&&<p className="notice warn">{blockedItems.map((i:Row)=>i.sku).join('、')} 的千易入库流水有变更或疑似重复签收，请核对原单后再上架。</p>}
     {canLink&&<InboundReferences leg={leg} act={act} busy={busy||Boolean(mode||receipt)}/>}
     <div className="transport-next">
-      <strong>{voided?'旧单已关闭，记录可追溯':reviewInbound?'核对入库差异':leg.stage==='on_shelf'?'流程完成':
+      <strong>{voided?'旧单已关闭，记录可追溯':reviewInbound?'核对入库差异':leg.stage==='on_shelf'&&!leg.shelfRepair?'流程完成':
         partial&&pendingItems.length?'合格品可先上架，余货继续核对':
         autoReceiving?'等待千易入库凭证':`下一步：${guide.label}`}</strong>
       <p>{reviewInbound?'请按上方提示核对原单。重复待上架件请管理员核验后更正，已上架件保留记录，不自动冲回。':autoReceiving?'系统按入库明细核对实收。百世签收仅表示交付，已关联的入库单无需补录。':guide.hint}</p>
       {partial&&pendingItems.length>0&&<p>{leg.site} · {leg.channel} 运营可按平台实际情况分次确认 {fmt(readyQty)} 件。千易接管的库存以同步结果为准。</p>}
-      {!voided&&!guide.allowed&&!canShelf&&!autoReceiving&&!reviewInbound&&leg.stage!=='on_shelf'&&<p className="transport-wait">等待 {guide.owner} 处理，当前账号可查看进展。</p>}
+      {!voided&&!guide.allowed&&!canShelf&&!canHandle&&!autoReceiving&&!reviewInbound&&leg.stage!=='on_shelf'&&<p className="transport-wait">等待 {guide.owner} 处理，当前账号可查看进展。</p>}
     </div>
     {(leg.exceptions||[]).map((issue:Row,i:number)=><div className="notice warn" key={i}><strong>{issue.type}</strong> {issue.detail}</div>)}
     {!mode&&!voided&&!receipt&&<div className="transport-actions">
@@ -193,8 +197,9 @@ export default function TransportLegCard({leg,carrier,actor,users,act,busy,onRec
       {canShelf&&pendingItems.map((item:Row)=><button key={item.id} className="btn primary" disabled={busy} onClick={()=>begin('shelf',item)}><SkuLabel sku={item.sku} preview={false}/>{item.orderRef&&` · ${item.orderRef}`} · 确认上架（待上架 {fmt(item.pending_shelf_qty)} 件）</button>)}
       {guide.allowed&&receiving&&<button className={autoReceiving||canShelf?'btn':'btn primary'} disabled={busy} onClick={onReceive}>{receiveLabel}</button>}
     </div>}
-    {!mode&&!voided&&hasPermission(actor.role,'inventory.hold.resolve')&&<>
-      {leg.shelfRepair&&<button disabled={busy} type="button" className="btn" onClick={()=>void act('resolveInventoryHold',{repairShelf:true,legId:leg.id},'已核对原凭证并恢复状态，库存未变。',setError)}>核对凭证并恢复状态</button>}
+    {!mode&&!voided&&canResolve&&<>
+      {leg.shelfRepair&&<button disabled={busy} type="button" className="btn" onClick={()=>{setError('');void act('resolveInventoryHold',{repairShelf:true,legId:leg.id},'已核对原凭证并恢复状态，库存未变。',setError);}}>核对凭证并恢复状态</button>}
+      {leg.shelfRepair&&error&&<p role="alert" className="notice error">{error}</p>}
       {(leg.items||[]).filter((i:Row)=>i.quarantine_qty>0).map((item:Row)=><TransportHold key={item.id+':'+item.quarantine_qty+':'+(item.writeoffRequest?.id||'')} item={item} actor={actor} act={act} busy={busy}/>)}
     </>}
     {mode==='cancel'&&!voided&&<TransportCancel key={`${leg.id}:${form.version}`} leg={leg} act={act} busy={busy} onClose={()=>setMode('')}/>}

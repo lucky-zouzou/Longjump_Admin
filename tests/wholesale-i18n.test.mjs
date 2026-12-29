@@ -83,6 +83,16 @@ test("询盘入口独立读取，不轮询批发全量，打开原单时复核�
  assert.equal(moves.length,2,"切换账号前发起的原单读取不能触发新账号跳转");
  assert.match(render({role:"管理员"},"orders"),/正在读取批发订单/);
  assert.equal(timers.at(-1),true);assert.equal(requests.length,5);
+ for(const actor of [{role:"销售"},{role:"销售",site:"马来西亚"},{role:"运营",site:"印尼"}]){
+   const html=render(actor,"field");
+   assert.doesNotMatch(html,/外勤与贡献/);
+   assert.match(html,/当前账号没有执行此操作的权限/);
+   assert.equal(timers.at(-1),false);
+ }
+ for(const actor of [{role:"管理员"},{role:"供应链"},{role:"财务"},current]){
+   assert.match(render(actor,"leads"),/外勤与贡献/);
+ }
+ assert.equal(requests.length,5,"未授权外勤旧链接不读取批发台账或外勤记录");
 });
 test("网站询盘按负责人和角色打开对应操作，分销申请沿用独立入口",()=>{
  const locale=compileComponent("../app/wholesale-language.tsx");

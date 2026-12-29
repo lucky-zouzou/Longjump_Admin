@@ -21,8 +21,13 @@ function useTr(){const {language}=useWholesaleLanguage();return (z:string,i:stri
 const fd=(f:HTMLFormElement)=>Object.fromEntries(new FormData(f).entries());
 function Input({name,label,type='text',required=true,...rest}:Row){return <label>{label}<input name={name} type={type} required={required} {...rest}/></label>;}
 function Select({name,label,options,required=true,...rest}:Row){return <label>{label}<select name={name} required={required} {...rest}><option value="">—</option>{options.map((x:Row)=><option key={x.value} value={x.value}>{x.label}</option>)}</select></label>;}
-export default function PeopleWorkplace({view,section='',onSectionChange,requestId='',navigationViews=[],onAccessChange}:{onAccessChange?:(access:Row)=>void;navigationViews?:string[];requestId?:string;view:'attendance'|'finance';section?:string;onSectionChange?:(section:string)=>void}){
- const {language}=useWholesaleLanguage(),tr=useTr(),[month,setMonth]=useState(new Date().toISOString().slice(0,7)),[data,setData]=useState<Row|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),sequence=useRef(0),[page,setPage]=useState(1);
+export default function PeopleWorkplace({view,initialMonth='',section='',onSectionChange,requestId='',navigationViews=[],onAccessChange}:{initialMonth?:string;onAccessChange?:(access:Row)=>void;navigationViews?:string[];requestId?:string;view:'attendance'|'finance';section?:string;onSectionChange?:(section:string)=>void}){
+ const {language}=useWholesaleLanguage(),tr=useTr(),[month,setMonth]=useState(()=>{
+   if(view!=='finance')return new Date().toISOString().slice(0,7);
+   // Keep the same business month as the sales dashboard and FinanceHub.
+   const current=new Date(Date.now()+8*3600000).toISOString().slice(0,7);
+   return /^20\d{2}-(0[1-9]|1[0-2])$/.test(initialMonth)&&initialMonth<=current?initialMonth:current;
+ }),[data,setData]=useState<Row|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),sequence=useRef(0),[page,setPage]=useState(1);
  const leavePage=useDirtyGuard(false);
  const scope=workplaceScope(view,section),personal=scope==='mine',title=view==='attendance'?(section==='leave'?tr('请假申请','Ajukan izin'):personal?tr('每日打卡','Absensi harian'):tr('出勤记录与审批','Catatan & persetujuan kehadiran')):section==='advertising'?tr('广告申请','Permohonan iklan'):section==='advertising-trend'?tr('广告趋势分析','Tren biaya iklan'):section==='advertising-approvals'?tr('广告审批','Persetujuan iklan'):tr('费用与付款','Biaya & pembayaran');
  const load=useCallback(async()=>{const seq=++sequence.current,r=await fetch(`/api/workplace?view=${view}&month=${month}&scope=${scope}&page=${page}&category=${view==='finance'?(section.startsWith('advertising')?'advertising':'expenses'):''}`,{cache:'no-store'}),j=await r.json();if(!r.ok)throw Error(j.error);if(seq===sequence.current)setData(j);},[view,month,scope,page,section]);

@@ -11,7 +11,7 @@ import "./field-kpi.css";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row=Record<string,any>;
 type Section="daily"|"contact"|"lead"|"payment";
-type Props={month:string;setMonth:(month:string)=>void;openField:()=>void};
+type Props={initialSalesUserId?:string;month:string;setMonth:(month:string)=>void;openField:()=>void};
 const endpoint="/api/field-sales/kpi";
 const currentMonth=()=>new Date(Date.now()+7*3600000).toISOString().slice(0,7);
 async function request(url:string,options:RequestInit={}){
@@ -21,7 +21,7 @@ async function request(url:string,options:RequestInit={}){
   return row;
 }
 
-export default function FieldKpi({month,setMonth,openField}:Props){
+export default function FieldKpi({initialSalesUserId="",month,setMonth,openField}:Props){
   const {language,stamp}=useWholesaleLanguage();
   const tr=(zh:string,id:string)=>language==="id"?id:zh;
   const [data,setData]=useState<Row|null>(null),[busy,setBusy]=useState(false);
@@ -45,9 +45,18 @@ export default function FieldKpi({month,setMonth,openField}:Props){
   },[load]);
   useEffect(()=>{
     let active=true;
-    void load("").then(fresh=>{if(active)setData(fresh);}).catch(e=>{if(active)setError(e.message);});
+    void load(initialSalesUserId).then(fresh=>{
+      if(!active)return;
+      setData(fresh);
+      if(initialSalesUserId&&!fresh.closed){
+        const actionable=(row:Row)=>row.review===(fresh.admin?"pending":"rejected");
+        if(fresh.days.some(actionable))setSection("daily");
+        else if(fresh.leads.some(actionable))setSection("lead");
+        else if(fresh.stores.some((store:Row)=>store.periods.some(actionable)))setSection("payment");
+      }
+    }).catch(e=>{if(active)setError(e.message);});
     return ()=>{active=false;};
-  },[load]);
+  },[load,initialSalesUserId]);
 
   async function save(payload:Row){
     if(!data||loading.current)return false;
@@ -57,12 +66,14 @@ export default function FieldKpi({month,setMonth,openField}:Props){
     if(retry.current?.body!==body)retry.current={body,operationId:crypto.randomUUID()};
     let written=false;
     try{
-      await request(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
+      const response=await request(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({...entry,operationId:retry.current.operationId})});
       written=true;
+      if(!response.unchanged)window.dispatchEvent(new Event("workflow-tasks-changed"));
       setData(await load(data.salesUserId));setDirty(false);
       retry.current=null;
-      setNotice(tr("已保存，绩效已更新","Tersimpan, KPI diperbarui"));
+      setNotice(response.unchanged?tr("内容未变，保留原提交时间和审核状态。","Data tidak berubah. Waktu kirim dan status verifikasi tetap sama."):
+        tr("已保存，绩效已更新","Tersimpan, KPI diperbarui"));
       return true;
     }catch(e){
       setError(written?tr("记录已保存，回读失败，请刷新核对。","Tersimpan. Muat ulang untuk memeriksa data."):

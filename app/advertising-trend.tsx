@@ -19,7 +19,12 @@ export default function AdvertisingTrend(props:Props){
 function AdvertisingTrendView({actor,month,refreshToken}:Props){
  const [filters,setFilters]=useState({site:actor.site||'印尼',channel:actor.channel||'TikTok',month:month||'',from:'',to:''});
  const [report,setReport]=useState<Row|null>(null),[loading,setLoading]=useState(true),[error,setError]=useState(''),[retry,setRetry]=useState(0),[currency,setCurrency]=useState(''),[page,setPage]=useState(0),[pickedDay,setPickedDay]=useState('');
- useEffect(()=>{setFilters(f=>({...f,month:month||'',from:'',to:''}));},[month]);
+ // Initial filters already contain the selected month. Preserve their identity
+ // so mounting the page cannot cancel and reissue the same trend request.
+ useEffect(()=>{
+  const next=month||'';
+  setFilters(f=>f.month===next&&!f.from&&!f.to?f:{...f,month:next,from:'',to:''});
+ },[month]);
  useEffect(()=>{
   const controller=new AbortController();setLoading(true);setError('');setReport(null);setPage(0);setPickedDay('');
   fetch(`/api/advertising-trend?${new URLSearchParams(filters)}`,{signal:controller.signal,cache:'no-store'}).then(async response=>{const body=await response.json();if(!response.ok)throw Error(body.error||'趋势读取失败');return body;}).then(body=>{if(!controller.signal.aborted)setReport(body);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});

@@ -9,6 +9,7 @@ import {OrderStockLine,orderStockLimit} from "./wholesale-order-stock";
 import "./wholesale-workflow.css";
 import SkuLabel from './sku-label';
 
+import {wholesaleWorkspaceViews} from "../lib/workspace-navigation.mjs";
 import {validOrderDraft} from "../lib/workspace-model.mjs";
 import {useVisibleRefresh,useDirtyGuard,useLocalDraft} from "./workspace-hooks";
 import WholesaleCatalog from "./wholesale-catalog";
@@ -97,7 +98,10 @@ export default function Wholesale(props:WholesaleProps){
 function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:WholesaleProps){
   const {t,language,fmt,money,stamp}=useWholesaleLanguage();
   const leadView=route.view==="leads";
-  const independent=leadView||route.view==='kpi'||route.view==='xendit'||route.view==='biteship';
+  const views=wholesaleWorkspaceViews(workspaceActor);
+  const hasView=(target:string)=>views.some(([id])=>id===target);
+  const blockedField=route.view==="field"&&!hasView("field");
+  const independent=blockedField||leadView||route.view==='kpi'||route.view==='xendit'||route.view==='biteship';
   const leave=useDirtyGuard(false);
   const surface=useRef<HTMLDivElement>(null);
   useEffect(()=>{surface.current?.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>("input,select,textarea").forEach(field=>field.setCustomValidity(""));},[language]);
@@ -170,32 +174,22 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     }finally{setBusy(false);}
   };
   const actor=independent?workspaceActor:data?.actor||workspaceActor;
-  const canSeeLeads=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼")||actor.role==="运营"&&actor.site==="印尼";
-  const kpi=workspaceActor.role==='管理员'||(workspaceActor.role==='销售'&&workspaceActor.site==='印尼');
-  const chat=actor.role==="管理员"||actor.role==="销售"&&(!actor.site||actor.site==="印尼");
-  const pay=canSeeLeads||actor.role==="财务"&&actor.financeMode!=="scoped";
-  const ship=pay||actor.role==="供应链"||actor.role==="海运"&&actor.executionCapabilities?.includes("dispatch");
   const issueCount=independent?undefined:data?.checks.issues.length;
   const tabs=<div className="wh-tabs" role="tablist" aria-label={t("线下批发视图")}>
-    {[
-      ["catalog","库存与批发报价"],
-      ...(kpi?[["kpi","销售绩效 KPI"]]:[]),
-      ...(canSeeLeads?[["leads","网站询盘"]]:[]),
-      ...(chat?[["whatsapp","WhatsApp"]]:[]),
-      ...(pay?[["xendit","在线收款"]]:[]),
-      ...(ship?[["biteship","物流与取件"]]:[]),
-      ...(["管理员","财务","供应链","销售"].includes(actor.role)?[["field","外勤与贡献"]]:[]),
-      ["orders","全部订单"],["completed","完成订单"],["customers","客户档案"],
-      ["dashboard","月度销售看板"],["finance","财务月度对账"],
-      ["checks",t("业务检查")+(issueCount?" · "+issueCount:"")],
-    ].map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""}
-      onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");updateSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}</button>)}
+    {views.map(([id,label])=><button role="tab" aria-selected={view===id} key={id} className={view===id?"active":""}
+      onClick={()=>{if(!leave())return;setView(id);setReceiptOrderId("");updateSelected("");setCreate(false);setOrderFeedback(null);setNotice("");}}>{t(label)}{id==="checks"&&issueCount?" · "+issueCount:""}</button>)}
   </div>;
+  if(blockedField){
+    return <div className="wholesale" lang={language==="id"?"id":"zh-CN"}>
+      <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
+      <p role="alert">{t("当前账号没有执行此操作的权限")}</p>
+    </div>;
+  }
   if(route.view==="kpi"){
     return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
       <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
       <Suspense fallback={<p role="status">{t("正在读取销售绩效…")}</p>}>
-        {kpi?<FieldKpi key={month} month={month} setMonth={setMonth} openField={()=>setView("field")}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
+        {hasView("kpi")?<FieldKpi key={JSON.stringify([month,route.entity])} initialSalesUserId={route.entity||""} month={month} setMonth={setMonth} openField={()=>setView("field")}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
       </Suspense>
     </div>;
   }
@@ -203,7 +197,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"}>
       <div className="wh-language-row"><WholesaleLanguageSwitch/></div>{tabs}
       <Suspense fallback={<p role="status">{t("正在读取批发订单…")}</p>}>
-        {route.view==="xendit"&&pay?<Xendit key={route.entity||'all'} orderId={route.entity||undefined}/>:route.view==="biteship"&&ship?<Biteship key={route.entity||'all'} month={month} orderId={route.entity||undefined}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
+        {route.view==="xendit"&&hasView("xendit")?<Xendit key={route.entity||'all'} orderId={route.entity||undefined}/>:route.view==="biteship"&&hasView("biteship")?<Biteship key={route.entity||'all'} month={month} orderId={route.entity||undefined}/>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
       </Suspense>
     </div>;
   }
@@ -222,7 +216,7 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     };
     return <div className="wholesale" ref={surface} lang={language==="id"?"id":"zh-CN"} onInvalid={validate} onInput={clearValidation}>
       {tabs}
-      {canSeeLeads?<WebsiteLeads initialId={route.entity||''} actor={workspaceActor} onOrder={lead=>openOrder("",lead)} onOpenOrder={id=>openOrder(id)}/>:
+      {hasView("leads")?<WebsiteLeads initialId={route.entity||''} actor={workspaceActor} onOrder={lead=>openOrder("",lead)} onOpenOrder={id=>openOrder(id)}/>:
         <p role="alert">{t("当前账号没有执行此操作的权限")}</p>}
     </div>;
   }
@@ -242,8 +236,8 @@ function WholesaleWorkspace({actor:workspaceActor,onChanged,route,navigate}:Whol
     <div className="wh-metrics">{cards.map(([label,value])=><article key={label}><span>{t(label)}</span><strong>{value}</strong>
       {label==="本月交付件数"&&<small>{t("仓库 {0} 件 · 直转 {1} 件",[fmt(d.warehouseQty),fmt(d.transferQty)])}</small>}</article>)}</div>
     </>}
-    {view==="field"&&<FieldSales month={month}/> }
-    {view==="whatsapp"&&!create&&(chat?<Suspense fallback={<p role="status">{t("正在读取批发订单…")}</p>}>
+    {view==="field"&&hasView("field")&&<FieldSales month={month}/> }
+    {view==="whatsapp"&&!create&&(hasView("whatsapp")?<Suspense fallback={<p role="status">{t("正在读取批发订单…")}</p>}>
       <WhatsAppSales data={data} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true)}}/>
     </Suspense>:<p role="alert">{t("当前账号没有执行此操作的权限")}</p>)}
     {view==="catalog"&&!create&&<WholesaleCatalog key={selected} initialSku={selected} data={data} busy={busy} mutate={mutate} startOrder={seed=>{if(!leave())return;setCatalogSeed(seed);setSelected("");setCreate(true);}}/>}

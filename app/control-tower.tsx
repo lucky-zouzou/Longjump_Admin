@@ -122,7 +122,7 @@ type Identity = { loginVisit:string; userId:string; displayName:string; email:st
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Row = Record<string,any>;
 type Snapshot = {
-  module?:string; tasksDeferred?:boolean; productionTracking:Row[]; generatedAt:string; actor:Row; currentMonth:string; metrics:Row; inventory:Row[]; movements:Row[]; sales:Row[]; imports:Row[];
+  module?:string; menuAccess?:{canViewPilot:boolean;canViewCostEvidence:boolean}; tasksDeferred?:boolean; productionTracking:Row[]; generatedAt:string; actor:Row; currentMonth:string; metrics:Row; inventory:Row[]; movements:Row[]; sales:Row[]; imports:Row[];
   supplyPolicies:Row[]; forecastHistory:Row[]; planChanges:Row[]; receipts:Row[]; submissions:Row[]; approvals:Row[]; batches:Row[]; skuSettings:Row[]; audit:Row[];
   users:ManagedUser[]; suggestions:Row[]; monthlyStatus:Row[]; issues:Row[]; newProductProjects:Row[];
   salesScopeStatus:Row[]; salesTopSkus:Row[]; purchaseOrders:Row[]; productionOrders:Row[];
@@ -341,16 +341,18 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
   const roleNav=navigationForActor(actor);
   const tab=roleNav.includes(selectedTab)?selectedTab:roleNav[0];
   const workSection=workplaceSection(actor,tab,route.view||"");
-  const areas=workspaceNavigation(actor,data.myTasks||[],workplaceAccess?.scope===actorScope(actor)?workplaceAccess.access:{});
+  const areas=workspaceNavigation(actor,data.myTasks||[],{...(workplaceAccess?.scope===actorScope(actor)?workplaceAccess.access:{}),...data.menuAccess});
   const {area:activeArea,entry:activeEntry}=resolveWorkspace(areas,actor,{page:tab,view:route.view});
-  const searchResults=searchWorkspaceEntries(areas,navQuery) as Array<(typeof areas)[number]['entries'][number]&{areaLabel:string}>;
+  const searchResults=searchWorkspaceEntries(areas,navQuery,actor,(key:string)=>translateWholesale("id",key)) as Array<(typeof areas)[number]['entries'][number]&{areaLabel:string}>;
   const areaCounts=workspaceTaskCounts(areas,actor,data.myTasks||[]);
   const taskBadge=(areaId:string)=>areaCounts[areaId]>0?<span className="nav-task-count" aria-label={`${areaCounts[areaId]}项待办`}>{areaCounts[areaId]>99?"99+":areaCounts[areaId]}</span>:null;
   const shellT=(key:string)=>translateWholesale(["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab)?wholesaleLocale.language:"zh",key);
   const useId=wholesaleLocale.language==="id"&&["wholesale","distribution","domestic-distribution","marketing-samples"].includes(tab);
   const focusLabel=useId?(focused?"Tampilkan navigasi":"Sembunyikan navigasi"):(focused?"显示侧栏":"收起侧栏");
   const densityLabel=useId?(compact?"Tabel standar":"Tabel ringkas"):(compact?"恢复标准行距":"紧凑表格");
-  const currentTitle=activeEntry?.label||navItems.find(([key])=>key===tab)?.[1]||"工作台";
+  const pilotUnavailable=tab==='agent-pilot'&&data.menuAccess?.canViewPilot===false;
+  const evidenceUnavailable=tab==='cost-profit'&&route.view==='evidence'&&data.menuAccess?.canViewCostEvidence===false;
+  const currentTitle=pilotUnavailable?'经营巡检':evidenceUnavailable?'成本与结算':activeEntry?.label||navItems.find(([key])=>key===tab)?.[1]||"工作台";
   const mobileAreas=mobileWorkspaces(areas,actor.role,activeArea?.id);
   const openArea=(area:typeof activeArea)=>{const target=area.id===activeArea?.id&&activeEntry?activeEntry:area.entries[0];return setTab(target.page,{view:target.view});};
   const wake= wakeQuestion(navQuery);
@@ -408,12 +410,14 @@ function ControlTowerWorkspace({ identity }: { identity:Identity }) {
         {tab==="distribution" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><Distribution route={route} navigate={navigate} onChanged={()=>refresh(true)}/></WholesaleLanguageContext.Provider>}
         {tab==="wholesale" && <WholesaleLanguageContext.Provider value={wholesaleLocale}><Wholesale actor={actor} onChanged={()=>refresh(true)} route={route} navigate={navigate}/></WholesaleLanguageContext.Provider>}
         {tab==="connections" && <Connections key={JSON.stringify([route.view,route.search,route.entity])} initialBatchId={route.entity} stockSite={route.view==='stock'?route.search:''}/>}
-        {tab==="agent-pilot" && <AgentPilot initialId={route.entity}/>}
+        {pilotUnavailable&&<div className="panel"><h3>当前账号未关联巡检店铺</h3><p>请管理员在经营巡检中核对试点店铺和负责人。</p><button className="btn" onClick={()=>setTab(roleNav.includes('overview')?'overview':'creators')}>返回工作区</button></div>}
+        {tab==="agent-pilot" && !pilotUnavailable && <AgentPilot initialId={route.entity}/>}
         {tab==="reviews" && <BusinessReviews initialView={route.view} initialDate={route.entity}/>}
-        {["attendance","finance-workbench"].includes(tab) && <WholesaleLanguageContext.Provider value={wholesaleLocale}><PeopleWorkplace onAccessChange={access=>setWorkplaceAccess(old=>old?.scope===actorScope(actor)&&JSON.stringify(old.access)===JSON.stringify(access)?old:{scope:actorScope(actor),access})} navigationViews={areas.flatMap(area=>area.entries).filter(entry=>entry.page===tab).map(entry=>entry.view)} key={tab} requestId={route.entity} section={workSection} onSectionChange={section=>setTab(tab,{view:section})} view={tab==="attendance"?"attendance":"finance"}/></WholesaleLanguageContext.Provider>}
+        {["attendance","finance-workbench"].includes(tab) && <WholesaleLanguageContext.Provider value={wholesaleLocale}><PeopleWorkplace onAccessChange={access=>setWorkplaceAccess(old=>old?.scope===actorScope(actor)&&JSON.stringify(old.access)===JSON.stringify(access)?old:{scope:actorScope(actor),access})} navigationViews={areas.flatMap(area=>area.entries).filter(entry=>entry.page===tab).map(entry=>entry.view)} key={JSON.stringify([tab,route.month])} initialMonth={route.month} requestId={route.entity} section={workSection} onSectionChange={section=>setTab(tab,{view:section})} view={tab==="attendance"?"attendance":"finance"}/></WholesaleLanguageContext.Provider>}
         {tab==="content-center" && <ContentCenter key={route.entity} initialId={route.entity} tasks={data.myTasks.filter(t=>t.tab===tab)}/>}
         {tab==="creators" && <CreatorWorkspace key={route.entity} initialId={route.entity}/>}
-        {tab==="cost-profit" && <CostProfit navigationManaged key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
+        {evidenceUnavailable&&<div className="panel"><h3>当前账号未开通成本账册</h3><p>如需查看批次成本或结算凭据，请联系管理员核对账册授权。</p><button className="btn" onClick={()=>setTab('cost-profit',{view:actor.role==='供应链'?'information':'products'})}>{actor.role==='供应链'?'查看商品资料':'查看商品成本'}</button></div>}
+        {tab==="cost-profit" && !evidenceUnavailable && <CostProfit navigationManaged key={route.view+route.entity+route.month} role={actor.role} initialView={route.view} initialSku={route.entity} initialMonth={route.month}/>}
         {tab==="operating-finance" && <OperatingFinance initialMonth={route.month}/>}
         {tab==="finance-sales" && <FinanceSalesDashboard key={JSON.stringify([route.month,route.entity])} initialReviewId={route.entity} initialMonth={route.month} onMonthChange={month=>setTab("finance-sales",{month})}/>}
         {tab==="sales-targets" && <SalesTargets key={route.month} initialMonth={route.month} personal={route.view==='compass'} onNavigate={(page,view,month)=>setTab(page,{view,month})}/>}

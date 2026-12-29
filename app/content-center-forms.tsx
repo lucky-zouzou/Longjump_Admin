@@ -49,10 +49,16 @@ function fields(input:Row,d:Row):Field[]{
     f('views','播放量','number',true),f('retention','前 3 秒留存率（%）','percent',true),f('clicks','商品点击数','number',true),f('cartAdds','加购次数','number',true),f('orders','视频归属订单数','number',true),
     f('gmv','视频归属 GMV（未知留空）','number',true),select('currency','GMV 原币种', ['IDR','MYR','THB','VND','PHP','CNY','USD']),
     f('evidence','数据出处或凭据'),f('note','统计口径、修订或缺失原因','textarea')];
-  case 'review':return [select('decision','复盘决定',['复拍','跨站测试','暂缓']),f('finding','观察到的实际表现','textarea'),f('hypothesis','可能原因','textarea'),f('change','下一次具体改什么／暂缓原因','textarea'),
-    select('site','执行站点',(manager||d.actor.role==='拍摄剪辑'?d.sites:sites).filter((site:string)=>input.decision!=='跨站测试'||site!==post?.site)),
-    select('ownerId','负责运营',d.people.filter((u:Row)=>u.sites.includes(input.site)).map((u:Row)=>[u.id,u.name+' · '+u.role])),f('due','验证／跟进日期','date'),
+  case 'review':{
+    const targets:string[]=manager||d.actor.role==='拍摄剪辑'?d.sites:sites;
+    const owners=new Map<string,string>();
+    for(const u of d.people)if((u.reviewSites??u.sites).includes(input.site))owners.set(u.id,u.name+' · '+u.role);
+    const crossSites=targets.filter(site=>site!==post?.site&&(s?.source!=='creator'||s.allowedSites.includes(site)));
+    return [select('decision','复盘决定',crossSites.length?['复拍','跨站测试','暂缓']:['复拍','暂缓']),f('finding','观察到的实际表现','textarea'),f('hypothesis','可能原因','textarea'),f('change','下一次具体改什么／暂缓原因','textarea'),
+    select('site','执行站点',input.decision==='跨站测试'?crossSites:targets),
+    select('ownerId','负责运营',[...owners]),f('due','验证／跟进日期','date'),
     ...(input.decision==='复拍'?[select('scene','复拍场景',scenes)]:input.decision==='跨站测试'?claimFields:[])];
+  }
   default:return [];
  }
 }

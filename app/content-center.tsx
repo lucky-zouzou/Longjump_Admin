@@ -13,7 +13,7 @@ import {ContentMaterials} from './content-materials';
 import './content-center.css';
 
 const tabs=['需求与排期','','','效果复盘','复拍与跨站测试','素材收发','数据罗盘'];
-const tabOrder=[0,5,3,6];
+const tabOrder=[0,5,3,4,6];
 const stamp=(s:string)=>new Date(s).toLocaleString('zh-CN',{hour12:false});
 const inputTime=()=>{const n=new Date();return new Date(n.getTime()-n.getTimezoneOffset()*60000).toISOString().slice(0,16);};
 function Link({href,children}:{href?:string;children:React.ReactNode}){return href&&/^https:\/\//.test(href)?<a href={href} target="_blank" rel="noreferrer">{children} ↗</a>:null;}
@@ -65,7 +65,12 @@ export default function ContentCenter({initialId='',tasks=[]}:{initialId?:string
      const upload=reference?new FormData():null;
      if(upload&&reference){upload.set('payload',JSON.stringify(value));upload.set('reference',reference);}
      await parseWorkspaceResponse(await fetch('/api/content-center',{method:'POST',headers:upload?undefined:{'Content-Type':'application/json'},body:upload||JSON.stringify(value)}));
-     setForm(null);setNotice('已保存');await refresh();window.dispatchEvent(new Event('workflow-tasks-changed'));
+     setForm(null);
+     if(value.action==='review'){
+       setTab(4);setSite(value.site);setFilter('');setSource('');setFocus('');
+       setNotice(value.decision==='复拍'?'已保存复盘决定，复拍需求待排期。':value.decision==='跨站测试'?'已保存复盘决定，目标站点可在效果复盘中登记发布。':'已记录暂缓原因和跟进日期。');
+     }else setNotice('已保存');
+     await refresh();window.dispatchEvent(new Event('workflow-tasks-changed'));
    }catch(e){setError(e instanceof Error?e.message:'保存失败');}finally{setBusy(false);}
  }
  if(!snapshot)return <section className="cc"><h2>TikTok 内容中心</h2><p>{error||'正在读取内容中心…'}</p>{error&&<button className="btn" onClick={()=>void refresh()}>重新加载</button>}</section>;
@@ -90,7 +95,7 @@ export default function ContentCenter({initialId='',tasks=[]}:{initialId?:string
   const product=skuByCode.get(s.sku),accepted=new Set(versions.filter(v=>v.script_id===s.id&&v.status==='已验收').map(v=>v.original_no)).size;
   const tags=(text:string)=>text?text.split(/[、，,\n]+/).map(t=>t.trim()).filter(Boolean).map((t,i)=><span className="cc-task-tag" key={i}>{t}</span>):'未指定';
   return <article className="cc-card cc-task" key={s.id} tabIndex={-1} data-entity-id={s.id}><header className="cc-row"><h4>{s.title}</h4><b className="cc-task-state">{s.status}</b></header>
-   <dl><div><dt>拍摄至交付</dt><dd>{s.shoot_date?s.shoot_date+' 至 '+s.delivery_date:'待排期'}</dd></div><div><dt>站点</dt><dd>{s.site}</dd></div>
+   <dl>{s.source==='studio'&&<div><dt>拍摄至交付</dt><dd>{s.shoot_date?s.shoot_date+' 至 '+s.delivery_date:'待排期'}</dd></div>}<div><dt>站点</dt><dd>{s.site}</dd></div>
    <div><dt>商品编码</dt><dd><SkuLabel sku={s.sku}/></dd></div><div><dt>商品名称 / 类型</dt><dd>{[product?.name,product?.product_type].filter(Boolean).join(' · ')||'待补充'}</dd></div>
    <div><dt>视频类型</dt><dd>{sourceLabels[s.source]}</dd></div><div><dt>拍摄场景</dt><dd>{s.scene}</dd></div>
    {s.source==='studio'&&<><div><dt>拍摄颜色</dt><dd>{tags(s.colors)}</dd></div><div><dt>原创需求</dt><dd>{s.original_count} 条 · 已验收 {accepted} 条</dd></div>
@@ -137,6 +142,7 @@ export default function ContentCenter({initialId='',tasks=[]}:{initialId?:string
     {analysis&&<>{metricsFor(p,s)}{typical&&<small>{typical}</small>}</>}
     <div className="cc-actions">{!p.published_at&&own&&(manager||actor.id===p.owner_id)&&<button className="btn" onClick={()=>open('publish',{postId:p.id,version:p.version,publishedAt:inputTime(),context:s.title+' · @'+p.account})}>登记已发布视频</button>}
      {p.published_at&&own&&<button className="btn" onClick={()=>open('observe',{postId:p.id,version:p.version,days:'1',currency:(SITE_CURRENCIES as Row)[p.site],observedAt:inputTime(),context:s.title+' · @'+p.account})}>记录数据</button>}
+     {p.published_at&&(camera||own)&&<button className="btn" onClick={()=>open('review',{postId:p.id,scene:'公司静拍',traffic:'自然',context:s.title+' · '+p.site+' · @'+p.account})}>复盘决定</button>}
 </div>
    </article>;
  }
@@ -164,6 +170,7 @@ export default function ContentCenter({initialId='',tasks=[]}:{initialId?:string
    {reviews.filter(r=>(!site||r.site===site)&&find(sFor(posts.find(p=>p.id===r.post_id)!))).map(r=>{const original=posts.find(p=>p.id===r.post_id)!,next=posts.filter(p=>p.id===r.next_post_id||sFor(p).id===r.next_script_id),shot=byScript.get(r.next_script_id);
     return <article className="cc-card" key={r.id}><div className="cc-tagline"><span>{r.decision}</span><span>{r.site} · {name(r.owner_id)} · {r.due}</span></div><h4>{sFor(original).title}</h4>
      <p>观察 · {r.finding}</p><p>假设 · {r.hypothesis}</p><p>下一步 · {r.change_note}</p><Link href={original.url}>来源视频</Link>
-     {shot&&<small>复拍需求 · {shot.title} · {shot.status}</small>}{next.map(p=><div className="cc-version" key={p.id}><strong>验证进度 · {p.published_at?'已发布':'待发布'}</strong> <Link href={p.url}>验证视频</Link>{p.published_at&&metricsFor(p,sFor(p))}</div>)}</article>;})}</>}
+     {shot&&<div className="cc-actions"><small>复拍需求 · {shot.title} · {shot.status}</small>
+       <button className="btn" onClick={()=>{setFocus(shot.id);setWeek('');setFilter('');setSource('');setSite('');go(0);}}>查看复拍需求</button></div>}{next.map(p=><div className="cc-version" key={p.id}><strong>验证进度 · {p.published_at?'已发布':'待发布'}</strong> <Link href={p.url}>验证视频</Link>{p.published_at&&metricsFor(p,sFor(p))}</div>)}</article>;})}</>}
   </fieldset></section>;
 }
