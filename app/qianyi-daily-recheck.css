@@ -1,0 +1,21 @@
+.qy-recheck {
+  margin-top: 18px;
+  padding: 16px;
+  background: #f6faf8;
+  border: 1px solid #d8e8e1;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.qy-recheck-head, .qy-recheck-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.qy-recheck-head { justify-content: space-between; }
+.qy-recheck p { margin: 8px 0 0; color: #4f686a; line-height: 1.65; }
+.qy-recheck strong { color: #23574e; }
+.qy-recheck .qy-state { margin-inline-start: 6px; }
+.qy-recheck details { margin-top: 10px; }
+.qy-recheck ul { max-height: 15rem; overflow: auto; margin: 8px 0 0; padding: 0; list-style: none; }
+.qy-recheck li { padding: 8px 0; border-top: 1px solid #dfebe6; overflow-wrap: anywhere; }

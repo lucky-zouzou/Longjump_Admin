@@ -7,7 +7,10 @@ type Batch={business_date:string;site:string;channel:string;status:string;issue:
 type Candidate={date:string;site:string;channel:string;fingerprint:string;next:string;requestId?:string;lines:number;reason?:string};
 type Proposal=Candidate&{token:string;difference:Diff};
 type Review=Batch&{id:string;blocker?:string;applicant:string;evidence:string;difference:Diff;decision?:string;new_id?:string};
-type Model={admin?:boolean;configured?:boolean;canRequest?:boolean;canReview?:boolean;batches?:Batch[];dailyReplacements?:Review[];reviewCandidates?:Candidate[];shops?:Shop[];running?:boolean};
+type DailyRecheck={at:string;dates:string[];checked:number;linked:number;remaining:number;errors:number;
+ details:{date:string;site:string;channel:string;linked:boolean;reason:string}[]};
+type Model={admin?:boolean;configured?:boolean;canRequest?:boolean;canReview?:boolean;batches?:Batch[];dailyReplacements?:Review[];reviewCandidates?:Candidate[];shops?:Shop[];running?:boolean;
+ settings?:{sync_enabled?:boolean|number;import_enabled?:boolean|number;stock_source?:string}|null;dailyRecheck?:DailyRecheck|null};
 type Act=(p:Record<string,unknown>)=>Promise<boolean>;
 function Comparison({diff,shops}:{diff:Diff;shops:Shop[]}){
  return <><p>{diff.reversed?'已冲销':'上版'} {diff.oldQty} 件 → 新版 {diff.newQty} 件 · 原单 {diff.oldId}</p>
@@ -23,14 +26,38 @@ function locate(el:HTMLElement|null){
  el.scrollIntoView({block:'center'});el.focus({preventScroll:true});
 }
 type Props={data:Model;busy:boolean;act:Act;manage:boolean;initialReviewId?:string;initialBatchId?:string};
+function DailyRecheckPanel({data,busy,act,reviewCount,showReviews}:Pick<Props,'data'|'busy'|'act'>&{reviewCount:number;showReviews:()=>void}){
+ const {settings,dailyRecheck:result}=data;
+ const blocked=!data.configured?'请先配置千易接口。':!settings?.import_enabled?'需先在「自动同步设置」开启日报接管。':
+  settings.stock_source!=='qianyi'?'仅在千易为实物库存来源时可用。':'';
+ const scheduled=!blocked&&!!settings?.sync_enabled;
+ const outstanding=result?.details.filter(d=>!d.linked)||[];
+ return <section className="qy-recheck" aria-label="自动核对千易日报">
+  <div className="qy-recheck-head">
+   <div><strong>自动核对千易日报</strong> <span className={'qy-state '+(scheduled?'ready':'')}>{scheduled?'每 6 小时':'定时核对未开启'}</span></div>
+   <div className="qy-recheck-buttons">
+    {reviewCount>0&&<button type="button" className="btn" onClick={showReviews}>查看当前待核 · {reviewCount} 组</button>}
+    <button type="button" className="btn primary" disabled={busy||!!blocked||!reviewCount} onClick={()=>void act({action:'recheckDaily'})}>重读并核对待核日报</button>
+   </div>
+  </div>
+  <p>每轮从近 90 天的待核日报中选取最多 7 个发货日，不受页面筛选影响。只关联完全一致的原单，不改销量和库存。有差异的留待核对。</p>
+  {blocked?<p>{blocked}</p>:data.running?<p role="status">千易后台任务运行中，完成后自动刷新。</p>:!reviewCount&&<p>当前没有待核日报。</p>}
+  {result&&<><p role="status">上次核对 · <time dateTime={result.at}>{new Date(result.at).toLocaleString('zh-CN',{hour12:false})}</time> · {result.dates.length} 个发货日 · 核对 {result.checked} 组 · <strong>自动关联 {result.linked} 组</strong> · 仍待核 {result.remaining} 组
+   {result.errors>0&&<span className="qy-state warn">异常 {result.errors} 项，请查看同步记录</span>}</p>
+   {outstanding.length>0&&<details><summary>查看上次未关联原因</summary>
+    <ul>{outstanding.map(d=><li key={batchKey(d.date,d.site,d.channel)}><strong>{d.date} · {d.site} {d.channel}</strong> {d.reason}</li>)}</ul>
+   </details>}</>}
+ </section>;
+}
 export default function DailyReview({data,busy,act,manage,initialReviewId='',initialBatchId=''}:Props){
  const [proposal,setProposal]=useState<Proposal|null>(null),[association,setAssociation]=useState<Candidate|null>(null);
  const [error,setError]=useState(''),[loading,setLoading]=useState(false),[evidence,setEvidence]=useState('');
  const [status,setStatus]=useState(''),[limit,setLimit]=useState(20),[query,setQuery]=useState(initialBatchId);
  const [selected,setSelected]=useState(initialReviewId);
- const target=useRef<HTMLElement|null>(null),editor=useRef<HTMLDivElement>(null);
+ const target=useRef<HTMLElement|null>(null),editor=useRef<HTMLDivElement>(null),summary=useRef<HTMLElement>(null);
  const requests=data.dailyReplacements||[],pending=requests.filter(r=>r.status==='pending'),batches=data.batches||[];
  const active=association||proposal;
+ const reviewCount=batches.filter(b=>b.status==='review').length;
  const candidates=new Map((data.reviewCandidates||[]).map(c=>[batchKey(c.date,c.site,c.channel),c]));
  const source=active&&candidates.get(batchKey(active.date,active.site,active.channel));
  const changed=active&&(source?.fingerprint!==active.fingerprint||source?.next!==active.next);
@@ -67,6 +94,8 @@ export default function DailyReview({data,busy,act,manage,initialReviewId='',ini
   return c?.reason&&c.reason!==b.issue?c.reason:null;
  }
  return <>
+ {manage&&data.admin&&<DailyRecheckPanel data={data} busy={disabled||!!active} act={act} reviewCount={reviewCount}
+  showReviews={()=>{setStatus('review');setQuery('');setLimit(20);locate(summary.current);}}/>}
  {(data.canRequest||data.canReview)&&<details className="qy-matching" open={!!selected||pending.length>0}>
   <summary>日报版本替代 · 待财务复核 {pending.length} 笔</summary>
   {selected&&!requests.some(r=>r.id===selected)&&<p tabIndex={-1} ref={el=>{target.current=el;}} role="status">当前清单未返回这笔申请，请核对原待办编号或刷新。</p>}
@@ -85,7 +114,7 @@ export default function DailyReview({data,busy,act,manage,initialReviewId='',ini
     <button className="btn primary" disabled={disabled||!!r.blocker} value="approve">确认替代 · 不重复扣库存</button></form>}</details>)}
  </details>}
  <details className="qy-matching" open={!manage||!!initialBatchId}>
-  <summary>销售日报 · 最近 {batches.length} 组 · 待核对 {batches.filter(b=>b.status==='review').length} 组</summary>
+  <summary ref={summary}>销售日报 · 最近 {batches.length} 组 · 待核对 {reviewCount} 组</summary>
   <div className="qy-actions">
    <label>日报状态<select value={status} onChange={e=>{setStatus(e.target.value);setLimit(20);}}>
     <option value="">全部</option>{['review','imported','preview'].map(s=><option key={s} value={s}>{labels[s]} · {batches.filter(b=>b.status===s).length}</option>)}</select></label>

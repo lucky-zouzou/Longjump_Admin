@@ -4,6 +4,7 @@ import {salesMoneySql} from '../lib/sales-money-quality.mjs';
 import {amountHistory} from './qianyi-amount-history.mjs';
 import {traceSalesAmounts} from './qianyi-sales-amounts.mjs';
 import {dailyInbox,dailyReviewService} from './qianyi-daily-review.mjs';
+import {lastRecheck,recheckQueue,runDailyRecheck} from './qianyi-daily-recheck.mjs';
 import {persistDayEvidence,persistFinancialEvidence,refreshCase,evidenceHash} from './erp-evidence.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {createQianyiClient,readQianyiCredentials,qianyiError} from './qianyi-client.mjs';
@@ -102,10 +103,15 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   }catch(error){db.exec('ROLLBACK');throw error;}
   return status(u);
  }
- async function sync(a,{date,days=1,stockOnly=false,outboundLink=null}={}){
+ function recheckDaily(a,automatic=false){return sync(a,{recheckOnly:true,automatic});}
+ async function sync(a,{date,days=1,stockOnly=false,outboundLink=null,recheckOnly=false,automatic=false}={}){
   const u=actor(a,true);if(running)throw qianyiError(409,'已有千易同步正在运行');
   date=date||shift(qianyiDate(now()),-1);if(!validDate(date)||date>=qianyiDate(now())||date<shift(qianyiDate(now()),-90))throw qianyiError(400,'同步日期请选择昨天或近90天内的完整日期');
   if(stockOnly&&settings().stock_source!=='qianyi')throw qianyiError(409,'请先配置千易库存接管');
+  const s=settings();
+  if(recheckOnly&&(!s.import_enabled||s.stock_source!=='qianyi'||!s.start_date))throw qianyiError(409,'请先开启销售接管并确认千易库存来源');
+  const queue=recheckOnly?recheckQueue(db,s,iso(),automatic):[];
+  if(recheckOnly&&!queue.length)return automatic?null:status(u);
   const c=client||createQianyiClient(credentials()),runId=randomUUID();
   // Recover abandoned runs after a process crash. No automatic replay of partial sales writes.
   db.prepare("UPDATE qianyi_runs SET status='interrupted',finished_at=? WHERE status='running' AND started_at<?").run(iso(),new Date(now().getTime()-2*3600000).toISOString());
@@ -117,14 +123,31 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
     if(!stockOnly||(!client&&!credentials()))throw qianyiError(409,'请配置千易并使用库存与出库刷新');
     audit(u,'补录千易出库关联线索',saveOutboundRef(db,outboundLink,u,iso(),localOutbound(db)));
    }
-   db.prepare('INSERT INTO qianyi_runs(id,status,actor_id,started_at) VALUES(?,?,?,?)').run(runId,'running',u.id,iso());
+   db.prepare('INSERT INTO qianyi_runs(id,status,actor_id,started_at,summary_json) VALUES(?,?,?,?,?)').run(runId,'running',u.id,iso(),recheckOnly?'{"recheckOnly":true}':'{}');
    db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');throw error;}
   running=true;
-  const summary={date,stockOnly,counts:{},errors:[]},s=settings();
+  const summary={date,stockOnly,counts:{},errors:[],...(recheckOnly?{recheckOnly,automatic}:{})};
   const failure=(resource,e)=>summary.errors.push({resource,code:e.code||'SOURCE_INVALID',message:e.status?e.message:'源数据需要核对，本次结果未覆盖'});
   const step=async(name,fn)=>{try{await fn();}catch(e){failure(name,e);}};
   try{
+   if(recheckOnly){
+    const validate=()=>{
+     actor(u,true);
+     const current=settings();
+     if(current.version!==s.version||current.start_date!==s.start_date||!current.import_enabled||current.stock_source!=='qianyi'||
+       automatic&&(!current.sync_enabled||current.actor_id!==u.id)||
+       !db.prepare("SELECT 1 FROM qianyi_runs WHERE status='running' AND id=?").get(runId))
+      throw qianyiError(409,'同步配置或任务状态变化，请重新核对');
+    };
+    const result=await runDailyRecheck({db,c,queue,iso,s,runId,u,groupHash,save,validate,acceptSales,audit});
+    summary.dailyRecheck=result;
+    if(result.errors)failure('dailyRecheck',qianyiError(409,result.errors+' 组重读未完成，请查看核对结果'));
+    db.prepare('UPDATE qianyi_runs SET status=?,finished_at=?,summary_json=? WHERE id=?').run(result.errors?'partial':'success',iso(),JSON.stringify(summary),runId);
+    const {dates,checked,linked,remaining,errors}=result;
+    audit(u,'千易发货日报重读核对',{runId,automatic,dates,checked,linked,remaining,errors});
+    return automatic?result:status(u);
+   }
    // An inventory retry must never replay a sale, return, or settlement.
    // A shop read failure also need not block physical stock for ERP warehouses.
    if(!stockOnly)await step('shops',async()=>{
@@ -315,7 +338,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    issue:r.status==='ready'?'':r.issue||'库存待核对',at:iso()});
  }
  function lastInventoryErrors(){
-  const last=db.prepare("SELECT summary_json FROM qianyi_runs WHERE status IN('partial','success','failed') ORDER BY started_at DESC,rowid DESC LIMIT 1").get();
+  const last=db.prepare("SELECT summary_json FROM qianyi_runs WHERE status IN('partial','success','failed') AND COALESCE(json_extract(summary_json,'$.recheckOnly'),0)=0 ORDER BY started_at DESC,rowid DESC LIMIT 1").get();
   const errors=JSON.parse(last?.summary_json||'{}').errors||[];
   return {history:errors.find(e=>e.resource==='outboundHistory'),logs:errors.find(e=>e.resource==='inventoryLogs'),inventory:errors.find(e=>e.resource==='inventory')};
  }
@@ -394,6 +417,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    pendingReplacements:finance?db.prepare("SELECT count(*) n FROM qianyi_daily_replacements WHERE status='pending'").get().n:0,
    ...(operator?{dailyReplacements:[],reviewCandidates:[]}:dailyInbox(db,{batches,canRequest,at:iso()})),
    stock:admin?stockStatus():null,
+   dailyRecheck:admin?lastRecheck(db):undefined,
    runs:admin?db.prepare('SELECT * FROM qianyi_runs ORDER BY started_at DESC,rowid DESC LIMIT 5').all().map(x=>({...x,summary:JSON.parse(x.summary_json),summary_json:undefined})):[]};
  }
  function confirmStock(a,input){
@@ -417,7 +441,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
   const date=String(input.date||''),site=String(input.site||''),channel=String(input.channel||'');
   db.exec('BEGIN IMMEDIATE');try{
    const snap=db.prepare("SELECT * FROM qianyi_snapshots WHERE kind='daily' AND scope=?").get(date),g=snap&&JSON.parse(snap.payload_json).find(x=>x.site===site&&x.channel===channel);
-   if(!g?.lines||g.issues.length||iso()>new Date(Date.parse(snap.fetched_at)+86400000).toISOString())throw qianyiError(409,'请先重新读取该日期，源单需完整且无异常');
+   if(!g?.lines||g.issues.length||iso()>new Date(Date.parse(g.fetchedAt||snap.fetched_at)+86400000).toISOString())throw qianyiError(409,'请先重新读取该日期，源单需完整且无异常');
    const fingerprint=groupHash(g);if(input.fingerprint!==fingerprint)throw qianyiError(409,'源版本变化，请重新核对');
    if(db.prepare("SELECT 1 FROM finance_period_events p WHERE month>=? AND status='closed' AND revision=(SELECT MAX(x.revision) FROM finance_period_events x WHERE x.month=p.month)").get(date.slice(0,7)))throw qianyiError(409,'期间已关账，请先沿财务流程反关账');
    const imports=db.prepare("SELECT * FROM sales_imports WHERE business_date=? AND site=? AND channel=? AND reversed_at IS NULL AND report_kind<>'cost'").all(date,site,channel);
@@ -429,7 +453,7 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    const existing=db.prepare('SELECT * FROM sales_records WHERE import_id=? AND reversed_at IS NULL').all(report.id);
    const key=r=>JSON.stringify([r.sku,r.currency]);
    if(existing.length!==resolved.rows.length||resolved.rows.some(r=>{const ss=existing.filter(s=>key(s)===key(r));return ss.length!==1||ss[0].qty!==r.qty||ss[0].reported_amount==null||r.amount==null||Math.round(ss[0].reported_amount*100)!==Math.round(r.amount*100);} ))throw qianyiError(409,'SKU、数量或原币金额不一致，请核对原日报；千易自动日报请选择版本替代');
-   persistDayEvidence(db,g,snap.run_id,iso());
+   persistDayEvidence(db,g,g.readRunId||snap.run_id,iso());
    for(const line of g.lines){const target=existing.find(s=>s.sku===match(line.sku).sku&&s.currency===line.currency);db.prepare('INSERT OR IGNORE INTO erp_sale_links VALUES(?,?,?)').run(line.factId,target.id,iso());}
    db.prepare('INSERT INTO qianyi_sales_batches VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(business_date,site,channel) DO UPDATE SET import_id=excluded.import_id,fingerprint=excluded.fingerprint,status=excluded.status,issue=excluded.issue,updated_at=excluded.updated_at').run(date,site,channel,report.id,fingerprint,'imported','',iso());
    acceptSales(u,g,report.id,fingerprint,String(input.evidence).slice(0,1000));
@@ -446,13 +470,20 @@ export function createQianyiSync({db,client,credentials=readQianyiCredentials,no
    audit(u,'刷新来源差异清单',{});db.exec('COMMIT');return status(u);
   }catch(e){db.exec('ROLLBACK');throw e;}
  }
- return {sync,status,configure,settings,mapWarehouse,confirmStock,reconcileDaily,dailyReview,refreshCases};
+ return {sync,status,configure,settings,mapWarehouse,confirmStock,reconcileDaily,recheckDaily,dailyReview,refreshCases};
 }
 function sumSettlement(rows,channel){const result=new Map();for(const r of rows){if(r.isDeleted)continue;const key=r.currency||'UNKNOWN';if(!result.has(key))result.set(key,{currency:key,net:0,missing:0,count:0});const x=result.get(key),amount=r[channel==='TikTok'?'settlementAmount':'escrowAmount'];x.count++;if(amount==null)x.missing++;else x.net=Math.round((x.net+Number(amount))*10000)/10000;}return [...result.values()];}
 
 export function scheduleQianyi(service,{interval=6*3600000}={}){
  let stopped=false;
- const tick=async()=>{const s=service.settings();if(stopped||!s.sync_enabled||!s.actor_id)return;try{await service.sync({id:s.actor_id},{days:7});}catch{/* status is persisted; never log credential or ERP response */}};
+ const tick=async()=>{
+  const s=service.settings();if(stopped||!s.sync_enabled||!s.actor_id)return;
+  if(s.import_enabled&&s.stock_source==='qianyi'){
+   try{await service.recheckDaily({id:s.actor_id},true);}catch{/* A failed reread must not block the regular inventory sync. */}
+  }
+  const current=service.settings();if(stopped||!current.sync_enabled||!current.actor_id)return;
+  try{await service.sync({id:current.actor_id},{days:7});}catch{/* status is persisted; never log credential or ERP response */}
+ };
  const timer=setInterval(()=>void tick(),interval);timer.unref?.();const first=setTimeout(()=>void tick(),60000);first.unref?.();
  return {stop(){stopped=true;clearInterval(timer);clearTimeout(first);}};
 }

@@ -154,7 +154,7 @@ export async function recheckInboundHistory({db,c,warehouses,fromDay,history,log
  }
  const queue=[...groups.values()].filter(g=>g.days.size<=2);
  if(!queue.length)return [];
- const {w,bill,days}=queue[db.prepare('SELECT COUNT(*) n FROM qianyi_runs').get().n%queue.length];
+ const {w,bill,days}=queue[db.prepare("SELECT COUNT(*) n FROM qianyi_runs WHERE COALESCE(json_extract(summary_json,'$.recheckOnly'),0)=0").get().n%queue.length];
  const match=qianyiSkuMatcher(db.prepare('SELECT sku FROM sku_settings').all()),verified=[];
  for(const [from,old] of days){
   const start=from+' 00:00:00',end=new Date(Date.parse(from)+86400000).toISOString().slice(0,10)+' 00:00:00';
