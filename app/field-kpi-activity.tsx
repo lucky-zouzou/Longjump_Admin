@@ -48,6 +48,7 @@ function DailyEntry(props:Props & {day:Row}){
   const {tr,attendance,reports,reviews,options}=useLabels();
   const [attend,setAttend]=useState(day.leave||day.attendance||"");
   const [report,setReport]=useState(day.report||"");
+  const [summary,setSummary]=useState<string>(day.summary||"");
   const [proof,setProof]=useState(day.proof||"");
   const off=attend==="off", invalidProof=!off&&!!proof.trim()&&!validProof(proof);
   return <div className="ka-detail">
@@ -67,8 +68,7 @@ function DailyEntry(props:Props & {day:Row}){
     {data.canEdit?<form className="ka-grid" onSubmit={e=>{
       e.preventDefault();
       if(busy||invalidProof)return;
-      const form=new FormData(e.currentTarget);
-      void save({action:"daily",date:day.date,attendance:attend,report:off?"":report,summary:String(form.get("summary")||"").trim(),proof:off?"":proof.trim(),version:day.version});
+      void save({action:"daily",date:day.date,attendance:attend,report:off?"":report,summary:off?"":summary.trim(),proof:off?"":proof.trim(),version:day.version});
     }}>
       <label className="wh-field"><span>{tr("出勤状态","Kehadiran")}</span>
         <select required disabled={busy||!!day.leave} value={attend} onChange={e=>setAttend(e.target.value)}>{options(attendance)}</select>
@@ -78,7 +78,7 @@ function DailyEntry(props:Props & {day:Row}){
           <select required disabled={busy} value={report} onChange={e=>setReport(e.target.value)}>{options(reports)}</select>
         </label>
         <label className="wh-field wh-wide"><span>{tr("工作摘要","Ringkasan aktivitas")}{report==="complete"?" *":""}</span>
-          <textarea name="summary" disabled={busy} defaultValue={day.summary} required={report==="complete"} rows={3} maxLength={1000}/>
+          <textarea name="summary" disabled={busy} value={summary} onChange={e=>setSummary(e.target.value)} required={report==="complete"} rows={3} maxLength={1000}/>
         </label>
         <label className="wh-field wh-wide"><span>{tr("日报凭证链接（选填）","Tautan bukti (opsional)")}</span>
           <input disabled={busy} type="url" placeholder="https://" maxLength={2000} value={proof} onChange={e=>setProof(e.target.value)}/>
@@ -86,7 +86,7 @@ function DailyEntry(props:Props & {day:Row}){
         {invalidProof&&<small className="ka-warning wh-wide">{tr("请填写有效的 HTTPS 链接","Gunakan tautan HTTPS yang valid")}</small>}
       </>}
       <small className="wh-wide">{off?tr("休息日免填日报，审核后从工作日中扣除。","Hari libur tanpa laporan dikecualikan dari hari kerja setelah disetujui."):
-        day.date<data.today?tr("补录或重新提交按本次时间记录，不计入当日准时日报。","Laporan susulan atau kirim ulang memakai tanggal sekarang dan tidak dihitung tepat waktu."):
+        day.date<data.today?tr("补录或修改按本次时间记录，不计入当日准时日报。内容未变保留原审核状态。","Laporan susulan atau perubahan dihitung terlambat. Data yang sama tetap berstatus semula."):
         tr("提交时间由系统记录，修改后需重新审核。","Waktu kirim dicatat otomatis. Perubahan perlu diverifikasi ulang.")}</small>
       <button className="btn primary wh-wide" type="submit" disabled={busy||invalidProof}>{off?tr("提交休息日","Kirim hari libur"):tr("提交日报","Kirim laporan")}</button>
     </form>:<>

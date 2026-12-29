@@ -28,3 +28,23 @@ test('已关账日查询取封存原始资料，实时修改不能污染；旧�
  await assert.rejects(readFinanceSales(f.db,f.users.finance,{from:'2026-10-02',to:'2026-10-02'}),e=>e.status===409&&e.message.includes('日明细'));
  }finally{f.sqlite.close();}});
 test('日期拒绝不存在的日期、颠倒、未来、超长范围',()=>{for(const q of [{from:'2026-02-30',to:'2026-03-01'},{from:'2026-11-02',to:'2026-11-01'},{from:'2099-01-01',to:'2099-01-01'},{from:'2020-01-01',to:'2026-01-01'}])assert.throws(()=>financeSalesWindow(q),e=>e.status===400);});
+
+test('跨月查询只读取一份批发快照和资金账册，每次刷新重新取数',async()=>{
+ const f=fixture();
+ try{
+  const reads={orders:0,documents:0};
+  const db={...f.db,prepare(sql){
+   if(sql.includes('FROM wholesale_orders o LEFT JOIN wholesale_workflows'))reads.orders++;
+   if(sql.includes('SELECT * FROM finance_documents ORDER BY created_at,id'))reads.documents++;
+   return f.db.prepare(sql);
+  }};
+  const range={from:'2026-09-30',to:'2026-11-02'};
+  const report=await readFinanceSales(db,f.users.finance,range);
+  assert.deepEqual(report.periods.map(r=>r.month),['2026-09','2026-10','2026-11']);
+  assert.deepEqual(reads,{orders:1,documents:1});
+  sale(f,'2026-11-01',145);
+  const refreshed=await readFinanceSales(db,f.users.finance,range);
+  assert.equal(refreshed.sales.knownCnyMinor,14500);
+  assert.deepEqual(reads,{orders:2,documents:2});
+ }finally{f.sqlite.close();}
+});

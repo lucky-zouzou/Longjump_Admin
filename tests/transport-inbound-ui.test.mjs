@@ -26,7 +26,7 @@ const leg={
 };
 
 // Exercise the real component handlers across render cycles, with local-only stand-ins for other modules.
-function mount(actor=operator,current=leg){
+function mount(actor=operator,current=leg,actionError=''){
   const ui={},nodes=[],writes=[],slots=[];
   let cursor=0,receives=0;
   const capture=jsx=>(tag,props,...rest)=>{nodes.push({tag,...props});return jsx(tag,props,...rest);};
@@ -44,7 +44,11 @@ function mount(actor=operator,current=leg){
   function render(leg=current){
     cursor=0;nodes.length=0;
     return renderToStaticMarkup(React.createElement(ui.default,{leg,actor,users:[],carrier:'百世集团',busy:false,
-      onReceive:()=>{receives++;},act:async(action,payload)=>{writes.push({action,payload});return {ok:true};}}));
+      onReceive:()=>{receives++;},act:async(action,payload,success,onError)=>{
+        writes.push({action,payload});
+        if(actionError){onError(actionError);return null;}
+        return {ok:true};
+      }}));
   }
   const button=text=>nodes.find(n=>n.tag==='button'&&React.Children.toArray(n.children).join('').includes(text));
   const field=tag=>nodes.find(n=>n.tag===tag);
@@ -109,7 +113,7 @@ test('分批上架表单只提交实际数量和所选明细，后台已更新�
   const [{action,payload}]=u.writes;
   assert.equal(action,'confirmTransportShelf');
   assert.ok(payload.confirmationId);
-  assert.deepEqual(payload,{confirmationId:payload.confirmationId,legItemId:'I1',listingRef:'LIST-001',shelvedQty:500,note:'实际已上架'});
+  assert.deepEqual(payload,{confirmationId:payload.confirmationId,version:leg.version,legItemId:'I1',listingRef:'LIST-001',shelvedQty:500,note:'实际已上架'});
   u.render();u.button('确认上架').onClick();u.render({...leg,version:leg.version+1});
   await u.field('form').onSubmit({preventDefault(){}});
   assert.equal(u.writes.length,1);
@@ -173,4 +177,33 @@ test('已上架有入库异常时，分批和主批次都不显示流程已完�
  const u=mount({role:'海运',id:'SEA'},data);
  assert.match(u.header([data]),/到仓待核对/);assert.match(u.render(),/核对入库差异/);
  assert.doesNotMatch(u.render(),/流程完成/);
+});
+
+test('尚待核对上架凭证的主批与分批显示实际责任人，恢复失败在按钮旁提示',async()=>{
+ const data={...leg,stage:'on_shelf',receivedQty:2000,pendingShelfQty:0,sellableQty:2000,
+   quarantineQty:0,shelfRepair:true,items:[],exceptions:[]};
+ const u=mount({role:'供应链'},data,'原始凭证数量不符');
+ for(const html of [u.header([data]),u.render()]){
+   assert.match(html,/上架状态待核/);
+   assert.doesNotMatch(html,/已完成|流程完成/);
+ }
+ assert.match(u.render(),/当前处理人<strong>供应链/);
+ await u.button('核对凭证并恢复状态').onClick();
+ assert.match(u.render(),/role="alert"[^>]*>原始凭证数量不符/);
+ assert.doesNotMatch(mount(operator,data).render(),/核对凭证并恢复状态<\/button>/);
+});
+
+test('仅余隔离件时不再要求运营上架，报损复核和质检分别交给管理员及供应链',()=>{
+ const data={...leg,stage:'shelf_pending',pendingShelfQty:0,items:[leg.items[1]],receivedQty:2000,sellableQty:1980};
+ const supply=mount({role:'供应链'},data).render();
+ assert.match(supply,/当前处理人<strong>供应链/);
+ assert.match(supply,/处理隔离件/);
+ assert.doesNotMatch(supply,/待运营上架|等待 供应链 处理/);
+ assert.match(mount(operator,data).render(),/等待 供应链 处理/);
+ const review={...data,items:[{...leg.items[1],writeoffRequest:{id:'R1',qty:20}}]};
+ const admin=mount({role:'管理员'},review).render();
+ assert.match(admin,/当前处理人<strong>管理员/);
+ assert.match(admin,/复核报损/);
+ assert.doesNotMatch(admin,/待运营上架|等待 管理员 处理/);
+ assert.match(mount({role:'供应链'},review).render(),/等待 管理员 处理/);
 });

@@ -1,3 +1,4 @@
+import {canViewPilot} from "../../../lib/agent-pilot.mjs";
 import {transportCapacityGuards} from "../../../lib/transport-capacity.mjs";
 import {salesShopScope,salesReadAccess,personalRecords,personalImports,shopDays} from "../../../lib/sales-shop-scope.mjs";
 import {currentInventory,planningInventory} from "../../../lib/qianyi-inventory-view.mjs";
@@ -138,6 +139,16 @@ function normalizedSales(rows:SaleInput[],currency="") {
   try { return normalizeSales(rows,currency); } catch(error) { throw new HttpError(400,error instanceof Error?error.message:"销售明细无效"); }
 }
 
+// Menu hints only. Each ledger still authorizes the live account on every read and write.
+async function menuGrants(actor:Actor){
+  const pages=navigationForActor(actor);
+  const [pilot,cost]=await Promise.all([
+    pages.includes('agent-pilot')?canViewPilot(database(),actor).catch(()=>false):false,
+    pages.includes('cost-profit')?database().prepare('SELECT can_read FROM cost_access WHERE user_id=?').bind(actor.id).first<{can_read:number}>().catch(()=>null):null,
+  ]);
+  return {canViewPilot:pilot,canViewCostEvidence:cost?.can_read===1};
+}
+
 export async function GET(request:Request) {
   try {
     await ensureSchema();
@@ -159,6 +170,7 @@ export async function GET(request:Request) {
     if(module&&navigation==="tasks"){
       return Response.json(publicSystemSnapshot({module,actor,myTasks:await workspaceTasks(database(),actor),generatedAt:nowIso()},actor.role),{headers:{"Cache-Control":"private, no-store"}});
     }
+    const menu=navigation==="page"&&module&&actor.role!=="管理员"?{menuAccess:await menuGrants(actor)}:{};
     // Read task totals separately, including overview. Never hold the business
     // first paint behind every workflow's task aggregation.
     const deferTasks=navigation==="page"&&Boolean(module)&&module!=="approval";
@@ -172,14 +184,14 @@ export async function GET(request:Request) {
       return Response.json({dailySeries:row.dailySeries,projection:row.projection,demandSchedule:row.demandSchedule,generatedAt:nowIso()});
     }
     if((navigation==="shell"||navigation==="page") && hasIndependentLedger(module)){
-      return Response.json(publicSystemSnapshot({module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},myTasks:[],tasksDeferred:true},actor.role),{headers:{"Cache-Control":"private, no-store"}});
+      return Response.json(publicSystemSnapshot({...menu,module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},myTasks:[],tasksDeferred:true},actor.role),{headers:{"Cache-Control":"private, no-store"}});
     }
     // Independent workspaces fetch their own ledgers; avoid constructing the global forecast.
     if(["attendance","finance-workbench","clearance","content-center","creators","cost-profit","sales-targets","wholesale","distribution","reviews","after-sales","quality-incidents","promotions","business-actions","audit","users","permissions","production-tracking"].includes(module)){
       const empty=Object.fromEntries([...new Set(Object.values(MODULE_FIELDS).flat())].filter(key=>!["currentMonth","metrics"].includes(key)).map(key=>[key,[]]));
       const users=["users","permissions"].includes(module)?await all("SELECT id,email,name,role,site,channel,responsibility_unit,active,created_at,updated_at FROM users ORDER BY created_at"):[];
       const tracking=module==="production-tracking"?productionTracking(...await Promise.all([all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]):[];
-      return Response.json(publicSystemSnapshot({...empty,module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},users,productionTracking:tracking,...await taskFields()},actor.role));
+      return Response.json(publicSystemSnapshot({...menu,...empty,module,actor,currentMonth:monthKey(),generatedAt:nowIso(),metrics:{},users,productionTracking:tracking,...await taskFields()},actor.role));
     }
     if(actor.role==="销售") return Response.json({actor,currentMonth:monthKey(),generatedAt:nowIso(),productionTracking:productionTracking(...await Promise.all([all("SELECT o.*,c.closed_at historicalClosedAt FROM series_production_orders o LEFT JOIN historical_execution_closures c ON c.order_id=o.id"),all("SELECT * FROM series_production_order_items"),all("SELECT * FROM series_purchase_orders"),all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")]) as [AnyRow[],AnyRow[],AnyRow[],AnyRow[]]),metrics:{},...await taskFields(),...Object.fromEntries(["inventory", "movements", "sales", "imports", "receipts", "submissions", "approvals", "batches", "skuSettings", "audit", "users", "suggestions", "monthlyStatus", "issues", "newProductProjects", "salesScopeStatus", "salesTopSkus", "purchaseOrders", "productionOrders", "shipmentBatches", "shipmentReceipts", "transportBatches", "transportReceipts", "businessPartners", "warehouses", "countRequests"].map(key=>[key,[]]))});
     const salesShops=await salesShopScope(database(),actor);
@@ -573,7 +585,7 @@ export async function GET(request:Request) {
       ...project,
       records:project.records.map((record:AnyRow)=>record.stage_key==="finance"&&!canReadDomain(actor.role,"finance_detail")?{...record,data:{submitted:true},conclusion:"财务测算已提交"}:record),
     })):[];
-    return Response.json(publicSystemSnapshot({...moduleSnapshot({
+    return Response.json(publicSystemSnapshot({...menu,...moduleSnapshot({
       actor, currentMonth, metrics, myTasks, generatedAt:new Date().toISOString(),
       productionTracking:needs("productionTracking")&&canReadDomain(actor.role,"production_tracking")?productionTracking(productionOrderRows,productionItemRows,purchaseOrderRows,await all("SELECT entity_id,created_at,actor_name FROM audit_logs WHERE entity_type='series_production_order' AND action='生成工厂订单导出' ORDER BY created_at")):[],
       adSpend:!salesShops&&needs("adSpend")&&hasPermission(actor.role,"sales.ad_spend")?await all(`SELECT * FROM sales_ad_spend${scope.clause} ORDER BY business_date DESC`,scope.args):[],
@@ -1484,7 +1496,7 @@ async function confirmTransportShelf(actor:Actor,payload:AnyRow){
   const legItemId=cleanText(payload.legItemId||payload.id,120),shelvedQty=typeof payload.shelvedQty==='boolean'?NaN:Number(payload.shelvedQty),listingRef=cleanText(payload.listingRef,240),note=cleanText(payload.note,500);
   if(!legItemId||!Number.isSafeInteger(shelvedQty)||shelvedQty<=0||!listingRef) throw new HttpError(400,"请填写上架数量和平台上架凭证");
   const confirmationId=cleanText(payload.confirmationId,120);
-  return Response.json(await confirmShelf(database(),actor,{legItemId,shelvedQty,listingRef,note,confirmationId},requireScope));
+  return Response.json(await confirmShelf(database(),actor,{legItemId,shelvedQty,listingRef,note,confirmationId,version:payload.version},requireScope));
 }
 
 async function createShipmentBatch(actor:Actor,payload:AnyRow){

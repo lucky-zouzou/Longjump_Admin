@@ -52,6 +52,26 @@ test('分批收货期间先上架合格品，按渠道分配待办，余货单�
  assert.equal((await f.shelf(4,'S1')).replayed,true);assert.equal(f.stock().qty,before+10);
 });
 
+test('两张旧表单分批确认同一批时，即使余量充足也不能再次上架；原请求可安全重试',async t=>{
+ const f=await setup(t),before=f.stock().qty;
+ assert.equal((await f.receive('PART',8)).status,200);
+ const version=f.leg().version;
+ const confirm=(confirmationId,v=version)=>f.post(f.users.indonesia,'confirmTransportShelf',{
+   legItemId:f.item().id,shelvedQty:3,listingRef:'LIST-3',confirmationId,version:v
+ });
+ assert.equal((await confirm('first')).status,200);
+ assert.equal((await confirm('first')).replayed,true);
+ const stale=await confirm('second');
+ assert.equal(stale.status,409);
+ assert.match(stale.error,/刷新.*待上架/);
+ assert.equal(f.item().pending_shelf_qty,5);
+ assert.equal(f.stock().qty,before+3);
+ assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM transport_shelf_confirmations').get().n,1);
+ assert.equal((await confirm('second',f.leg().version)).status,200);
+ assert.equal(f.item().pending_shelf_qty,2);
+ assert.equal(f.stock().qty,before+6);
+});
+
 test('千易接管实物时，分批上架只减少本地待上架，不叠加到库存或渠道份额',async t=>{
  const f=await setup(t),before=f.stock().qty;
  f.sqlite.exec("UPDATE qianyi_settings SET stock_source='qianyi'");

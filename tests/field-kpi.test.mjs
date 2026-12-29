@@ -226,3 +226,32 @@ test('管理员按月圈定门店，客户变动不改变固定分母，销售�
   assert.deepEqual(data.stores.map(s=>s.id),[a,c])
   assert.equal(data.rosterOptions.find(s=>s.id===a).locked,true)
 })
+
+test('KPI 原样重提不撤销核实、重写日报时间或增加待办，退回和实际修改仍送审', async () => {
+  const {send,read,review,customer,sqlite}=setup()
+  const payment={action:'payment',customerId:await customer(),period:1,amount:50000,proof}
+  const first=await send(daily)
+  // A daily report verified on the original day, opened again in a later month.
+  sqlite.prepare("UPDATE field_kpi_entries SET payload_json=json_set(payload_json,'$.submittedOn',?) WHERE kind='daily'").run(daily.date)
+  const approved=await review('daily',first)
+  const pay=await review('payment',await send(payment),{period:1})
+  const prospect=await review('lead',await send(lead))
+  const before=await read()
+  assert.equal(before.score.onTime,1)
+  const count=()=>sqlite.prepare("SELECT count(*) n FROM audit_logs WHERE action LIKE 'field.kpi.%'").get().n
+  const audits=count()
+  for(const [payload,row] of [[{...daily,summary:' Toko A '},approved],[payment,pay],[lead,prospect]]){
+    const result=await send({...payload,key:row.key,version:row.version})
+    assert.equal(result.unchanged,true)
+    assert.equal(result.version,row.version)
+  }
+  assert.deepEqual(await read(),before)
+  assert.equal(count(),audits)
+  await assert.rejects(send({...daily,version:first.version}),{status:409})
+  const changed=await send({...daily,summary:'Toko B',version:approved.version})
+  assert.equal((await read()).days[0].review,'pending')
+  assert.equal((await send({...daily,summary:'Toko B',version:changed.version})).unchanged,true)
+  const rejected=await review('daily',changed,{decision:'rejected',reason:'请复核'})
+  await send({...daily,summary:'Toko B',version:rejected.version})
+  assert.equal((await read()).days[0].review,'pending')
+})
