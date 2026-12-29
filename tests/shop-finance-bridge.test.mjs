@@ -13,6 +13,7 @@ import {mutateFinanceLedger,createFinanceSnapshot,readPeriodProfitLines,readFina
 import {reviewedLandedEvidence,mergeShopPeriodProfit} from '../lib/shop-finance-bridge.mjs';
 import {readClosureCenter} from '../lib/closure-center.mjs';
 import {platformReconciliation} from '../lib/finance-reconciliation.mjs';
+import {readFinanceSales} from '../lib/finance-sales-dashboard.mjs';
 const month='2026-11',day=month+'-01';
 
 async function setup(t,fullMonth=false){
@@ -53,6 +54,35 @@ test('真实店铺费用衔接旧 SKU 关账：独立商品成本有效，共用
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM finance_documents').get().n,sourceCount);assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM sales_records').get().n,saleCount);
  f.sqlite.prepare('INSERT INTO finance_period_events VALUES(?,?,?,?,?,?,?,?)').run('FROZEN',month,1,'closed',JSON.stringify(snapshot),'TEST close','admin-1','2026-12-01');
  assert.deepEqual((await readPeriodProfitLines(f.db,f.users.finance,month)).lines,snapshot.profitSummary.lines);await assert.rejects(f.confirm('1'),/关账/);
+});
+
+test('看板整月已核利润与月结相同，关账后仅用封存单据，截短日期或缺少归档时不倒推',async t=>{
+ const f=await setup(t,true);
+ await f.confirm('1');await f.confirm('2');
+ const read=async q=>(await readFinanceSales(f.db,f.users.finance,{month,...q})).profit;
+ const live=await read(),snapshot=await createFinanceSnapshot(f.db,f.users.admin,month);
+ assert.equal(live.complete,true);
+ assert.equal(live.profitCnyMinor,snapshot.profitSummary.confirmed);
+ assert.equal(live.profitRate,5100/13500);
+ const close=revision=>f.sqlite.prepare('INSERT INTO finance_period_events VALUES(?,?,?,?,?,?,?,?)')
+  .run('close-'+revision,month,revision,'closed',JSON.stringify(snapshot),'TEST close','admin-1','2026-12-01');
+ close(1);
+ f.sqlite.exec("UPDATE qianyi_shops SET name='重命名的店铺'");
+ assert.deepEqual(await read(),live);
+ const slice=await read({from:day,to:day});
+ assert.equal(slice.rankedCount,0);
+ assert.equal(slice.profitCnyMinor,null);
+ assert.match(slice.issues.join(''),/完整账期/);
+ snapshot.financeSalesRangeSource.documents=snapshot.financeSalesRangeSource.documents.filter(d=>d.data.shopId!=='1');
+ close(2);
+ const missing=await read();
+ assert.equal(missing.rankedCount,1);
+ assert.equal(missing.rows.find(r=>r.shopId==='1').profitCnyMinor,null);
+ delete snapshot.operatingFinance;
+ close(3);
+ const old=await read();
+ assert.equal(old.profitCnyMinor,null);
+ assert.match(old.issues.join(''),/未留存/);
 });
 
 test('店铺实际费用修订和运营广告来源变化撤销桥接，未核原单不能靠手工补数字解除',async t=>{
