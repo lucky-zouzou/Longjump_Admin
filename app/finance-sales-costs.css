@@ -8,10 +8,20 @@
   gap: 12px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
-.fsc-item {
+.fsc-card {
   background: #f7faf9;
   border: 1px solid #dce8e4;
   border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.fsc-item {
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  flex: 1;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -24,7 +34,7 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.fsc-item:hover, .fsc-item[aria-expanded="true"] {
+.fsc-card:has(.fsc-item:hover), .fsc-card:has(.fsc-item[aria-expanded="true"]) {
   border-color: #458477;
   background: #eef8f5;
 }
@@ -41,15 +51,31 @@
 .fsc-item strong { font-size: clamp(18px, 1.6vw, 25px); letter-spacing: -.02em; color: #203841; }
 .fsc .fsc-alert { color: #975315; line-height: 1.6; }
 .fsc-item small { margin-top: auto; padding-top: 5px; font-size: 11px; }
-.fsc-details, .fsc-entry { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e4edeb; }
+.fsc-details { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e4edeb; }
 .fsc-details p { margin: 0; }
 .fsc-details .fs-filter, .fsc-months { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center; justify-content: flex-start; }
 .fsc .fs-table { margin-top: 0; }
-.fsc-months strong { margin-right: auto; }
-.fsc-entry form > label:not(.of-confirm) { display: grid; margin-top: 12px; font-size: 13px; gap: 6px; }
-.fsc-entry form > label > input:not([type="checkbox"]) { border: 1px solid #d4dfda; border-radius: 10px; padding: 9px 12px; width: 100%; }
-.fsc-entry .table-wrap { overflow-x: auto; max-width: 100%; }
-.fsc-entry .table-wrap small { display: block; }
+.fsc-months { margin-bottom: 14px; gap: 8px; }
+.fsc-months > div { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-right:auto; font-variant-numeric:tabular-nums; }
+.fsc-months select { padding:8px; border:1px solid #d4dfda; border-radius:8px; background:white; }
+.fsc-actions { display:flex; flex-wrap:wrap; gap:4px 12px; padding:0 12px 7px; }
+.fsc-actions button { cursor:pointer; background:transparent; color:#136754; font:inherit; font-size:13px; font-weight:600; border:0; padding:7px 1px; min-height:36px; }
+.fsc-actions button:hover { text-decoration:underline; text-underline-offset:3px; }
+.fsc-details td .btn { white-space:nowrap; }
+.fsc-dialog {
+  padding:0; border:1px solid #d7e4df; margin:auto; width:min(1140px,96vw);
+  max-width:96vw; max-height:90dvh; color:#213b3b; background:white; border-radius:18px;
+  box-shadow:0 18px 64px #0e352b29; overscroll-behavior:contain;
+}
+.fsc-dialog[open] { display:flex; flex-direction:column; }
+.fsc-dialog::backdrop { background:#09292366; }
+.fsc-dialog-create { width:min(710px,96vw); }
+.fsc-dialog-account { width:min(1450px,96vw); }
+.fsc-dialog > header { display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid #e0eae7; }
+.fsc-dialog > header h2 { margin:0; font-size:19px; }
+.fsc-body { padding:20px 22px 24px; font-size:14px; overflow:auto; overscroll-behavior:contain; }
+.fsc-body .fsc-scope { font-size:13px; margin:0 0 12px; }
+.fsc-body .of-workspace .table-wrap { overflow:auto; }
 @media (max-width: 1200px) {
   .fsc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -70,7 +96,13 @@
     overflow-wrap: anywhere;
   }
   .fsc .fs-table td::before { content: attr(data-label); float: left; color: #627681; margin-right: 10px; }
-  .fsc-months .btn { width: 100%; }
+  .fsc-months > div { width:100%; }
+  .fsc-months .btn { flex:1; }
+  .fsc-actions { padding:0 8px 6px; gap:0 8px; }
+  .fsc-actions button { font-size:12px; min-height:40px; }
+  .fsc-dialog > header, .fsc-body { padding:12px; }
+  .fsc-dialog { max-height:94dvh; }
+  .fsc-details .fs-table td { min-height:24px; }
 }
 @media (max-width: 380px) {
   .fsc-grid { grid-template-columns: 1fr; }

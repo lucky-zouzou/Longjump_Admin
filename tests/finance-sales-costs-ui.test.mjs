@@ -46,13 +46,13 @@ function view(extra={}){
   return fn(tag,p,...args);
  };
  const mod=costsModule({react,'react/jsx-runtime':{...jsx,jsx:capture(jsx.jsx),jsxs:capture(jsx.jsxs)},
-  './store-cost-statements':{default:p=>{statement=p;return null;}}});
+  './workspace-hooks':{useDirtyGuard:()=>()=>true},'./store-cost-statements':{default:p=>{statement=p;return null;}}});
  return ()=>{
   controls=[];pointer=0;statement=undefined;
   const html=renderToStaticMarkup(React.createElement(mod.default,{...props,...extra}));
   return {html,statement,buttons:controls.filter(c=>c.className==='fsc-item'),
    field:name=>controls.find(c=>c['aria-label']===name),button:name=>controls.find(c=>c.children===name),
-   entry:controls.find(c=>Array.isArray(c.children)&&c.children.includes('展开'))};
+   entry:controls.find(c=>c.children==='＋登记仓储费')};
  };
 }
 test('费用卡区分财务已核、千易参考、部分金额和已核零值，缺值不当作零或利润',()=>{
@@ -102,6 +102,8 @@ test('补录按月延迟挂载，不传当天或已关账月份，保存复核�
  assert.doesNotMatch(first.html,/2026-11-27/);
  first.entry.onClick();
  const active=render();
+ assert.equal(active.statement.category,'warehouse');
+ assert.equal(active.statement.mode,'create');
  assert.equal(active.statement.from,'2026-12-01');
  assert.equal(active.statement.to,'2026-12-05');
  assert.match(active.html,/请勿重复登记为仓储费用/);
@@ -141,4 +143,39 @@ test('看板保留四张原指标和所有原有导出，分项导出财务已�
  assert.equal(sources.K2.v,'千易参考');assert.equal(sources.P2.v,40);
  assert.equal(sources.Q3.v,'');assert.match(sources.R3.v,/仅已返回的交易服务费/);
  assert.equal(sources.Q5.v,'缺财务汇率');assert.equal(sources.Q6.v,'尚待独立复核');
+});
+
+test('卡片直接登记、批量导入及集中复核，已关账账期不开放操作',()=>{
+ for(const [name,mode,category] of [['＋登记广告费','create','ads'],['批量导入','import','ads'],['集中待复核','review'],['费用台账','view']]){
+  const render=view();
+  render().button(name).onClick();
+  const {statement}=render();
+  assert.equal(statement.mode,mode);
+  assert.equal(statement.category,category);
+  assert.equal(statement.to,'2026-12-05');
+  assert.equal(view({closed:true})().button(name),undefined);
+ }
+});
+
+test('从缺项进入时按千易 ID 和实际缺口带入账期，已有费用只查原单，今天和已关账的缺口不可补',()=>{
+ const rows=[['A','create','02','06'],['B','review','01','02'],['C','view','03','03'],['D','create','06','06']].map(([shopId,entry,a,b])=>({
+  ...row,basis:'missing',shop:'同名店铺',shopId,entry,date:'2026-12-'+a,to:'2026-12-'+b,issue:'待处理'
+ }));
+ rows.push({...rows[0],date:p1.from,to:p1.to,shopId:'E'});
+ let actions;
+ const render=view({costs:{warehouse:{...fee,rows}},children:a=>{actions=a;return null;}});
+ render().buttons[2].onClick();
+ const list=render();
+ assert.deepEqual(actions.gaps.map(g=>g.shopId),['A','B','C']);
+ assert.equal((list.html.match(/立即补录/g)||[]).length,1);
+ for(const [name,mode,id] of [['立即补录','create','A'],['查看待复核','review','B'],['查看费用单','view','C']]){
+  list.button(name).onClick();
+  const {statement}=render();
+  assert.equal(statement.mode,mode);
+  assert.equal(statement.shopId,id);
+  assert.equal(statement.category,'warehouse');
+  if(id==='A')assert.deepEqual([statement.from,statement.to],['2026-12-02','2026-12-05']);
+ }
+ actions.open(actions.gaps[0]);
+ assert.equal(render().statement.shopId,'A');
 });

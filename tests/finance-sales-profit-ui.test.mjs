@@ -10,7 +10,7 @@ const require=createRequire(import.meta.url),jsx=require('react/jsx-runtime');
 const js=ts.transpileModule(readFileSync(new URL('../app/finance-sales-profit.tsx',import.meta.url),'utf8'),{
  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}
 }).outputText;
-function mount(profit){
+function mount(profit,actions){
  const state=[],exports={};
  let index,controls;
  const react={...React,useState(value){
@@ -19,15 +19,15 @@ function mount(profit){
   return [state[i],next=>{state[i]=next;}];
  }};
  const capture=fn=>(tag,props,...args)=>{
-  if(['input','select','button'].includes(tag))controls.push(props);
+  if(['input','select','button','a'].includes(tag))controls.push(props);
   return fn(tag,props,...args);
  };
  const runtime={...jsx,jsx:capture(jsx.jsx),jsxs:capture(jsx.jsxs)};
  new Function('require','exports',js)(k=>k==='react'?react:k==='react/jsx-runtime'?runtime:{},exports);
  function render(){
   index=0;controls=[];
-  const html=renderToStaticMarkup(React.createElement(exports.default,{profit}));
-  return {html,toggle:controls.find(c=>c.className==='fsp-toggle'),next:controls.find(c=>c.children==='下一页'),
+  const html=renderToStaticMarkup(React.createElement(exports.default,{profit,actions}));
+  return {html,controls,toggle:controls.find(c=>c.className==='fsp-toggle'),next:controls.find(c=>c.children==='下一页'),
     filter:controls.find(c=>c['aria-label']==='按盈利状态筛选'),search:controls.find(c=>c['aria-label']==='搜索盈利排名')};
  }
  return {render,append:exports.appendProfitSheets};
@@ -86,6 +86,53 @@ test('跨月按月初到实际截止日期分开导航，保留准确店铺 ID�
  assert.match(last.html,/分店126/);
  assert.doesNotMatch(last.html,/分店112/);
  assert.equal(last.next,undefined);
+});
+test('待核店铺只按费用来源提示缺项，按店铺和实际日期打开补录、复核或查看',()=>{
+ const base={shopId:pending.shopId,category:'warehouse',mode:'create',from:'2026-11-24',to:'2026-11-27',reason:'这四天未登记仓储费'};
+ const gaps=[base,{...base,from:'2026-12-03',to:'2026-12-03',reason:'仅缺一天'},
+  {...base,category:'ads',mode:'review',reason:'待另一位财务复核'},
+  {...base,category:'ads',mode:'create',from:'2026-12-01',to:'2026-12-21',reason:'广告消耗未登记'},
+  {...base,category:'ads',mode:'view',from:'2026-12-22',to:'2026-12-28',reason:'核对覆盖期间'}];
+ const extra={...pending,shopId:'4',shop:'另一店',issues:['待财务核定店铺期间账']};
+ const clicked=[];
+ const {render}=mount({...report,rows:[a,{...pending,issues:extra.issues},extra]},{
+  gaps:[...gaps,{...base,shopId:'001',reason:'其他已核记录'}],open:g=>clicked.push(g),account:()=>assert.fail()
+ });
+ render().toggle.onClick();
+ const {html,controls,search}=render();
+ const summaries=[...html.matchAll(/<summary[^>]*>(.*?)<\/summary>/g)].map(m=>m[1]);
+ assert.match(summaries[1],/缺账店.*仓储费待补录.*广告费待复核.*广告费待补录.*广告费待核对/);
+ assert.equal(summaries[1].split('仓储费待补录').length,2);
+ assert.doesNotMatch(summaries[0]+summaries[2],/仓储费待补录|广告费待复核/);
+ assert.doesNotMatch(html,/其他已核记录/);
+ assert.match(html,/2026-11-24 至 2026-11-27.*这四天未登记仓储费.*补录仓储费/);
+ const buttons=controls.filter(c=>['补录仓储费','补录广告费','查看待复核','查看费用单'].includes(c.children));
+ assert.deepEqual(buttons.map(b=>b.children),['补录仓储费','补录仓储费','查看待复核','补录广告费','查看费用单']);
+ buttons.forEach(b=>b.onClick());
+ assert.deepEqual(clicked,gaps);
+ search.onChange({target:{value:'仅缺一天'}});
+ const filtered=render().html;
+ assert.match(filtered,/缺账店/);
+ assert.doesNotMatch(filtered,/另一店|甲店/);
+});
+test('核算链接普通点击在本页打开，保留跨月店铺定位、原生新窗口和无操作回退',()=>{
+ const calls=[],actions={gaps:[],open:()=>assert.fail(),account:(part,id)=>calls.push([part,id])};
+ const {render}=mount(report,actions);
+ const initial=render();
+ const heading=initial.controls.find(c=>c.href?.includes('month=2026-11'));
+ initial.toggle.onClick();
+ const link=render().controls.find(c=>c.href?.endsWith('month=2026-12&to=2026-12-28&shopId=B%262'));
+ let prevented=0;
+ const click=(control,event={})=>control.onClick({button:0,preventDefault(){prevented++;},...event});
+ for(const e of [{metaKey:true},{ctrlKey:true},{shiftKey:true},{altKey:true},{button:1},{defaultPrevented:true}])click(link,e);
+ assert.equal(prevented,0);
+ assert.deepEqual(calls,[]);
+ click(heading);click(link);
+ assert.equal(prevented,2);
+ assert.deepEqual(calls,[[{month:'2026-11',to:'2026-11-30'},undefined],[{month:'2026-12',to:'2026-12-28'},'B&2']]);
+ const fallback=mount(report);
+ fallback.render().toggle.onClick();
+ assert.equal(fallback.render().controls.find(c=>c.href===link.href).onClick,undefined);
 });
 test('Excel 原生数值及百分比回读，空白待核、零费、亏损和七项成本完整保留',()=>{
  const X=require('xlsx'),book=X.utils.book_new();

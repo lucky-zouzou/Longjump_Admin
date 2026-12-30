@@ -11,7 +11,7 @@ import {readFinanceSales} from '../lib/finance-sales-dashboard.mjs';
 const month='2026-11',day=month+'-01',site='马来西亚',channel='TikTok',currency='MYR';
 const range={from:day,to:day};
 
-async function setup(t,{fullyRefunded=false,secondShopGrossDifference=0}={}){
+async function setup(t,{fullyRefunded=false,secondShopGrossDifference=0,skipFees=false}={}){
  const f=costFixture();
  t.after(()=>f.sqlite.close());
  const {db,sqlite,users:{admin,finance}}=f;
@@ -51,6 +51,7 @@ async function setup(t,{fullyRefunded=false,secondShopGrossDifference=0}={}){
    reason:'TEST statement checked',reference:'STATEMENT-'+shopId,...range,gross,refunds,fees,adjustment:0,
    amount:gross-refunds-fees,reconciliationNote:'TEST matched daily shipment',shopId});
   for(const [category,amount] of Object.entries({ads:10,warehouse:3,other:1})){
+   if(skipFees&&category!=='other')continue;
    const payload={action:'costStatementSave',revision:0,shopId,category,...range,currency,amount,
     reference:'TEST '+shopId+' '+category,evidence:'TEST actual expense',confirmed:true};
    const {key}=await mutateStoreCosts(db,finance,payload);
@@ -63,7 +64,7 @@ async function setup(t,{fullyRefunded=false,secondShopGrossDifference=0}={}){
   await mutateOperatingFinance(db,finance,{month,to:day,shopId,action:'save',basis:'actual',values:{},
    evidence:'TEST finance source checks',confirmed:true,version:report.version,sourceHash:row.sourceHash,revision:row.actualVersion});
  }
- return {confirm,read:async()=>(await readFinanceSales(db,finance,range)).profit,
+ return {db,admin,finance,confirm,read:async()=>(await readFinanceSales(db,finance,range)).profit,
   reviseWarehouse:()=>mutateStoreCosts(db,finance,{...warehouse,revision:2,amount:5}),
   reviewWarehouse:()=>reviewCost(warehouse.key,3)};
 }
@@ -76,6 +77,39 @@ function pending(profit,shopId){
  assert.equal(row.profitRate,null);
  assert.ok(row.issues.length);
 }
+
+test('从看板缺项补录仓储和批量广告，独立复核后仍须按店核定，金额与排名只计算一次',async t=>{
+ const {db,admin,finance,confirm}=await setup(t,{skipFees:true});
+ const dashboard=()=>readFinanceSales(db,finance,range);
+ const initial=await dashboard();
+ const items=[];
+ for(const r of initial.costs.warehouse.rows){
+  assert.equal(r.entry,'create');
+  const item={shopId:r.shopId,from:r.date,to:r.to,currency,reference:'TEST split bill',evidence:'TEST documented allocation'};
+  await mutateOperatingFinance(db,finance,{...item,revision:0,category:'warehouse',action:'costStatementSave',amount:'3',confirmed:true});
+  items.push({...item,reference:'TEST split ads',amount:'10'});
+ }
+ assert.equal(items.length,2);
+ await mutateOperatingFinance(db,finance,{action:'costStatementBatchAds',...range,items,confirmed:true});
+ const submitted=await dashboard();
+ for(const kind of ['warehouse','ads']){
+  assert.equal(submitted.costs[kind].knownCnyMinor,null);
+  assert.deepEqual(submitted.costs[kind].rows.map(s=>s.entry),['review','review']);
+ }
+ const ledger=await readOperatingFinance(db,admin,{view:'cost-statements',...range});
+ const pending=ledger.rows.filter(r=>r.status==='pending').map(r=>({key:r.statement_key,revision:r.revision}));
+ assert.equal(pending.length,4);
+ await mutateOperatingFinance(db,admin,{action:'costStatementBatchReview',...range,items:pending,evidence:'TEST independent checks',confirmed:true});
+ const reviewed=await dashboard();
+ assert.equal(reviewed.costs.warehouse.confirmedCnyMinor,900);
+ assert.equal(reviewed.costs.ads.confirmedCnyMinor,3000);
+ assert.equal(reviewed.profit.rankedCount,0);
+ await confirm('1');
+ await confirm('2');
+ const result=await dashboard();
+ assert.equal(result.profit.profitCnyMinor,3600);
+ assert.deepEqual(result.profit.rows.map(r=>[r.shopId,r.rank]),[['2',1],['1',2]]);
+});
 
 test('公司看板按已核定店铺排名，未核定不计利润，核齐后按结算净销售收入加权计算利润率',async t=>{
  const f=await setup(t);
