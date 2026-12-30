@@ -1,5 +1,7 @@
 'use client';
-import {useState} from 'react';
+import {lazy,Suspense,useEffect,useRef,useState} from 'react';
+import type {ProfitActions} from './finance-sales-profit';
+import {useDirtyGuard} from './workspace-hooks';
 import StoreCostStatements from './store-cost-statements';
 import './operating-finance.css';
 import './finance-sales-costs.css';
@@ -13,7 +15,9 @@ const methods={
 };
 const basisLabel={confirmed:'财务已核',reference:'千易参考',missing:'待核实'};
 type Kind=keyof typeof labels;
+type Gap=ProfitActions['gaps'][number];
 type CostRow={
+ shopId?:string;entry?:Gap['mode'];
  date:string;to:string;site:string;channel:string;shop:string;sku:string;qty:number|null;
  reference:string;source:string;basis:keyof typeof basisLabel;currency:string;amountMinor:number|null;
  rate:number|null;cnyMinor:number|null;issue:string;rateMonth:string;
@@ -24,7 +28,7 @@ type Cost={
 };
 type Costs=Partial<Record<Kind,Cost>>|null|undefined;
 type Period={month:string;from:string;to:string;closed:boolean};
-type Props={costs:Costs;periods:Period[];closed:boolean;partiallyClosed:boolean;generatedAt:string;onChanged:()=>void};
+type Props={costs:Costs;periods:Period[];closed:boolean;partiallyClosed:boolean;generatedAt:string;onChanged:()=>void;children?:(actions:ProfitActions)=>React.ReactNode};
 const kinds=Object.keys(labels) as Kind[];
 const currency=new Intl.NumberFormat('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
 const money=(value:number|null|undefined)=>value==null?'—':currency.format(value/100);
@@ -69,12 +73,24 @@ export function appendCostSheets(add:(name:string,values:unknown[][])=>void,cost
  add('店铺费用来源',rows);
 }
 
-function CostDetails({kind,item,frozen}:{kind:Kind;item?:Cost;frozen:boolean}){
+// Only explicitly uncovered ranges may create a new statement. Pending and
+// cross-period records lead back to their original statements.
+function costTarget(category:Kind,r:CostRow,periods:Period[]):Gap|null{
+ if((category!=='warehouse'&&category!=='ads')||!r.shopId||!r.entry)return null;
+ const p=periods.find(p=>p.month===r.date.slice(0,7));
+ if(!p)return null;
+ const from=r.date<p.from?p.from:r.date,to=r.to>p.to?p.to:r.to;
+ if(from>to)return null;
+ return {shopId:r.shopId,category,from,to,mode:r.entry,reason:issue(r)};
+}
+
+function CostDetails({kind,item,frozen,periods,open}:{kind:Kind;item?:Cost;frozen:boolean;periods:Period[];open:ProfitActions['open']}){
+ const editable=kind==='warehouse'||kind==='ads';
  const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(0);
  const needle=query.trim().toLowerCase();
  const rows=(item?.rows??[]).filter(r=>
   (filter==='all'||(filter==='issues'?!!issue(r):r.basis===filter))&&
-  (!needle||[r.date,r.to,r.site,r.channel,r.shop,r.sku,r.reference,r.source,issue(r)].join(' ').toLowerCase().includes(needle)));
+  (!needle||[r.date,r.to,r.site,r.channel,r.shop,r.shopId,r.sku,r.reference,r.source,issue(r)].join(' ').toLowerCase().includes(needle)));
  const pages=Math.max(1,Math.ceil(rows.length/20)),index=Math.min(pages-1,page);
  const empty=item?.rows?.length?'无符合条件的费用来源。':
   !item?.available&&frozen?'旧快照未保存这项费用明细。':'本期暂无来源明细，不能据此认定费用为零。';
@@ -92,8 +108,10 @@ function CostDetails({kind,item,frozen}:{kind:Kind;item?:Cost;frozen:boolean}){
   </div>
   {!rows.length?<p className="fs-empty">{empty}</p>:<div className="fs-table">
    <table><thead><tr><th>日期 / 站点</th><th>店铺 / SKU</th><th>数据来源 / 依据</th>
-    <th className="fs-number">原币金额</th><th className="fs-number">折合人民币</th><th>核对状态 / 异常</th>
-   </tr></thead><tbody>{rows.slice(index*20,index*20+20).map((r,i)=><tr key={i}>
+    <th className="fs-number">原币金额</th><th className="fs-number">折合人民币</th><th>核对状态 / 异常</th>{editable&&<th>操作</th>}
+   </tr></thead><tbody>{rows.slice(index*20,index*20+20).map((r,i)=>{
+    const target=costTarget(kind,r,periods);
+    return <tr key={i}>
     <td data-label="日期 / 站点">{r.date||'日期待核'}{r.to&&r.to!==r.date?' 至 '+r.to:''}<small>{r.site} {r.channel}</small></td>
     <td data-label="店铺 / SKU"><strong>{r.shop||r.sku||'—'}</strong><small>{r.shop&&r.sku}{r.qty!=null?' '+r.qty.toLocaleString('zh-CN')+' 件':''}</small></td>
     <td data-label="来源 / 依据">{r.source||'—'}<small>{r.reference||'—'}</small>{referenceNote(r)&&<small>{referenceNote(r)}</small>}</td>
@@ -101,7 +119,10 @@ function CostDetails({kind,item,frozen}:{kind:Kind;item?:Cost;frozen:boolean}){
     <td data-label="折合人民币" className="fs-number"><strong>{cny(r.cnyMinor)}</strong>
      {r.rate!=null&&<small>{r.rateMonth}，1 {r.currency} = {r.rate} CNY</small>}</td>
     <td data-label="核对状态">{basisLabel[r.basis]}{issue(r)&&<small className="fsc-alert">{issue(r)}</small>}</td>
-   </tr>)}</tbody></table>
+    {editable&&<td data-label="操作">{target?
+     <button type="button" className="btn" onClick={()=>open(target)}>{target.mode==='create'?'立即补录':target.mode==='review'?'查看待复核':'查看费用单'}</button>:
+     <small>{r.entry?'仅可查看':'—'}</small>}</td>}
+   </tr>;})}</tbody></table>
   </div>}
   {pages>1&&<div className="fs-pagination">
    <span>{index+1} / {pages} 页</span>
@@ -111,37 +132,73 @@ function CostDetails({kind,item,frozen}:{kind:Kind;item?:Cost;frozen:boolean}){
  </div>;
 }
 
-function CostEntry({periods,generatedAt,onChanged}:Pick<Props,'periods'|'generatedAt'|'onChanged'>){
- const yesterday=Number.isFinite(Date.parse(generatedAt))?new Date(Date.parse(generatedAt)+8*3600000-86400000).toISOString().slice(0,10):'';
- const open=periods.filter(p=>p.closed===false&&p.from<=yesterday&&p.from<=p.to&&p.from.slice(0,7)===p.month&&p.to.slice(0,7)===p.month)
-  .map(p=>({...p,to:p.to>yesterday?yesterday:p.to}));
- const [active,setActive]=useState('');
- const selected=open.find(p=>p.month===active);
- return <div className="fsc-entry">
-  <div className="fsc-months">
-   <strong>仓储与广告费用登记、复核</strong>
-   {open.length===0?<span>当前范围没有可登记的完整日。</span>:open.map(p=>
-    <button type="button" className="btn" key={p.month} aria-expanded={active===p.month}
-     onClick={()=>setActive(active===p.month?'':p.month)}>{active===p.month?'收起':'展开'} {p.from} 至 {p.to}</button>)}
+const Accounting=lazy(()=>import('./operating-finance'));
+type Panel={mode:'account';month:string;to:string;shopId?:string}|
+ {mode:Gap['mode']|'import';from:string;to:string;shopId?:string;category?:Gap['category']};
+
+function CostDialog({panel,onChanged,onClose}:{panel:Panel;onChanged:()=>void;onClose:()=>void}){
+ const ref=useRef<HTMLDialogElement>(null),confirmLeave=useDirtyGuard(false);
+ const [busy,setBusy]=useState(false);
+ useEffect(()=>{
+  const el=ref.current!;
+  el.showModal();
+  return ()=>el.close();
+ },[]);
+ function close(){if(!busy&&confirmLeave())onClose();}
+ const title=panel.mode==='account'?'财务核定':panel.mode==='import'?'批量导入广告消耗':
+  panel.mode==='review'?'费用待复核':panel.mode==='create'?(panel.category==='ads'?'登记广告费':'登记仓储费'):'费用台账';
+ return <dialog ref={ref} className={'fsc-dialog fsc-dialog-'+panel.mode} aria-label={title}
+  onCancel={e=>{e.preventDefault();close();}}>
+  <header><h2>{title}</h2>
+   <button type="button" className="btn" disabled={busy} onClick={close}>关闭</button>
+  </header>
+  <div className="fsc-body">
+   {panel.mode==='account'?<Suspense fallback={<p role="status">正在加载店铺核算…</p>}>
+    <Accounting initialMonth={panel.month} focus={panel} onChanged={onChanged}/>
+   </Suspense>:<>
+    <p className="fsc-scope">{panel.from} 至 {panel.to} · 北京时间已结束的完整日</p>
+    {panel.category==='warehouse'&&<p>平台已代扣并计入结算的履约费请勿重复登记为仓储费用。</p>}
+    <StoreCostStatements {...panel} onChanged={onChanged} onClose={onClose} onBusyChange={setBusy}/>
+   </>}
   </div>
-  {selected&&<div className="of-detail">
-   <p>只登记已结束的完整日。平台已代扣并计入结算的履约费请勿重复登记为仓储费用。</p>
-   <StoreCostStatements key={selected.from+selected.to} from={selected.from} to={selected.to} onChanged={onChanged}/>
-  </div>}
- </div>;
+ </dialog>;
 }
 
-export default function FinanceSalesCosts({costs,periods,closed,partiallyClosed,generatedAt,onChanged}:Props){
+export default function FinanceSalesCosts({costs,periods,closed,partiallyClosed,generatedAt,onChanged,children}:Props){
  const [active,setActive]=useState<Kind|null>(null);
+ const [month,setMonth]=useState(''),[panel,setPanel]=useState<Panel|null>(null);
  const frozen=closed||partiallyClosed;
- return <section className="fs-section fsc" aria-label="线上店铺费用">
+ const yesterday=Number.isFinite(Date.parse(generatedAt))?new Date(Date.parse(generatedAt)+8*3600000-86400000).toISOString().slice(0,10):'';
+ const open=closed?[]:(periods||[]).filter(p=>p.closed===false&&p.from<=yesterday&&p.from<=p.to&&p.from.slice(0,7)===p.month&&p.to.slice(0,7)===p.month)
+  .map(p=>({...p,to:p.to>yesterday?yesterday:p.to}));
+ const selected=open.find(p=>p.month===month)??open.at(-1);
+ const gaps:Gap[]=[];
+ for(const category of ['warehouse','ads'] as const){
+  for(const r of costs?.[category]?.rows??[]){
+   const gap=costTarget(category,r,open);
+   if(gap&&gap.reason)gaps.push(gap);
+  }
+ }
+ const actions:ProfitActions={gaps,open:gap=>setPanel(gap),account:(p,shopId)=>setPanel({...p,shopId,mode:'account'})};
+ return <>
+ <section className="fs-section fsc" aria-label="线上店铺费用">
   <div className="fs-section-title"><div><h2>线上店铺费用</h2><p>{scope} 点击项目查看明细。</p></div>
    <span>来源同步时间按北京时间显示</span></div>
+  {selected?<div className="fsc-months">
+   <div><strong>费用账期</strong>
+    {open.length>1?<select aria-label="选择费用登记账期" value={selected.month} onChange={e=>setMonth(e.target.value)}>
+     {open.map(p=><option key={p.month} value={p.month}>{p.from} 至 {p.to}</option>)}
+    </select>:<span>{selected.from} 至 {selected.to}</span>}
+   </div>
+   <button className="btn" type="button" onClick={()=>setPanel({...selected,mode:'view'})}>费用台账</button>
+   <button className="btn primary" type="button" onClick={()=>setPanel({...selected,mode:'review'})}>集中待复核</button>
+  </div>:<p className="fsc-alert">{closed?'已关账，仅可查看费用快照。':'当前范围没有可登记的完整日。'}</p>}
   <div className="fsc-grid">
    {kinds.map(kind=>{
     const item=costs?.[kind],state=quality(item,frozen),sync=stamp(item?.syncedAt);
     const gaps=[state==='待核实'?'':state,item?.missingAmountCount?'缺金额 '+item.missingAmountCount+' 条':'',item?.missingRateCount?'缺汇率 '+item.missingRateCount+' 条':''].filter(Boolean);
-    return <button type="button" key={kind} className="fsc-item" aria-expanded={kind===active}
+    return <div key={kind} className="fsc-card">
+     <button type="button" className="fsc-item" aria-expanded={kind===active}
      onClick={()=>setActive(kind===active?null:kind)}>
      <span className="fsc-name">{labels[kind]}<span aria-hidden="true">{active===kind?'−':'＋'}</span></span>
      <strong>{item?.knownCnyMinor==null?'待核实':cny(item.knownCnyMinor)}</strong>
@@ -150,10 +207,18 @@ export default function FinanceSalesCosts({costs,periods,closed,partiallyClosed,
      {gaps.length>0&&<span className="fsc-alert">{gaps.join('，')}</span>}
      {(kind==='product'||kind==='platform')&&<small>{sync?'千易同步于 '+sync:'未提供千易同步时间'}</small>}
      {(kind==='warehouse'||kind==='ads')&&<small>{kind==='ads'?'仅计实际消耗，不含充值':'按店铺费用单的账期统计'}</small>}
-    </button>;
+    </button>
+    {selected&&(kind==='warehouse'||kind==='ads')&&<div className="fsc-actions">
+     <button type="button" onClick={()=>setPanel({...selected,mode:'create',category:kind})}>
+      {kind==='ads'?'＋登记广告费':'＋登记仓储费'}</button>
+     {kind==='ads'&&<button type="button" onClick={()=>setPanel({...selected,mode:'import',category:'ads'})}>批量导入</button>}
+    </div>}
+    </div>;
    })}
   </div>
-  {active&&<CostDetails key={active} kind={active} item={costs?.[active]} frozen={frozen}/>}
-  {!closed&&<CostEntry periods={periods||[]} generatedAt={generatedAt} onChanged={onChanged}/>}
- </section>;
+  {active&&<CostDetails key={active} kind={active} item={costs?.[active]} frozen={frozen} periods={open} open={actions.open}/>}
+ </section>
+ {children?.(actions)}
+ {panel&&<CostDialog panel={panel} onClose={()=>setPanel(null)} onChanged={onChanged}/>}
+ </>;
 }

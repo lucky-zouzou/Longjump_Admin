@@ -1,0 +1,47 @@
+.store-ads-import {
+  min-width: 0;
+  color: #405f63;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.store-ads-import p { margin: 10px 0; }
+.store-ads-import .sai-actions,
+.store-ads-import .sai-actions label,
+.store-ads-import .of-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.store-ads-import .sai-actions input[type="file"] { width: 16rem; max-width: 100%; }
+.store-ads-import [role="alert"], .store-ads-import .sai-warning { color: #9d4316; }
+.store-ads-import .table-wrap { overflow: auto; max-height: 23rem; max-width: 100%; }
+.store-ads-import table { width: 100%; min-width: 840px; table-layout: fixed; }
+.store-ads-import th, .store-ads-import td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  vertical-align: top;
+  padding: 9px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.store-ads-import th { position: sticky; top: 0; background: #edf4f1; z-index: 1; }
+.store-ads-import th:first-child { width: 56px; }
+.store-ads-import th:nth-child(3) { width: 126px; }
+.store-ads-import th:nth-child(5) { width: 25%; }
+.store-ads-import small { display: block; font-size: 12px; color: #526972; }
+.store-ads-import .sai-issue td { background: #fffaef; }
+.store-ads-import .of-confirm { margin: 14px 0; flex-wrap: nowrap; align-items: flex-start; }
+.store-ads-import .of-confirm input { flex: none; }
+@media (max-width: 640px) {
+  .store-ads-import .sai-actions label { order: 1; width: 100%; }
+  .store-ads-import .sai-actions input[type="file"] { width: 100%; }
+  .store-ads-import .table-wrap { max-height: 48vh; }
+  .store-ads-import table, .store-ads-import tbody, .store-ads-import tr { display: block; min-width: 0; }
+  .store-ads-import thead { display: none; }
+  .store-ads-import tr { margin-bottom: 8px; border: 1px solid #dce8e4; border-radius: 10px; overflow: hidden; }
+  .store-ads-import td { display: block; padding: 6px 10px 6px 94px; position: relative; }
+  .store-ads-import td::before { content: attr(data-label); position: absolute; left: 10px; color: #526972; font-size: 12px; }
+}

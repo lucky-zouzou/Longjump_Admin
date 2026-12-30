@@ -52,10 +52,14 @@ test('千易同步后经营看板取发货数与结算收费，录入结算单�
  assert.equal(c.platform.rows[0].shop,'TEST');
  assert.equal(c.ads.knownCnyMinor,null);
  assert.equal(c.warehouse.knownCnyMinor,null);
+ assert.equal(c.warehouse.rows[0].shopId,'1');
+ assert.equal(c.warehouse.rows[0].entry,'create');
+ assert.equal(c.ads.rows[0].entry,'create');
  const ads=await f.enter('ads',10),warehouse=await f.enter('warehouse',0);
  const pending=await f.read();
  assert.equal(pending.costs.ads.knownCnyMinor,null);
  assert.match(pending.costs.ads.rows[0].issue,/复核/);
+ assert.equal(pending.costs.ads.rows[0].entry,'review');
  await f.verify(ads);
  await f.verify(warehouse);
  await mutateFinanceLedger(f.db,f.users.finance,{action:'document',kind:'platform_settlement',businessKey:'SETTLEMENT-1',revision:0,businessDate:day,
@@ -64,6 +68,7 @@ test('千易同步后经营看板取发货数与结算收费，录入结算单�
  const revised=await f.read();
  assert.equal(revised.costs.ads.confirmedCnyMinor,1000);
  assert.equal(revised.costs.warehouse.confirmedCnyMinor,0);
+ assert.equal(revised.costs.warehouse.rows[0].entry,'view');
  assert.equal(revised.costs.platform.confirmedCnyMinor,750);
  assert.equal(revised.costs.platform.referenceCnyMinor,null);
  assert.equal(revised.costs.platform.knownCnyMinor,750);
@@ -114,6 +119,7 @@ test('不拆分跨日账单，完整覆盖才标为已齐，连续缺日合并�
  const partial=(await f.read()).costs.warehouse;
  assert.equal(partial.knownCnyMinor,null);
  assert.match(partial.rows[0].issue,/不按天分摊/);
+ assert.equal(partial.rows[0].entry,'view');
  const full=(await f.read(day,'2026-10-21')).costs.warehouse;
  assert.equal(full.complete,true);
  assert.equal(full.knownCnyMinor,10000);
