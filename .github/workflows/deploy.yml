@@ -231,8 +231,8 @@ jobs:
           exit "$check_status"
 
       - name: Observe first scheduled Qianyi sources after activation
-        if: github.event_name == 'push' && github.event.before == '141959fb2752b7f3cddd90a1e34755fa094290ff'
-        timeout-minutes: 17
+        if: github.event_name == 'push' && github.event.before == '3d3df35c38e33ad0c2f8e916631921c3c49b51f9'
+        timeout-minutes: 21
         run: |
           set -euo pipefail
           started=$(ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \

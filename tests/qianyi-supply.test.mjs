@@ -88,5 +88,36 @@ test('invalid data or repeated source identity prevents replacing a good snapsho
   await assert.rejects(read('supplyPurchase',rows),{code:'INVALID_SUPPLY'});
  }
  const p={orderNumber:'S1',trackingNumber:'0001',status:'CREATED'};
- await assert.rejects(read('supplyTracking',[p,p]),{code:'INVALID_SUPPLY'});
+ await assert.rejects(read('supplyTracking',[p,p]),{code:'NO_VALID_TRACKING'});
+});
+
+test('incomplete package records do not erase valid tracking or attach suspect rows to stores',async()=>{
+ const p={orderNumber:'S1',trackingNumber:'0001',onlineOrderId:'0002',carrier:'ABC',status:'CREATED',...privateData};
+ const orders=[{orderNumber:'S1',onlineOrderNumber:'0002',shopId:9,shop:'MY'}];
+ const {result}=await read('supplyTracking',[p,{...p,trackingNumber:''},{...p,trackingNumber:'0002',status:null},
+  {...p,trackingNumber:'0003',onlineOrderId:Number.MAX_SAFE_INTEGER+1},{...p,trackingNumber:'0004',onlineOrderId:'123'},
+  {...p,trackingNumber:'0005',carrier:{phone:'PRIVATE'}},{...p,orderNumber:''}],{orders});
+ assert.equal(result.length,7);
+ assert.equal(result[0].shopId,'9');
+ assert.equal(result[0].issue,null);
+ assert.ok(result.slice(1).every(r=>r.issue.startsWith('待核')&&r.shopId===null&&r.shop===null));
+ assert.equal(result[1].trackingNumber,null);
+ assert.equal(result[2].status,null);
+ assert.equal(result[3].onlineOrderId,null);
+ assert.match(result[4].issue,/不一致/);
+ assert.equal(result[5].carrier,null);
+ assert.equal(result[6].orderNumber,null);
+ await assert.rejects(read('supplyTracking',[{eventList:[]},{}]),{code:'NO_VALID_TRACKING'});
+});
+test('repeated packages never become two shipments and conflicting statuses are withheld',async()=>{
+ const p={orderNumber:'S1',trackingNumber:'0001',onlineOrderId:'0002',carrier:'ABC',status:'CREATED'};
+ const orders=[{orderNumber:'S1',onlineOrderNumber:'0002',shopId:9,shop:'MY'}];
+ const {result}=await read('supplyTracking',[p,{...p,trackingNumber:'0002'},p,{...p,status:'DELIVERED'}],{orders});
+ assert.equal(result.length,2);
+ assert.equal(result[0].occurrences,3);
+ assert.equal(result[0].status,null);
+ assert.equal(result[0].shopId,null);
+ assert.match(result[0].issue,/重复/);
+ assert.equal(result[1].shopId,'9');
+ assert.equal(result[1].occurrences,1);
 });

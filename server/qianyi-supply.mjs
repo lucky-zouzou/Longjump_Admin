@@ -105,13 +105,51 @@ async function tracking(ctx){
   if(!active(order)||!order.orderNumber)continue;
   orders.set(order.orderNumber,orders.has(order.orderNumber)?null:order);
  }
- return validateRows(rows,r=>JSON.stringify([token(r.orderNumber,true),token(r.trackingNumber,true),token(r.onlineOrderId)])).map(r=>{
-  const orderNumber=token(r.orderNumber,true),onlineOrderId=token(r.onlineOrderId);
-  const o=orders.get(orderNumber);
-  const linked=o&&(!onlineOrderId||!o.onlineOrderNumber||o.onlineOrderNumber===onlineOrderId);
-  return {orderNumber,onlineOrderId,trackingNumber:token(r.trackingNumber,true),carrier:token(r.carrier),status:token(r.status,true),
-   shopId:linked?token(o.shopId):null,shop:linked?token(o.shop):null};
- });
+ // The carrier feed is a status lookup, never a quantity or settlement feed.
+ // Retain each incomplete row as an unlinked issue. Don't let one missing
+ // package number invalidate the unrelated orders in a fully read page set.
+ if(!Array.isArray(rows))invalid();
+ const packets=new Map(),result=[];
+ const field=value=>{
+  try{return token(value);}catch(e){if(e.code==='INVALID_SUPPLY')return null;throw e;}
+ };
+ for(const [index,r] of rows.entries()){
+  if(!active(r))continue;
+  const orderNumber=field(r.orderNumber),trackingNumber=field(r.trackingNumber);
+  const onlineOrderId=field(r.onlineOrderId),status=field(r.status),carrier=field(r.carrier);
+  const order=orders.get(orderNumber);
+  const issues=[];
+  if(!orderNumber)issues.push('系统单号缺失或格式异常');
+  if(!trackingNumber)issues.push('物流跟踪号缺失或格式异常');
+  if(!status)issues.push('物流状态缺失或格式异常');
+  if(!onlineOrderId)issues.push('线上订单号缺失或格式异常');
+  if(!carrier&&r.carrier!=null&&r.carrier!=='')issues.push('承运商格式异常');
+  if(order===null)issues.push('系统单号对应多笔订单');
+  if(order?.onlineOrderNumber&&onlineOrderId&&order.onlineOrderNumber!==onlineOrderId)issues.push('线上订单号不一致');
+  const linked=order&&!issues.length;
+  const row={orderNumber,onlineOrderId,trackingNumber,carrier,status,
+   shopId:linked?field(order.shopId):null,shop:linked?field(order.shop):null,
+   sourceRow:index+1,occurrences:1,issue:issues.length?'待核 · '+issues.join('、'):null};
+  if(orderNumber&&trackingNumber){
+   const id=JSON.stringify([orderNumber,trackingNumber,onlineOrderId]);
+   const other=packets.get(id);
+   if(other){
+    // No timestamp identifies a winner. Keep one unlinked exception, with
+    // the original occurrence count, and never infer a delivered status.
+    other.occurrences++;
+    other.shopId=other.shop=other.status=null;
+    if(other.carrier!==carrier)other.carrier=null;
+    other.issue='同一订单和运单重复，物流状态待核';
+    continue;
+   }
+   packets.set(id,row);
+  }
+  result.push(row);
+ }
+ // A wholly unrecognizable response must not replace a valid prior snapshot.
+ if(result.length&&!result.some(r=>r.orderNumber&&r.trackingNumber&&r.status))
+  throw Object.assign(new Error('未返回可核对的物流记录'),{status:502,code:'NO_VALID_TRACKING'});
+ return result;
 }
 async function warehouseLogistics({c,text,warehouses=[]}){
  // Unlike the other APIs this takes exactly one warehouse and is not paginated.
@@ -144,6 +182,7 @@ export const supplyFeeds=[
  }},
  {key:'supplyTracking',label:'物流状态',load:tracking,columns:{
   orderNumber:'系统单号',onlineOrderId:'线上订单号',trackingNumber:'物流跟踪号',status:'状态',carrier:'承运商',shop:'店铺',shopId:'店铺 ID',
+  issue:'待核原因',sourceRow:'本次返回顺序',occurrences:'来源条数',
  }},
  {key:'supplyWarehouseLogistics',label:'仓库物流方式',lookup:true,placeholder:'输入完整仓库名',load:warehouseLogistics,columns:{
   warehouseName:'千易仓库名称',logisticsName:'物流方式',id:'物流 ID',
