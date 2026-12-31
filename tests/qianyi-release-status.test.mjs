@@ -24,9 +24,12 @@ test('release observer only reports scheduled source evidence from this activati
  insert.run('extraState','orderPickup',1,'current','[{"status":"failed","message":"private","code":"SERVICE_TYPE_NOT_ALLOW"}]');
  insert.run('extraState','lazadaTrade',1,'current','[{"status":"skipped"}]');
  insert.run('extraState','stockDaily',1,'old','[{"status":"success"}]');
+ insert.run("extra","supplyTracking",1,"current",JSON.stringify([{occurrences:2,orderNumber:"private",onlineOrderId:"private",trackingNumber:"private"}]));
+ insert.run("extraState","supplyTracking",1,"current",JSON.stringify([{status:"success",issues:1}]));
  db.exec('PRAGMA query_only=ON');
  const report=check();
  assert.equal(report.sources.length,22);
+ assert.deepEqual({...report.sources.find(x=>x.key==="supplyTracking").checks},{repeated:1,noTracking:0,noOrder:0,noOnline:0,noStatus:0,mismatch:0});
  assert.deepEqual(report.sources[0],{key:'orderCost',status:'success',rows:142,issues:3});
  assert.deepEqual(report.sources[1],{key:'orderPickup',status:'failed',code:'SERVICE_TYPE_NOT_ALLOW'});
  assert.equal(report.sources.find(x=>x.key==='lazadaTrade').status,'skipped');

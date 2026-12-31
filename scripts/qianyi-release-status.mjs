@@ -14,8 +14,20 @@ export function observe(sql,since){
  const current=new Set(sql.prepare("SELECT scope FROM qianyi_snapshots WHERE kind='extraState' AND run_id=?").all(run.id).map(x=>x.scope));
  const sources=sourceStatus(sql).filter(x=>!x.lookup).map(({key,attempt,last})=>{
   if(!current.has(key))return {key,status:'unverified'};
-  if(attempt?.status==='success'&&last?.run_id===run.id)
-   return {key,status:'success',rows:last.count,issues:attempt.issues};
+  if(attempt?.status==='success'&&last?.run_id===run.id){
+   const out={key,status:'success',rows:last.count,issues:attempt.issues};
+   if(key==='supplyTracking'&&attempt.issues){
+    // Count categories only. Never log the issue text, carrier or order IDs.
+    out.checks=sql.prepare("SELECT count(*) FILTER (WHERE json_extract(p.value,'$.occurrences')>1) AS repeated,"+
+     "count(*) FILTER (WHERE json_extract(p.value,'$.trackingNumber') IS NULL) AS noTracking,"+
+     "count(*) FILTER (WHERE json_extract(p.value,'$.orderNumber') IS NULL) AS noOrder,"+
+     "count(*) FILTER (WHERE json_extract(p.value,'$.onlineOrderId') IS NULL) AS noOnline,"+
+     "count(*) FILTER (WHERE json_extract(p.value,'$.status') IS NULL AND json_extract(p.value,'$.occurrences')=1) AS noStatus,"+
+     "count(*) FILTER (WHERE instr(json_extract(p.value,'$.issue'),'不一致')>0) AS mismatch "+
+     "FROM qianyi_snapshots s,json_each(s.payload_json) p WHERE s.kind='extra' AND s.scope=? AND s.run_id=?").get(key,run.id);
+   }
+   return out;
+  }
   if(attempt?.status==='failed')
    return {key,status:'failed',code:/^[A-Z0-9_.-]{1,56}$/.test(attempt.code||'')?attempt.code:'SOURCE_INVALID'};
   return {key,status:attempt?.status==='skipped'?'skipped':'unverified'};
@@ -28,7 +40,7 @@ if(import.meta.main){
  const since=new Date(process.argv[3]).toISOString();
  const sql=new DatabaseSync(resolve(process.env.LOONGJUMP_DATA_DIR||'./data','business.sqlite'),{readOnly:true,timeout:3000});
  try{
-  const deadline=Date.now()+15*60_000;
+  const deadline=Date.now()+19*60_000;
   let result;
   do{
    result=await withReadSnapshot(sql,()=>observe(sql,since));
