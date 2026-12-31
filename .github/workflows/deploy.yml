@@ -229,3 +229,14 @@ jobs:
           cat "$RUNNER_TEMP/storage-after.json" >> "$GITHUB_STEP_SUMMARY"
           printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
           exit "$check_status"
+
+      - name: Observe first scheduled Qianyi sources after activation
+        if: github.event_name == 'push' && github.event.before == '141959fb2752b7f3cddd90a1e34755fa094290ff'
+        timeout-minutes: 17
+        run: |
+          set -euo pipefail
+          started=$(ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+            "docker inspect --format '{{.State.StartedAt}}' loong-jump-v17-app-1")
+          [[ "$started" =~ ^[0-9T:.-]+Z$ ]]
+          ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes root@47.238.71.113 \
+            "docker exec loong-jump-v17-app-1 node scripts/qianyi-release-status.mjs ${{ github.sha }} $started"

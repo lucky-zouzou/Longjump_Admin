@@ -1,9 +1,15 @@
+import {catalogServices} from './qianyi-catalog.mjs';
+import {supplyServices} from './qianyi-supply.mjs';
+import {orderServices} from './qianyi-order-cost.mjs';
+import {moneyServices} from './qianyi-money-reports.mjs';
+import {stockReportServices} from './qianyi-stock-reports.mjs';
 import {createHash} from 'node:crypto';
 import {readFileSync,statSync} from 'node:fs';
 
 // An explicit service allowlist keeps this connector incapable of ERP mutations.
 export const QIANYI_SERVICES=Object.freeze({
- QUERY_SHOP_LIST:'shop',QUERY_WAREHOUSE_LIST:'warehouse',QUERY_SIMPLE_LIST_SKU:'sku',QUERY_SYS_SKU_LIST_SKU:'sku',
+ ...catalogServices,...supplyServices,...orderServices,...moneyServices,...stockReportServices,
+ QUERY_SHOP_LIST:'shop',QUERY_WAREHOUSE_LIST:'warehouse',QUERY_SIMPLE_LIST_SKU:'sku',
  QUERY_SALES_ORDER_LIST:'salesOrder',QUERY_SALES_ORDER_NUMBER_LIST:'salesOrder',
  QUERY_ASN_LIST:'asn',QUERY_RETURN_ORDER_LIST:'returnOrder',QUERY_SIMPLE_LIST_INVENTORY_V2:'inventory',QUERY_INVENTORY_LOG_LIST:'inventory',
  QUERY_SHOPEE_TRANSACTION_DETAIL_LIST:'report',QUERY_TIKTOK_TRANSACTION_DETAIL_LIST:'report',
@@ -21,7 +27,7 @@ export function signQianyi(params,secret){return createHash('md5').update(Object
 export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms=>new Promise(r=>setTimeout(r,ms))}={}){
  let lastAt=0,tail=Promise.resolve();
  async function query(serviceType,bizParam){
-  const endpoint=QIANYI_SERVICES[serviceType];
+  const endpoint=typeof serviceType==='string'&&Object.hasOwn(QIANYI_SERVICES,serviceType)&&QIANYI_SERVICES[serviceType];
   if(!endpoint)throw qianyiError(400,'千易连接仅允许已授权的查询接口','SERVICE_NOT_ALLOWED');
   if(!config||!hosts.has(config.baseUrl))throw qianyiError(503,'请配置千易服务端凭据','CONFIGURATION');
   // Serialize calls and cap request rate to avoid bursts from pagination and jobs.
@@ -40,11 +46,12 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    return result;
   }finally{release();}
  }
- async function list(serviceType,params={},maxPages=500){
+ async function list(serviceType,params={},maxPages=500,pageSize=200){
+  if(!Number.isInteger(pageSize)||pageSize<1||pageSize>200)throw qianyiError(400,'分页大小无效','INVALID_PAGE_SIZE');
   let rows=[],total=null;const pageHashes=new Set();
   const logIds=serviceType==='QUERY_INVENTORY_LOG_LIST'?new Set():null;
   for(let page=1;page<=maxPages;page++){
-   const request={...params,page,pageSize:200};
+   const request={...params,page,pageSize};
    let d;
    try{d=await query(serviceType,request);}
    catch(error){
@@ -60,7 +67,11 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
    if(d.result.length){const h=createHash('sha256').update(JSON.stringify(d.result)).digest('hex');if(pageHashes.has(h))throw qianyiError(502,'千易重复返回同一页，已停止同步','REPEATED_PAGE');pageHashes.add(h);}
    rows.push(...d.result);
    if(total!==null&&rows.length>total)throw qianyiError(502,'千易分页数量不一致','INCOMPLETE_PAGE');
-   if(d.result.length<200&&total!==null&&rows.length!==total)throw qianyiError(502,'千易数据未完整返回，保留上次结果','INCOMPLETE_PAGE');
+   // Some reports page by SKU, returning several warehouse rows for one SKU.
+   // Honor explicit hasMore even when the physical row count differs from pageSize.
+   if(d.hasMore!=null&&typeof d.hasMore!=='boolean'||d.hasMore===true&&(!d.result.length||rows.length===total))
+    throw qianyiError(502,'千易分页标记与数据不一致','INCOMPLETE_PAGE');
+   if((d.hasMore===false||d.hasMore==null&&d.result.length<pageSize)&&total!==null&&rows.length!==total)throw qianyiError(502,'千易数据未完整返回，保留上次结果','INCOMPLETE_PAGE');
    // A shifted page can repeat just one log and conceal a missing shipment line
    // even when the reported total and every whole-page hash look correct.
    if(logIds)for(const row of d.result){
@@ -70,7 +81,7 @@ export function createQianyiClient(config,{fetchImpl=fetch,now=Date.now,pause=ms
     if(logIds.has(key))throw qianyiError(409,'千易同仓库存流水编号重复，本次流水未用于核对，请重新同步','DUPLICATE_LOG_ID');
     logIds.add(key);
    }
-   if(rows.length===total||d.result.length<200)return rows;
+   if(d.hasMore===false||rows.length===total||d.hasMore==null&&d.result.length<pageSize)return rows;
   }
   throw qianyiError(502,'千易查询超过单次处理范围，请缩短日期范围','PAGE_LIMIT');
  }
