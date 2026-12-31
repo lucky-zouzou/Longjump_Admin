@@ -37,3 +37,19 @@
   .sta-grid :is(th,td) {padding:8px 5px}
   .sta-dialog .sta-actions input,.sta-dialog .sta-heading select {flex-basis:100%;width:100%}
 }
+.sta-split {background:#f1f7f4;border:1px solid #d3e6dd;border-radius:12px;padding:12px 14px}
+.sta-split-head,.sta-split-head>div {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sta-split-head {justify-content:space-between}
+.sta-split-head .btn {padding:6px 10px;min-height:34px;font-size:13px}
+.sta-amounts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0 6px}
+.sta-amounts label {display:block;color:#4d6861;font-size:12px}
+.sta-amounts strong,.sta-amounts input {display:block;margin-top:4px;font-size:15px;color:#124d40;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sta-amounts input {width:100%;padding:6px 8px;min-width:0;box-sizing:border-box}
+.sta-badge {display:inline-block;margin-left:6px;color:#116752;font-size:12px;font-weight:500}
+@media(max-width:640px),(max-height:640px) {
+  .sta-dialog form {max-height:none}
+  .sta-split {padding:10px}
+  .sta-amounts {gap:6px}
+  .sta-split-head .btn {padding:5px 8px}
+  .sta-grid {max-height:48dvh}
+}
