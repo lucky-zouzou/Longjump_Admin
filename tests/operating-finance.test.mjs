@@ -1,6 +1,7 @@
 import {readClosureCenter,mutateClosureCenter} from '../lib/closure-center.mjs';
 import {reconciliationTasks} from '../lib/reconciliation-work.mjs';
 import {mutateStoreCosts} from '../lib/store-cost-statements.mjs';
+import {saveSalesTarget} from '../lib/sales-targets.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture} from './fixtures.mjs';
@@ -52,6 +53,44 @@ test('manual financial follow-up records owner and review date, closes only afte
  assert.equal(f.sqlite.prepare('SELECT COUNT(*) n FROM agent_pilot_events').get().n,0);
 });
 
+
+test('经营核算只对照同月同店目标，预算不作广告费用且调整目标不改变财务核定',async t=>{
+ const f=await setup(t),{admin,finance,malaysia}=f.users;
+ f.sqlite.prepare('INSERT INTO operator_shop_assignments(shop_id,user_id,source,assigned_by,updated_at) VALUES(?,?,?,?,?)').run('1',malaysia.id,'TEST',admin.id,day);
+ const set=(period,version,budgetCny)=>saveSalesTarget(f.db,admin,{month:period,site:malaysia.site,channel:malaysia.channel,
+  shopId:'1',ownerId:malaysia.id,revenueCny:'120.10',quantity:8,budgetCny,version,note:'TEST PRIVATE NOTE',reason:'TEST allocation'});
+ const read=async(actor=admin)=>f.read(actor,{targets:'shop'});
+ await set('2026-10',0,'50');
+ assert.equal((await read()).rows[0].monthlyTarget,null);
+ await set(month,0,'0');
+ const r=await read(finance);
+ const target={revenueMinor:12010,quantity:8,budgetMinor:0};
+ assert.deepEqual(r.rows[0].monthlyTarget,target);
+ assert.equal(r.rows[0].automatic.actual.ads,null);
+ assert.equal(r.rows[1].monthlyTarget,null);
+ assert.deepEqual((await read(malaysia)).rows.map(s=>s.monthlyTarget),[target]);
+ assert.equal((await read(f.users.indonesia)).rows.length,0);
+ const p={action:'costStatementSave',revision:0,shopId:'1',category:'ads',from:day,to:day,currency:'MYR',amount:10,reference:'ADS-STMT',evidence:'TEST actual advertising',confirmed:true};
+ const statement=await mutateStoreCosts(f.db,finance,p);
+ assert.equal((await read()).rows[0].automatic.actual.ads,null);
+ await mutateStoreCosts(f.db,admin,{action:'costStatementReview',key:statement.key,revision:1,evidence:'TEST independent review'});
+ await f.save('actual');
+ const before=await read();
+ assert.equal(before.rows[0].automatic.actual.ads,1500);
+ assert.equal(before.rows[0].actual.ads,base.ads);
+ await set(month,1,'14.99');
+ const after=await read();
+ assert.equal(after.rows[0].monthlyTarget.budgetMinor,1499);
+ assert.equal(after.rows[0].sourceHash,before.rows[0].sourceHash);
+ assert.equal(after.rows[0].actualStale,false);
+ assert.deepEqual(after.summary,before.summary);
+ f.sqlite.prepare("UPDATE sales_shop_targets SET owner_id=? WHERE month=?").run(f.users.indonesia.id,month);
+ assert.equal((await read(malaysia)).rows[0].monthlyTarget,null);
+ const frozen=await operatingFinanceSnapshot(f.db,{month,from:day,to:day});
+ assert.equal(frozen.rows[0].monthlyTarget,undefined);
+ f.sqlite.prepare('INSERT INTO finance_period_events VALUES(?,?,?,?,?,?,?,?)').run('target-close',month,1,'closed',JSON.stringify({operatingFinance:frozen}),'TEST close',admin.id,day);
+ assert.equal((await read()).rows[0].monthlyTarget,undefined);
+});
 
 test('reviewed expense statements feed real store report, corrections invalidate previous financial approval',async t=>{
  const f=await setup(t);let r=await f.read(),row=r.rows.find(s=>s.id==='1');assert.equal(row.automatic.actual.ads,null);
