@@ -1,4 +1,5 @@
 "use client";
+import QprofitPanel from './qprofit-panel';
 import FinanceSalesSource from './finance-sales-source';
 import FinanceSalesCosts,{appendCostSheets} from './finance-sales-costs';
 import FinanceSalesProfit,{appendProfitSheets} from './finance-sales-profit';
@@ -58,6 +59,7 @@ export default function FinanceSalesDashboard({initialMonth='',initialReviewId='
  {error&&<p className="fs-error" role="alert">{error}</p>}<PendingStatus active={loading&&!!data} label="正在更新，当前显示上次核对结果…"/>{!data&&!error&&<WorkspaceSkeleton kind="dashboard" label="正在核对销售、回款和寄样台账…"/>}
  {data&&<><div className="fs-period"><span className={data.closed?'fs-state':'fs-state fs-live'}>{data.closed?'已关账 · 封存数据':data.partiallyClosed?'含已关账月份 · 分月核对':'未关账 · 随台账更新'}</span><span>{data.from} 至 {data.cutoff}</span><span>人民币 · 月度财务汇率</span></div>
  <div className="fs-metrics"><Metric primary label="所选期间销售" value={cny(data.sales.knownCnyMinor)} note="已登记、可折算部分" onClick={()=>go('sales')}/><Metric label="所选期间净回款" value={cny(data.cash.knownCnyMinor)} note="银行到账扣除退款、冲正" onClick={()=>go('cash')}/><Metric label="期末待收款" value={cny(data.receivables.knownCnyMinor)} note="平台待到账 + 线下应收" onClick={()=>go('receivables')}/><Metric label="所选期间寄样费用" value={cny(data.samples.knownCnyMinor)} note={['样品成本 + 运费',data.samples.pending.length?`${data.samples.pending.length} 项待核`:null,data.samples.missingRateCount?`${data.samples.missingRateCount} 项缺汇率`:null].filter(Boolean).join(' · ')} onClick={()=>go('samples')}/></div>
+ <QprofitPanel from={data.from} to={data.cutoff}/>
  <FinanceSalesCosts key={requestKey} costs={data.costs} periods={data.periods} closed={data.closed} partiallyClosed={data.partiallyClosed} generatedAt={data.generatedAt} onChanged={()=>setRefresh(r=>r+1)}>
   {actions=>data.profit&&<FinanceSalesProfit profit={data.profit} actions={actions}/>}
  </FinanceSalesCosts>
